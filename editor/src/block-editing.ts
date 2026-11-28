@@ -125,13 +125,6 @@ const insertTabInCode: Command = (state, dispatch) => {
   return true;
 };
 
-export const clearEmptyHeading: Command = (state, dispatch, view) => {
-  const { empty, $from } = state.selection;
-  if (view?.composing || !empty || $from.depth !== 1 || $from.parent.type.name !== 'heading' ||
-      $from.parent.content.size !== 0 || $from.parentOffset !== 0) return false;
-  return setParagraph(state, dispatch, view);
-};
-
 export const headingBoundaryBackspace = headingStartCommands.Backspace;
 
 // The generic joinBackward first joins list-item wrappers into a tight item
@@ -191,7 +184,7 @@ export const blockKeyBindings: Record<string, Command> = {
     splitBlockKeepMarks,
   ),
   "Mod-Enter": exitCode,
-  Backspace: chainCommands(deleteSelection, headingBoundaryBackspace, clearEmptyHeading, emptyParagraphCommands.Backspace, listBoundaryBackspace, joinBackward, selectNodeBackward),
+  Backspace: chainCommands(deleteSelection, headingBoundaryBackspace, emptyParagraphCommands.Backspace, listBoundaryBackspace, joinBackward, selectNodeBackward),
   Tab: chainCommands(
     insertTabInCode,
     sinkListItem(inkoraSchema.nodes.list_item),

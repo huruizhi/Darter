@@ -825,9 +825,12 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   pointer-events: none;
 }
 .native-chrome .editor-topbar > * { pointer-events: auto; }
-.native-chrome .editor-topbar:has(.search-panel:not([hidden])) {
+.native-chrome .editor-topbar:has(.editor-mode-status:not(:empty), .search-panel:not([hidden])) {
   position: relative;
   pointer-events: auto;
+  padding: 6px 16px;
+}
+.native-chrome .editor-topbar:has(.search-panel:not([hidden])) {
   padding: 0;
 }
 

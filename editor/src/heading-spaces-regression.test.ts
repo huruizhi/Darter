@@ -2,7 +2,7 @@ import { TextSelection } from 'prosemirror-state';
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it } from 'vitest';
 import type { EditorView } from 'prosemirror-view';
-import { blockKeyBindings, clearEmptyHeading } from './block-editing';
+import { blockKeyBindings, headingBoundaryBackspace } from './block-editing';
 import { createEditorRuntime, type EditorRuntime } from './editor-runtime';
 import type { SourceAuthoritySession } from './source-authority';
 const previous = { document: globalThis.document, window: globalThis.window };
@@ -105,9 +105,9 @@ it('does not clear a composing or nonempty heading', () => {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: dom.window });
   runtime = createEditorRuntime(dom.window.document.querySelector('main')!, '#', () => {});
   const { view } = runtime as unknown as { view: EditorView };
-  expect(clearEmptyHeading(view.state, view.dispatch, { composing: true } as EditorView)).toBe(false);
+  expect(headingBoundaryBackspace(view.state, view.dispatch, { composing: true } as EditorView)).toBe(false);
   view.dispatch(view.state.tr.insertText('字'));
-  expect(clearEmptyHeading(view.state, view.dispatch, view)).toBe(false);
+  expect(headingBoundaryBackspace(view.state, view.dispatch, view)).toBe(false);
   expect(runtime.getText()).toBe('#字');
 });
 it.each(['a  \nb', '    code', '**marked**', '# title'])('keeps canonical structure intact for %j', raw => {
