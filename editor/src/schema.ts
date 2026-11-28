@@ -1,5 +1,5 @@
 import { protectedPreview } from "./protected-preview";
-import { footnoteReference } from "./technical-preview";
+import { footnoteReference, renderInlineMath } from "./technical-preview";
 import {
   type DOMOutputSpec,
   type Node as ProseMirrorNode,
@@ -386,7 +386,8 @@ export const inkoraNodeSpecs: Record<InkoraNodeName, NodeSpec> = {
       span.dataset.inkoraKind = node.attrs.kind;
       span.title = "只读原文片段；请在源码中修改";
       const reference = node.attrs.kind === "footnote" ? footnoteReference(node.attrs.raw) : undefined;
-      if (reference) span.append(reference);
+      if (node.attrs.kind === "inline_math") renderInlineMath(span, node.attrs.raw);
+      else if (reference) span.append(reference);
       else span.textContent = node.attrs.raw;
       return span;
     },

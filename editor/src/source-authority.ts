@@ -816,6 +816,34 @@ export class SourceAuthoritySession {
   }
   get sourceAccessible(): boolean { return !this.composing; }
 
+  applyAutoPair(transaction: Transaction, edits: ReadonlyArray<{
+    from: number; to: number; insert: string; expected?: string;
+  }>): boolean {
+    if (this.composing || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
+    const before = this.snapshot();
+    try {
+      const patches = edits.map(edit => {
+        const from = this.mapVisualEndpoint(edit.from, 'from');
+        const to = this.mapVisualEndpoint(edit.to, 'to');
+        if (from > to || (edit.from === edit.to && from !== to) ||
+            (edit.expected !== undefined && this.currentRaw.slice(from, to) !== edit.expected)) {
+          throw Error('配对位置无法唯一映射到原文');
+        }
+        return { from, to, insert: edit.insert };
+      });
+      const raw = applyNativePatches(this.currentRaw, patches);
+      const parsed = this.parseSource(raw);
+      if (parsed.issues.length || !parsed.doc.eq(transaction.doc)) return false;
+      const target = this.state.apply(transaction);
+      this.accept(raw, target, patches, before, 'markdown punctuation pair', undefined, transaction.mapping);
+      this.logicalRevision++;
+      return true;
+    } catch {
+      this.restore(before);
+      return false;
+    }
+  }
+
   captureImageOwnership(): CanonicalImageOwnership {
     const imageURIs: string[] = [];
     this.state.doc.descendants(node => {
@@ -1594,7 +1622,8 @@ export class SourceAuthoritySession {
           } catch (error) {
             throw Error(`事务 PM ${position}/${side} 映射失败：${error instanceof Error ? error.message : String(error)}`);
           }
-        }, this.preferredEol, context.ledger);
+        }, this.preferredEol, context.ledger,
+        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined);
       attemptedRaw = plan.candidate;
       const target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);

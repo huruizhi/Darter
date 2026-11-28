@@ -811,6 +811,8 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 /* Native menus own mode/insertion actions; standalone Web development retains them. */
 .native-chrome .editor-mode-visual,
 .native-chrome .editor-mode-source,
+.native-chrome .editor-mode-split,
+.native-chrome .editor-mode-block-source,
 .native-chrome .insert-table,
 .native-chrome .search-toggle { display: none; }
 .native-chrome .editor-topbar {

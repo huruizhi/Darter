@@ -91,6 +91,18 @@ const sourceModeButton = document.createElement("button");
 sourceModeButton.type = "button";
 sourceModeButton.className = "editor-mode-source";
 sourceModeButton.textContent = "源码";
+const splitModeButton = document.createElement("button");
+splitModeButton.type = "button";
+splitModeButton.className = "editor-mode-split";
+splitModeButton.textContent = "分栏预览";
+splitModeButton.setAttribute("aria-keyshortcuts", "Shift+F6");
+const blockSourceButton = document.createElement("button");
+blockSourceButton.type = "button";
+blockSourceButton.className = "editor-mode-block-source";
+blockSourceButton.textContent = "块源码";
+blockSourceButton.title = "编辑当前块的 Markdown（F5）";
+blockSourceButton.setAttribute("aria-keyshortcuts", "F5");
+blockSourceButton.setAttribute("aria-haspopup", "dialog");
 const sourceApplyButton = document.createElement("button");
 sourceApplyButton.type = "button";
 sourceApplyButton.className = "source-draft-apply";
@@ -110,6 +122,8 @@ modeStatus.setAttribute("role", "status");
 modeBar.append(
   visualModeButton,
   sourceModeButton,
+  splitModeButton,
+  blockSourceButton,
   sourceApplyButton,
   sourceCancelButton,
   insertTableButton,
@@ -284,10 +298,15 @@ function updateModeControls(): void {
   const mode = activeRuntime?.mode;
   visualModeButton.setAttribute("aria-pressed", String(mode === "visual"));
   sourceModeButton.setAttribute("aria-pressed", String(mode === "source"));
+  splitModeButton.setAttribute("aria-pressed", String(activeRuntime?.sourcePreviewOpen === true));
+  splitModeButton.disabled = !activeRuntime || mode === "read_only" ||
+    activeRuntime.composing || activeRuntime.blockSourceOpen;
   visualModeButton.disabled = !activeRuntime || mode === "read_only" ||
     (mode === "source" && activeRuntime.status.draftDirty);
   sourceModeButton.disabled = !activeRuntime || mode === "read_only" || mode === "source" ||
-    activeRuntime.composing;
+    activeRuntime.composing || activeRuntime.blockSourceOpen;
+  blockSourceButton.hidden = mode !== "visual";
+  blockSourceButton.disabled = !activeRuntime || activeRuntime.composing || activeRuntime.blockSourceOpen;
   sourceApplyButton.hidden = mode !== "source";
   sourceCancelButton.hidden = mode !== "source";
   const needsSourceConfirmation = activeRuntime?.status.unresolved &&
@@ -295,7 +314,8 @@ function updateModeControls(): void {
   sourceApplyButton.disabled = (!activeRuntime?.status.draftDirty && !needsSourceConfirmation) ||
     !activeRuntime || activeRuntime.composing;
   sourceCancelButton.disabled = !activeRuntime || activeRuntime.composing;
-  insertTableButton.disabled = !activeRuntime || mode !== "visual" || activeRuntime.composing;
+  insertTableButton.disabled = !activeRuntime || mode !== "visual" || activeRuntime.composing ||
+    activeRuntime.blockSourceOpen;
   modeStatus.textContent = activeRuntime?.status.unresolved
     ? activeRuntime.status.saveEligible
       ? "源码已提交；未识别的语法只读保留，可按原文保存"
@@ -309,6 +329,9 @@ function availableEditorCommands(): EditorCommand[] {
   const current = runtime;
   if (!current || current.composing || searchPanel.isInputComposing || panel.isInputComposing ||
       (activeLinkEditor && composingLinkEditors.has(activeLinkEditor))) return [];
+  if (current.blockSourceOpen) {
+    return current.status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
+  }
   const commands: EditorCommand[] = ["find", "toggleOutline", "readingWidth760", "readingWidth900"];
   if (current.mode === "visual") commands.push("sourceMode");
   if (current.mode === "source") {
@@ -319,9 +342,10 @@ function availableEditorCommands(): EditorCommand[] {
     }
   }
   if (current.auxiliaryInputFocused || searchPanel.ownsFocus || panel.ownsInputFocus || activeLinkEditor?.contains(document.activeElement)) return commands;
+  if (current.mode !== "read_only") commands.push("splitMode");
   if (current.status.canUndo) commands.push("undo");
   if (current.status.canRedo) commands.push("redo");
-  if (current.mode === "visual") commands.push("insertTable", "insertImage");
+  if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   return commands;
 }
 
@@ -346,6 +370,8 @@ function performEditorAction(command: EditorCommand): boolean {
   let applied: boolean;
   switch (command) {
     case "sourceMode": closeLinkEditor(); applied = runtime!.enterSourceMode(); break;
+    case "splitMode": closeLinkEditor(); applied = runtime!.toggleSourcePreview(); break;
+    case "blockSource": return runtime!.openBlockSource();
     case "visualMode":
     case "cancelSource": applied = runtime!.cancelSourceDraft(); break;
     case "applySource": applied = runtime!.applySourceDraft(); break;
@@ -365,6 +391,14 @@ function performEditorAction(command: EditorCommand): boolean {
 }
 
 sourceModeButton.addEventListener("click", () => { performEditorAction("sourceMode"); updateModeControls(); });
+splitModeButton.addEventListener("click", () => { performEditorAction("splitMode"); updateModeControls(); });
+app.addEventListener("keydown", event => {
+  if (event.key !== "F6" || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey ||
+      event.isComposing || event.keyCode === 229) return;
+  if (performEditorAction("splitMode")) event.preventDefault();
+});
+blockSourceButton.addEventListener("pointerdown", event => event.preventDefault());
+blockSourceButton.addEventListener("click", () => { performEditorAction("blockSource"); updateModeControls(); });
 visualModeButton.addEventListener("click", () => { performEditorAction("visualMode"); updateModeControls(); });
 sourceApplyButton.addEventListener("click", () => { performEditorAction("applySource"); updateModeControls(); });
 sourceCancelButton.addEventListener("click", () => { performEditorAction("cancelSource"); updateModeControls(); });
@@ -964,7 +998,7 @@ window.inkora = {
               return !documentCommandBlocked && (command.command === "undo"
                 ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
             }, () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-            () => historyCommand || runtime?.getText() !== before));
+            () => runtime?.getText() !== before));
           } finally {
             executingCommand = false;
             updateModeControls();

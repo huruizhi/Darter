@@ -30,7 +30,7 @@ enum BridgeEventType: String, Codable {
 enum BridgeEditorCommand: String, Codable {
   case undo
   case redo
-  case sourceMode, visualMode, applySource, cancelSource
+  case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, find, toggleOutline
   case readingWidth760, readingWidth900
 

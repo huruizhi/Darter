@@ -8,6 +8,21 @@ export interface TechnicalPreviewActions {
   navigate?: (element: HTMLElement, toDefinition: boolean) => void;
 }
 
+export function renderInlineMath(element: HTMLElement, raw: string): void {
+  element.classList.add("inline-math");
+  try {
+    const expression = raw.slice(1, -1);
+    if (expression.length > 16000) throw Error("公式超过预览长度限制");
+    element.innerHTML = katex.renderToString(expression, {
+      displayMode: false, output: "mathml", trust: false, strict: "error",
+      throwOnError: true, maxExpand: 1000, maxSize: 20, macros: {},
+    });
+  } catch {
+    element.textContent = raw;
+    element.classList.add("technical-preview-error");
+  }
+}
+
 export function footnoteReference(raw: string, actions: TechnicalPreviewActions = {}): HTMLElement | undefined {
   const match = /^\[\^([A-Za-z0-9_-]+)\]$/.exec(raw);
   if (!match) return undefined;

@@ -1,7 +1,7 @@
 import { planHeadingStartEdit } from './heading-start-edit';
 import { planEmptyParagraphEdit } from './empty-paragraph-edit';
 import { validTableSize, type TableCommandMeta } from "./table-commands";
-import type { Node as PMNode } from 'prosemirror-model';
+import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import type { EditorState, Transaction } from 'prosemirror-state';
 import MarkdownIt from 'markdown-it';
 import { parse } from './source-document';
@@ -133,6 +133,16 @@ function selectionInsideTableCell(state: EditorState, from: number, to: number):
 function encodeTableCellText(text: string): string {
   return text.replace(/(\\*)\|/g, (_match, slashes: string) =>
     `${"\\".repeat(slashes.length * 2 + 1)}|`);
+}
+
+function onlyTargetCellChanged(before: EditorState, tr: Transaction, parsed: PMNode, position: number): boolean {
+  const resolved = before.doc.resolve(position);
+  const cellPos = tr.mapping.map(resolved.before(), -1);
+  const typedCell = tr.doc.nodeAt(cellPos);
+  const renderedCell = parsed.nodeAt(cellPos);
+  if (!typedCell || !renderedCell || !typedCell.sameMarkup(renderedCell)) return false;
+  const replacement = new Slice(Fragment.from(renderedCell), 0, 0);
+  return tr.doc.replace(cellPos, cellPos + typedCell.nodeSize, replacement).eq(parsed);
 }
 
 function emptySourceAnchor(source: string): number {
@@ -1065,6 +1075,7 @@ export function planNativeTransaction(
   position: SourcePosition,
   fallbackEol: '\r\n' | '\n' = '\n',
   ledger?: SourceLedger,
+  rawCaret?: number,
 ): NativePlan {
   if (!tr.docChanged) throw Error('原生补丁规划器只接受文档事务');
   const heading = planHeadingStartEdit({ source, state, transaction: tr, ranges, position, fallbackEol, ledger });
@@ -1174,6 +1185,13 @@ export function planNativeTransaction(
       from = position(step.from, 'from');
       to = position(step.to, 'to');
     }
+    if (step.from === step.to && from !== to && rawCaret === from && insert && !/[\r\n]/.test(insert) &&
+        state.selection.empty && state.selection.from === step.from && ledger?.spans.some(span =>
+          span.syntax === 'code-close' && span.sourceStart === to && span.sourceEnd === from)) {
+      // The same visible position can be just inside or just outside code.
+      // Use the accepted raw caret after its closing delimiter.
+      to = from;
+    }
     if (from > to || (step.from === step.to && from !== to)) throw Error('选区边界无法唯一映射到原文');
     const inTableCell = selectionInsideTableCell(state, step.from, step.to);
     const visibleInsert = inTableCell ? encodeTableCellText(insert) : insert;
@@ -1206,6 +1224,14 @@ export function planNativeTransaction(
       });
       const unique = matches.filter((candidate, index, all) =>
         all.findIndex(other => other.candidate === candidate.candidate) === index);
+      if (unique.length === 0 && step.from === step.to && sourceInsert && !/[\r\n]/.test(sourceInsert)) {
+        const patches = [{ from, to, insert: sourceInsert }];
+        const candidate = applyNativePatches(source, patches);
+        const parsed = parse(candidate);
+        if (!parsed.issues.length && onlyTargetCellChanged(state, tr, parsed.doc, step.from)) {
+          return { patches, candidate, kind: 'projection-sync', sourceCaret: from + sourceInsert.length };
+        }
+      }
       if (unique.length !== 1) throw Error('表格单元格文字没有唯一的最小原文候选');
       return { ...unique[0], kind: 'table-text' };
     }

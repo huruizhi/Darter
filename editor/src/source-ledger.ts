@@ -552,7 +552,8 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
     // Accumulate only until the next possible syntax character; scanPlain then
     // creates grapheme atoms and forbids surrogate/combining interior offsets.
     let end = i + 1;
-    while (end < to && !'\\&`![<*_~\n'.includes(text[end]) && !bareLinks.has(end)) end++;
+    while (end < to && !'\\&`![<*_~\n'.includes(text[end]) && !bareLinks.has(end) &&
+        !state.opaque.has(input.units[end].start)) end++;
     let literalEnd = end;
     if (end < to && text[end] === '\n') {
       let spaces = end;

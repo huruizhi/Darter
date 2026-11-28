@@ -1,0 +1,202 @@
+import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
+import type { EditorState } from "prosemirror-state";
+import { TextAreaEditorKernel } from "./editor-kernel";
+import { eolForLine } from "./native-source-edit";
+import { parse, type Range } from "./source-document";
+import { buildSourceLedger, sourceToVisual } from "./source-ledger";
+import { mapRawRangeToTextarea, readRawSelection } from "./source-navigation";
+import { isWellFormed } from "./source-replacement";
+import type { RawSelection } from "./source-authority";
+import "./block-source-editor.css";
+
+interface SourceBlock {
+  readonly raw: string;
+  readonly doc: PMNode;
+  readonly index: number;
+  readonly range: Range;
+  readonly formula?: { start: number; end: number };
+}
+
+export function captureSourceBlock(raw: string, state: EditorState,
+  formula?: { pos: number; start: number; end: number }): SourceBlock | undefined {
+  const parsed = parse(raw);
+  if (parsed.issues.length || !parsed.doc.eq(state.doc)) return undefined;
+  const index = formula ? state.doc.resolve(formula.pos).index(0) : state.selection.$from.index(0);
+  const range = parsed.ranges[index];
+  if (!range || (formula ? formula.start < range.start || formula.end > range.end
+    : state.selection.to > range.pos + range.size)) return undefined;
+  return { raw, doc: parsed.doc, index, range, formula };
+}
+
+interface BlockSourceControls {
+  readonly focus: () => void;
+  readonly apply: () => boolean;
+  readonly destroy: () => void;
+}
+
+interface BlockSourceActions {
+  readonly draft: (raw: string, selection: RawSelection) => void;
+  readonly apply: (raw: string, selection: RawSelection) => boolean;
+  readonly cancel: () => void;
+  readonly composition: (active: boolean) => void;
+}
+
+function blockPreview(raw: string, block: SourceBlock, source: string) {
+  if (!isWellFormed(source) || /\r(?!\n)/.test(source)) return undefined;
+  const parsed = parse(raw);
+  const range = parsed.ranges[block.index];
+  const edited = block.formula ?? block.range;
+  const adjustedEnd = block.range.end + source.length - (edited.end - edited.start);
+  if (parsed.issues.length || !range || range.start < block.range.start ||
+      range.end > adjustedEnd ||
+      parsed.doc.childCount !== block.doc.childCount) return undefined;
+  if (block.formula && !parsed.opaqueSpans.some(span => span.kind === "inline_math" &&
+      span.sourceStart === edited.start && span.sourceEnd === edited.start + source.length)) return undefined;
+  for (let index = 0; index < parsed.doc.childCount; index++) {
+    if (index !== block.index && !parsed.doc.child(index).eq(block.doc.child(index))) return undefined;
+  }
+  return { parsed, range, node: parsed.doc.child(block.index) };
+}
+
+export function mountBlockSourceEditor(
+  parent: HTMLElement,
+  block: SourceBlock,
+  selection: RawSelection,
+  actions: BlockSourceActions,
+): BlockSourceControls {
+  const document = parent.ownerDocument;
+  const window = document.defaultView!;
+  const { raw } = block;
+  const range = block.formula ?? block.range;
+  const original = raw.slice(range.start, range.end);
+  const dialog = document.createElement("dialog");
+  dialog.className = "block-source-editor";
+  dialog.setAttribute("aria-label", block.formula ? "编辑行内公式" : "编辑当前块的 Markdown");
+  const area = document.createElement("textarea");
+  area.setAttribute("aria-label", block.formula ? "行内公式 Markdown" : "当前块 Markdown");
+  area.spellcheck = false;
+  area.autocapitalize = "off";
+  const kernel = new TextAreaEditorKernel(area);
+  kernel.setText(original, eolForLine(raw, range.start, "\n"));
+  const localSelection = mapRawRangeToTextarea(original, area.value, {
+    from: Math.min(selection.anchor, selection.head) - range.start,
+    to: Math.max(selection.anchor, selection.head) - range.start,
+  });
+  if (block.formula) {
+    area.setSelectionRange(1, area.value.length - 1);
+  } else if (localSelection.ok) {
+    area.setSelectionRange(localSelection.value.start, localSelection.value.end,
+      selection.anchor > selection.head ? "backward" : "forward");
+  } else {
+    area.setSelectionRange(0, 0);
+  }
+
+  const preview = document.createElement("div");
+  preview.className = "block-source-preview";
+  preview.setAttribute("role", "region");
+  preview.setAttribute("aria-label", "实时预览");
+  const status = document.createElement("p");
+  status.className = "block-source-status";
+  status.setAttribute("role", "status");
+  const applyButton = document.createElement("button");
+  applyButton.type = "button";
+  applyButton.textContent = "应用";
+  const cancelButton = document.createElement("button");
+  cancelButton.type = "button";
+  cancelButton.textContent = "取消";
+  const footer = document.createElement("div");
+  footer.className = "block-source-actions";
+  footer.append(status, cancelButton, applyButton);
+  dialog.append(area, preview, footer);
+
+  const draft = () => {
+    const source = kernel.getText();
+    const candidate = raw.slice(0, range.start) + source + raw.slice(range.end);
+    const current = readRawSelection(source, area.value,
+      area.selectionStart, area.selectionEnd, area.selectionDirection);
+    const mapped = current.ok ? current.value : { anchor: 0, head: 0 };
+    return { source, candidate, selection: {
+      anchor: range.start + mapped.anchor, head: range.start + mapped.head, affinity: "right" as const,
+    } };
+  };
+  let timer: number | undefined;
+  let lastPreview: ReturnType<typeof blockPreview>;
+  let displayedSource: string | undefined;
+  const refreshPreview = () => {
+    window.clearTimeout(timer);
+    const current = draft();
+    if (displayedSource === current.source) return current;
+    displayedSource = current.source;
+    try { lastPreview = blockPreview(current.candidate, block, current.source); }
+    catch { lastPreview = undefined; }
+    preview.replaceChildren();
+    if (lastPreview) {
+      const dom = DOMSerializer.fromSchema(block.doc.type.schema).serializeNode(lastPreview.node, { document });
+      preview.append(dom);
+      // The draft renderer is read-only and does not activate document links.
+      preview.querySelectorAll("a[href]").forEach(anchor => anchor.removeAttribute("href"));
+    }
+    status.textContent = lastPreview ? "" : block.formula ? "请保留一对 $ 定界符及其中的公式。"
+      : "修改需保留一个完整块，且不能改变邻近块。";
+    applyButton.disabled = kernel.composing || !lastPreview;
+    return current;
+  };
+  const apply = (): boolean => {
+    if (kernel.composing) return false;
+    const current = refreshPreview();
+    if (!lastPreview) return false;
+    const { parsed, range: updatedRange } = lastPreview;
+    const ledger = buildSourceLedger(current.candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence);
+    const mapped = ledger.ok && sourceToVisual(ledger.ledger, current.selection.anchor, current.selection.head,
+      { collapsedAffinity: current.selection.affinity }).ok;
+    const nextSelection = mapped ? current.selection : {
+      anchor: block.formula ? range.start + current.source.length : updatedRange.start,
+      head: block.formula ? range.start + current.source.length : updatedRange.start,
+      affinity: "right" as const,
+    };
+    if (actions.apply(current.candidate, nextSelection)) return true;
+    status.textContent = "块源码无法应用，草稿已保留。";
+    return false;
+  };
+  const cancel = (): void => { if (!kernel.composing) actions.cancel(); };
+  const unsubscribe = kernel.onChange(() => {
+    const current = draft();
+    actions.draft(current.candidate, current.selection);
+    window.clearTimeout(timer);
+    timer = window.setTimeout(refreshPreview, 65);
+  });
+  const unsubscribeComposition = kernel.onCompositionChange(active => {
+    if (active) window.clearTimeout(timer);
+    applyButton.disabled = active || !lastPreview;
+    actions.composition(active);
+    if (!active) refreshPreview();
+  });
+  applyButton.addEventListener("click", apply);
+  cancelButton.addEventListener("click", cancel);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
+  dialog.addEventListener("keydown", event => {
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229 || kernel.composing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancel();
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      apply();
+    }
+  });
+  parent.append(dialog);
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  refreshPreview();
+  return {
+    focus: () => area.focus({ preventScroll: true }),
+    apply,
+    destroy: () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      unsubscribeComposition();
+      dialog.remove();
+    },
+  };
+}
