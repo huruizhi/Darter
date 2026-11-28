@@ -155,3 +155,41 @@ it.each(['format', 'join', 'empty-line'] as const)('rejects a forged selection b
   expect(view.state.doc.eq(beforeDoc), evidence()).toBe(true);
   expect(runtime.status.unresolved, evidence()).toBe(true);
 });
+
+it.each(['#', '# ', '###### '])('removes a new trailing empty heading from %j and keeps the original Markdown', marker => {
+  const raw = '\uFEFF# 标题  \r\n\r\n__保留__\n\r\n公式 $x^3$ 与金额 \\$5\r\n';
+  const { runtime, view, press, evidence } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  expect(press('Enter'), evidence()).toBe(true);
+  const blank = raw.slice(0, -2) + '\r\n\r\n\r\n';
+  expect(runtime.snapshotText(), evidence()).toEqual({ ok: true, value: blank });
+  for (const character of marker) view.dispatch(view.state.tr.insertText(character));
+  expect(view.state.doc.lastChild?.type.name, evidence()).toBe('heading');
+  expect(runtime.snapshotText(), evidence()).toEqual({
+    ok: true, value: blank.slice(0, -2) + marker + '\r\n',
+  });
+  expect(press('Backspace'), evidence()).toBe(true);
+  expect(runtime.snapshotText(), evidence()).toEqual({ ok: true, value: blank });
+  expect(view.state.doc.lastChild?.type.name).toBe('paragraph');
+  expect(view.state.selection.$from.parentOffset).toBe(0);
+  expect(press('Backspace'), evidence()).toBe(true);
+  expect(runtime.snapshotText(), evidence()).toEqual({ ok: true, value: raw });
+});
+
+it('retains editor focus and a directed text selection through visual history', () => {
+  const { runtime, view, dom } = setup('中文\n');
+  view.focus();
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3, 1)));
+  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: '(', bubbles: true, cancelable: true }));
+  expect(runtime.getText()).toBe('(中文)\n');
+  expect(runtime.undo()).toBe(true);
+  const undone = dom.window.document.querySelector('#editor');
+  expect(dom.window.document.activeElement).toBe(undone);
+  expect(runtime.directedSelection.selectionAnchor).toBe(2);
+  expect(runtime.directedSelection.selectionHead).toBe(0);
+  expect(runtime.redo()).toBe(true);
+  const redone = dom.window.document.querySelector('#editor');
+  expect(dom.window.document.activeElement).toBe(redone);
+  expect(runtime.directedSelection.selectionAnchor).toBe(3);
+  expect(runtime.directedSelection.selectionHead).toBe(1);
+});

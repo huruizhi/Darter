@@ -25,6 +25,17 @@ final class EditorWebViewTests: XCTestCase {
     let layout = try await web.evaluateJavaScript(
       "getComputedStyle(document.querySelector('.editor-host')).display")
     XCTAssertEqual(layout as? String, "grid")
+    web.setFrameSize(NSSize(width: 480, height: 320))
+    let toolbarClearsTitlebar = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const title = document.querySelector('.editor-titlebar').getBoundingClientRect();
+        const submit = document.querySelector('.source-draft-apply').getBoundingClientRect();
+        return document.documentElement.classList.contains('native-chrome') &&
+          title.height > 0 && submit.height > 0 && submit.top >= title.bottom;
+      })()
+      """)
+    XCTAssertEqual(toolbarClearsTitlebar as? Bool, true)
     let paired = try await web.evaluateJavaScript(
       """
       (() => {
@@ -139,10 +150,19 @@ final class EditorWebViewTests: XCTestCase {
     try await waitForEditorCommand(.undo, enabled: true, in: controller)
     controller.performEditorCommand(.undo)
     _ = try await waitForJavaScriptValue(
-      in: webView, script: "!!document.querySelector('#editor h1')"
+      in: webView,
+      script: "document.activeElement?.id === 'editor' && !!document.querySelector('#editor h1')"
     ) { $0 as? Bool == true }
     let undone = try await requestText(from: controller)
     XCTAssertEqual(undone, raw)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    controller.performEditorCommand(.redo)
+    _ = try await waitForJavaScriptValue(
+      in: webView,
+      script: "document.activeElement?.id === 'editor' && !!document.querySelector('#editor h2')"
+    ) { $0 as? Bool == true }
+    let redone = try await requestText(from: controller)
+    XCTAssertEqual(redone, applied)
   }
 
   @MainActor

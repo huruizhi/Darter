@@ -757,7 +757,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.sourcePreview?.update(this.session.currentRaw);
       this.applySourceSelection(this.session.currentRaw, this.session.rawSelection);
     } else {
+      const hadFocus = this.view?.hasFocus();
       this.renderVisual();
+      if (hadFocus) this.view?.focus();
     }
   }
 

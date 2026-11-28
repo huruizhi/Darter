@@ -33,7 +33,7 @@ function operation(state: EditorState, key: Key): Operation | null {
     return { kind: 'insert-before', transaction, selections: [transaction.selection,
       TextSelection.create(transaction.doc, $from.before() + 1)] };
   }
-  if ($from.index(0) === 0) {
+  if ($from.parent.content.size === 0 || $from.index(0) === 0) {
     setBlockType(state.schema.nodes.paragraph)(state, tr => { transaction = tr; });
     return transaction ? { kind: 'unformat', transaction, selections: [transaction.selection] } : null;
   }
@@ -118,7 +118,24 @@ export function planHeadingStartEdit(context: Context): NativePlan | null {
     }
     if (!parts) return null;
     if (edit.kind === 'unformat') {
-      const sourceDoc = parse(source).doc;
+      const parsed = parse(source);
+      const sourceDoc = parsed.doc;
+      if ($from.parent.content.size === 0 && $from.parent.attrs.style === 'atx') {
+        const sourceOwner = parsed.ranges.find(range =>
+          range.kind === 'heading' && range.start === owner.start && range.end === owner.end);
+        if (!sourceOwner || !sourceDoc.nodeAt(sourceOwner.pos)?.eq($from.parent)) return null;
+        const index = sourceDoc.resolve(sourceOwner.pos).index();
+        // The empty paragraph is editable but has no corresponding CommonMark
+        // node. Prove that only this ATX owner disappears from the parse.
+        const remaining = sourceDoc.content.content.filter((_, sibling) => sibling !== index);
+        const expected = sourceDoc.type.createAndFill(null, remaining);
+        if (!expected) return null;
+        const result = plan(context, [{ from: owner.start, to: owner.end, insert: '' }], 'block-structure',
+          owner.start, { pmPos: transaction.selection.head, sourceOffset: owner.start,
+            reason: '移除空标题后已证明的空段落落点' });
+        const after = parse(result.candidate);
+        return !after.issues.length && after.doc.eq(expected) ? result : null;
+      }
       if (!ledger && !sourceDoc.eq(state.doc)) return null;
       const syntax: NativePatch[] = [];
       if (parts.prefix) syntax.push({ from: owner.start, to: owner.start + parts.prefix.length, insert: '' });
