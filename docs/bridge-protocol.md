@@ -64,7 +64,7 @@ Inkora 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 }
 ```
 
-基础历史命令仍为`undo`、`redo`，成功恰好增加一次revision。INK-UX-123以可选`state.availableCommands`协商扩展动作：`sourceMode`、`visualMode`、`applySource`、`cancelSource`、`insertTable`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。缺能力字段的旧Web发送方不得被Native强行调用新动作；旧Native接收方可忽略新状态字段。
+基础历史命令仍为 `undo`、`redo`，成功恰好增加一次 revision。扩展动作通过可选的 `state.availableCommands` 协商。`blockSource` 在当前可视编辑器打开块源码面板，和 `sourceMode`、`visualMode` 一样只更新界面状态。块源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
 

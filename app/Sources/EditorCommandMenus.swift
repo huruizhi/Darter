@@ -21,6 +21,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction(
       "源码模式", .sourceMode, to: viewMenu, key: "2", modifiers: [.command, .option, .shift])
     addEditorAction(
+      "编辑当前块源码…", .blockSource, to: viewMenu,
+      key: String(UnicodeScalar(NSF5FunctionKey)!), modifiers: [])
+    addEditorAction(
       "提交源码草稿", .applySource, to: viewMenu, key: "\r", modifiers: [.command, .option])
     addEditorAction("取消源码草稿", .cancelSource, to: viewMenu)
     viewMenu.addItem(.separator())

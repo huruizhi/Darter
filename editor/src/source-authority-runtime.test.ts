@@ -1,7 +1,7 @@
 import { JSDOM } from "jsdom";
 import { NodeSelection, TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createEditorRuntime,
   type EditorRuntime,
@@ -557,6 +557,91 @@ describe("production source authority runtime", () => {
     expect(runtime.getText(), (session as unknown as { diagnostic?: string }).diagnostic).toBe(typed);
     expect(session.state.doc.firstChild?.firstChild?.marks.some(value => value.type.name === mark)).toBe(true);
     expect(runtime.status.unresolved).toBe(false);
+    runtime.destroy();
+  });
+
+  it.each([
+    ["", "中文**粗体**后", "中文**粗体**后", "strong"],
+    ["", "中文「*斜体*」", "中文「*斜体*」", "em"],
+    ["", "**粗体**后", "**粗体**后", "strong"],
+    ["", "`代码`后", "`代码`后", "code"],
+    ["| 词 |\r\n| --- |\r\n", "**加粗**后", "| 词**加粗**后 |\r\n| --- |\r\n", "strong"],
+  ] as const)("renders inline typing immediately and keeps following text plain in %j", (raw, typed, expected, mark) => {
+    const { runtime, session } = createRuntime(raw);
+    const view = (runtime as unknown as { view: EditorView }).view;
+    if (raw) {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+    }
+    typeThroughInputRules(view, typed);
+    const marks: string[][] = [];
+    session.state.doc.descendants(node => {
+      if (node.isText) marks.push(node.marks.map(value => value.type.name));
+    });
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    expect(marks.some(types => types.includes(mark))).toBe(true);
+    expect(marks.at(-1)).toHaveLength(0);
+    expect(view.dom.querySelector(mark === "code" ? "code" : mark)?.textContent).not.toContain("后");
+    runtime.destroy();
+  });
+
+  it("previews a source block, applies it once and preserves neighboring Markdown", async () => {
+    const raw = "\uFEFF# 原题  ##\r\n\r\n__不变__\n";
+    const { dom, runtime, session } = createRuntime(raw);
+    expect(runtime.openBlockSource()).toBe(true);
+    const document = dom.window.document;
+    const area = document.querySelector<HTMLTextAreaElement>(".block-source-editor textarea")!;
+    expect(area.value).toBe("# 原题  ##");
+    expect(document.activeElement).toBe(area);
+    area.value = "## 新的**标题**";
+    area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector(".block-source-preview h2 strong")?.textContent).toBe("标题"));
+    expect(document.querySelector("#editor h1")?.textContent).toBe("原题");
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.snapshotText()).toMatchObject({ ok: false });
+    expect(runtime.insertTable()).toBe(false);
+    area.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "Enter", metaKey: true, bubbles: true, cancelable: true,
+    }));
+    const changed = "\uFEFF## 新的**标题**\r\n\r\n__不变__\n";
+    expect(runtime.mode).toBe("visual");
+    expect(document.querySelector(".block-source-editor")).toBeNull();
+    expect(document.querySelector("#editor h2 strong")?.textContent).toBe("标题");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: changed });
+    expect(session.status.revision).toBe(1);
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.status.canUndo).toBe(false);
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: changed });
+    runtime.destroy();
+  });
+
+  it("retains an invalid block draft and leaves source and history intact on cancel", () => {
+    const raw = "先前\r\n\r\n邻居";
+    const { dom, runtime, session } = createRuntime(raw);
+    expect(runtime.openBlockSource()).toBe(true);
+    const area = dom.window.document.querySelector<HTMLTextAreaElement>(".block-source-editor textarea")!;
+    area.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    area.value = "候选";
+    area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true, isComposing: true }));
+    expect(runtime.composing).toBe(true);
+    area.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(runtime.blockSourceOpen).toBe(true);
+    expect(runtime.applySourceDraft()).toBe(false);
+    expect(runtime.status.draftDirty).toBe(false);
+    area.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true, data: "候选" }));
+    expect(dom.window.document.querySelector(".block-source-preview p")?.textContent).toBe("候选");
+
+    area.value = "第一段\n\n第二段";
+    area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(runtime.applySourceDraft()).toBe(false);
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.snapshotText().ok).toBe(false);
+    area.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(runtime.blockSourceOpen).toBe(false);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(session.status.revision).toBe(0);
+    expect(runtime.status.canUndo).toBe(false);
     runtime.destroy();
   });
 

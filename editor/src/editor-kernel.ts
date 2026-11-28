@@ -37,10 +37,10 @@ export class TextAreaEditorKernel implements EditorKernel {
     return this.isComposing;
   }
 
-  setText(text: string): void {
+  setText(text: string, fallbackLineEnding = "\n"): void {
     this.originalText = text;
     this.lineEndings = text.match(/\r\n|\r|\n/g) ?? [];
-    this.defaultLineEnding = this.lineEndings[0] ?? "\n";
+    this.defaultLineEnding = this.lineEndings[0] ?? fallbackLineEnding;
     this.hasUserChanges = false;
     this.textArea.value = text;
     this.lastNotifiedText = this.textArea.value;

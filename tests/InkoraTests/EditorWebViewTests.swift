@@ -3,6 +3,73 @@ import XCTest
 
 final class EditorWebViewTests: XCTestCase {
   @MainActor
+  func testBlockSourceMenuPreviewsAndAppliesOneMarkdownEdit() async throws {
+    let raw = "# 原题\r\n\r\n__保留__\n"
+    let document = InkoraDocument()
+    try document.read(from: Data(raw.utf8), ofType: "net.daringfireball.markdown")
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    controller.loadViewIfNeeded()
+    let webView = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelector('#editor h1')?.textContent === '原题'"
+    ) { $0 as? Bool == true }
+    let initial = try await requestText(from: controller)
+    XCTAssertEqual(initial, raw)
+
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let item = try XCTUnwrap(
+      menu.items.flatMap { $0.submenu?.items ?? [] }.first {
+        $0.representedObject as? String == "blockSource"
+      })
+    try await waitForEditorCommand(.blockSource, enabled: true, in: controller)
+    let before = document.bridgeRevision
+    controller.inkoraEditorAction(item)
+    _ = try await waitForJavaScriptValue(
+      in: webView,
+      script: """
+        document.activeElement === document.querySelector('.block-source-editor[open] textarea')
+        """
+    ) { $0 as? Bool == true }
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const area = document.querySelector('.block-source-editor textarea');
+        area.value = '## 新的**标题**';
+        area.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}));
+      })()
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: webView,
+      script: """
+        document.querySelector('.block-source-preview h2 strong')?.textContent === '标题' &&
+          !!document.querySelector('#editor h1')
+        """
+    ) { $0 as? Bool == true }
+    XCTAssertEqual(document.bridgeRevision, before)
+    try await waitForEditorCommand(.applySource, enabled: true, in: controller)
+    controller.performEditorCommand(.applySource)
+    _ = try await waitForJavaScriptValue(
+      in: webView,
+      script: """
+        !document.querySelector('.block-source-editor') && !!document.querySelector('#editor h2 strong')
+        """
+    ) { $0 as? Bool == true }
+    let applied = try await requestText(from: controller)
+    XCTAssertEqual(applied, "## 新的**标题**\r\n\r\n__保留__\n")
+    XCTAssertEqual(document.bridgeRevision, before + 1)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.performEditorCommand(.undo)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!!document.querySelector('#editor h1')"
+    ) { $0 as? Bool == true }
+    let undone = try await requestText(from: controller)
+    XCTAssertEqual(undone, raw)
+  }
+
+  @MainActor
   func testNativePresentationMenusReachOnlyTheirDocumentAndPreserveSnapshot() async throws {
     let raw = "\u{FEFF}# 标题\r\n\r\n正文。\r\n"
     let first = InkoraDocument()

@@ -1594,7 +1594,8 @@ export class SourceAuthoritySession {
           } catch (error) {
             throw Error(`事务 PM ${position}/${side} 映射失败：${error instanceof Error ? error.message : String(error)}`);
           }
-        }, this.preferredEol, context.ledger);
+        }, this.preferredEol, context.ledger,
+        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined);
       attemptedRaw = plan.candidate;
       const target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);

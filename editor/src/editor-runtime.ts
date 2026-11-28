@@ -29,6 +29,7 @@ import { revealTextareaOffset } from "./textarea-visibility";
 import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
+import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-editor";
 import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
@@ -114,6 +115,8 @@ export interface EditorRuntime {
   }>;
   readonly composing: boolean;
   readonly auxiliaryInputFocused: boolean;
+  readonly blockSourceOpen: boolean;
+  openBlockSource(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
@@ -146,6 +149,7 @@ export type RuntimeChangeListener = (
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
   private view: EditorView | undefined;
+  private blockSource: ReturnType<typeof mountBlockSourceEditor> | undefined;
   private textArea: HTMLTextAreaElement | undefined;
   private sourceKernel: TextAreaEditorKernel | undefined;
   private compositionQuietTimer: number | undefined;
@@ -200,7 +204,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private readonly queryCompositions = new Set<object>();
   private readonly focusedQueries = new Set<object>();
-  get auxiliaryInputFocused(): boolean { return this.focusedQueries.size > 0; }
+  get auxiliaryInputFocused(): boolean { return this.blockSourceOpen || this.focusedQueries.size > 0; }
+  get blockSourceOpen(): boolean { return this.blockSource !== undefined; }
 
   get composing(): boolean {
     return this.queryCompositions.size > 0 || (this.mode === "source"
@@ -291,13 +296,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   insertImage(value: ManagedImageInsertion): boolean {
-    if (this.mode !== "visual" || !this.session.insertImage(value)) return false;
+    if (this.blockSourceOpen || this.mode !== "visual" || !this.session.insertImage(value)) return false;
     this.view?.updateState(this.session.state);
     return true;
   }
 
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean {
-    if (this.mode !== "visual" || !this.session.rewriteManagedImages(values)) return false;
+    if (this.blockSourceOpen || this.mode !== "visual" || !this.session.rewriteManagedImages(values)) return false;
     this.view?.updateState(this.session.state);
     return true;
   }
@@ -352,8 +357,50 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     });
   }
 
+  openBlockSource(): boolean {
+    const view = this.view;
+    if (!view || this.auxiliaryInputFocused || this.composing || view.composing || this.tableDialog) return false;
+    const raw = this.session.currentRaw;
+    const version = this.session.version;
+    const block = captureSourceBlock(raw, this.session.state);
+    if (!block || !this.session.beginSource()) return false;
+    const owner = {};
+    try {
+      this.blockSource = mountBlockSourceEditor(this.parent, block, this.session.rawSelection, {
+        composition: active => this.setQueryComposition(owner, active),
+        draft: (candidate, selection) => {
+          this.session.updateDraft(candidate, selection);
+          this.onChange(this.status, "status");
+        },
+        apply: (candidate, selection) => {
+          if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
+              this.session.version !== version) return false;
+          if (!this.session.updateDraft(candidate, selection) || !this.session.applySource()) return false;
+          this.headingEntry.clear();
+          this.closeBlockSource();
+          this.notifyChange(raw === candidate ? "status" : "document");
+          return true;
+        },
+        cancel: () => { this.cancelSourceDraft(); },
+      });
+    } catch (error) {
+      this.session.cancelSource();
+      throw error;
+    }
+    this.blockSource.focus();
+    this.onChange(this.status, "status");
+    return true;
+  }
+
+  private closeBlockSource(): void {
+    this.blockSource?.destroy();
+    this.blockSource = undefined;
+    this.view?.updateState(this.session.state);
+    this.view?.focus();
+  }
+
   enterSourceMode(): boolean {
-    if (this.composing || !this.session.beginSource()) return false;
+    if (this.blockSourceOpen || this.composing || !this.session.beginSource()) return false;
     this.headingEntry.clear();
     this.renderSource();
     this.onChange(this.status, "status");
@@ -361,6 +408,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   applySourceDraft(): boolean {
+    if (this.blockSource) return this.blockSource.apply();
     const kernel = this.sourceKernel;
     const area = this.textArea;
     if (!kernel || !area || kernel.composing) return false;
@@ -385,6 +433,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   cancelSourceDraft(): boolean {
+    if (this.blockSource) {
+      if (this.composing || !this.session.cancelSource()) return false;
+      this.closeBlockSource();
+      this.onChange(this.status, "status");
+      return true;
+    }
     const area = this.textArea;
     const kernel = this.sourceKernel;
     if (!area || !kernel || this.composing) return false;
@@ -496,7 +550,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   requestTableInsertion(): boolean {
     const view = this.view;
-    if (!view || this.composing || this.mode !== "visual" || !view.editable || this.tableDialog) return false;
+    if (!view || this.blockSourceOpen || this.composing || this.mode !== "visual" || !view.editable || this.tableDialog) return false;
     const binding = view.state;
     this.tableDialog = openTableSizeDialog(this.parent, {
       title: "插入表格", initial: { columns: 2, rows: 2 },
@@ -508,11 +562,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   insertTable(size?: TableSize): boolean {
-    return !this.composing && this.view ? insertDefaultTable(this.view, size) : false;
+    return !this.blockSourceOpen && !this.composing && this.view ? insertDefaultTable(this.view, size) : false;
   }
 
   undo(): boolean {
-    if (this.composing) return false;
+    if (this.blockSourceOpen || this.composing) return false;
     if (!this.session.undo()) return false;
     this.technicalReturn = undefined;
     this.footnoteReturn = undefined;
@@ -522,7 +576,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   redo(): boolean {
-    if (this.composing) return false;
+    if (this.blockSourceOpen || this.composing) return false;
     if (!this.session.redo()) return false;
     this.technicalReturn = undefined;
     this.footnoteReturn = undefined;
@@ -538,7 +592,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const view = this.view;
     const selection = this.session.rawSelection;
     const visualSelection = this.session.state.selection;
-    if (!view || this.composing || this.session.currentRaw !== binding.raw ||
+    if (!view || this.blockSourceOpen || this.composing || this.session.currentRaw !== binding.raw ||
         this.session.version !== binding.revision || this.session.epoch !== binding.epoch ||
         selection.anchor !== binding.selection.anchor || selection.head !== binding.selection.head ||
         selection.affinity !== binding.selection.affinity ||
@@ -604,6 +658,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult {
+    if (this.blockSourceOpen) return { ok: false, message: "请先处理当前块的源码草稿" };
     if (this.composing) return { ok: false, message: "请先完成中文输入，再定位标题" };
     if (this.session.currentRaw !== raw) return { ok: false, message: "文档已变化，请等待大纲刷新" };
     const analyzed = this.analyzeDocument(0).headings;
@@ -645,7 +700,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   focus(): void {
-    if (this.mode === "source") this.sourceKernel?.focus();
+    if (this.blockSource) this.blockSource.focus();
+    else if (this.mode === "source") this.sourceKernel?.focus();
     else this.view?.focus();
   }
 
@@ -793,6 +849,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           return false;
         },
         keydown: (activeView, event) => {
+          if (event.key === "F5" && !event.isComposing && event.keyCode !== 229 && this.openBlockSource()) {
+            event.preventDefault();
+            return true;
+          }
           if (event.key === "F10" && event.altKey && !event.isComposing &&
               !this.session.composing && !activeView.composing && focusContextToolbar(activeView)) {
             event.preventDefault();
@@ -817,6 +877,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         return changed;
       },
       dispatchTransaction: (incoming) => {
+        if (this.blockSourceOpen) return;
         let transaction = incoming;
         const compositionID = transaction.getMeta("composition");
         const pending = this.pendingCompositionConfirmation;
@@ -1021,6 +1082,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private destroySurface(): void {
+    this.blockSource?.destroy();
+    this.blockSource = undefined;
     this.tableDialog?.();
     this.sourceCompositionUnsubscribe?.();
     this.sourceCompositionUnsubscribe = undefined;
@@ -1231,6 +1294,8 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   }
   insertTable(): boolean { return false; }
   requestTableInsertion(): boolean { return false; }
+  get blockSourceOpen(): boolean { return false; }
+  openBlockSource(): boolean { return false; }
   enterSourceMode(): boolean { return true; }
   applySourceDraft(): boolean { return false; }
   cancelSourceDraft(): boolean { return false; }
