@@ -91,6 +91,11 @@ const sourceModeButton = document.createElement("button");
 sourceModeButton.type = "button";
 sourceModeButton.className = "editor-mode-source";
 sourceModeButton.textContent = "源码";
+const splitModeButton = document.createElement("button");
+splitModeButton.type = "button";
+splitModeButton.className = "editor-mode-split";
+splitModeButton.textContent = "分栏预览";
+splitModeButton.setAttribute("aria-keyshortcuts", "Shift+F6");
 const blockSourceButton = document.createElement("button");
 blockSourceButton.type = "button";
 blockSourceButton.className = "editor-mode-block-source";
@@ -117,6 +122,7 @@ modeStatus.setAttribute("role", "status");
 modeBar.append(
   visualModeButton,
   sourceModeButton,
+  splitModeButton,
   blockSourceButton,
   sourceApplyButton,
   sourceCancelButton,
@@ -292,6 +298,9 @@ function updateModeControls(): void {
   const mode = activeRuntime?.mode;
   visualModeButton.setAttribute("aria-pressed", String(mode === "visual"));
   sourceModeButton.setAttribute("aria-pressed", String(mode === "source"));
+  splitModeButton.setAttribute("aria-pressed", String(activeRuntime?.sourcePreviewOpen === true));
+  splitModeButton.disabled = !activeRuntime || mode === "read_only" ||
+    activeRuntime.composing || activeRuntime.blockSourceOpen;
   visualModeButton.disabled = !activeRuntime || mode === "read_only" ||
     (mode === "source" && activeRuntime.status.draftDirty);
   sourceModeButton.disabled = !activeRuntime || mode === "read_only" || mode === "source" ||
@@ -333,6 +342,7 @@ function availableEditorCommands(): EditorCommand[] {
     }
   }
   if (current.auxiliaryInputFocused || searchPanel.ownsFocus || panel.ownsInputFocus || activeLinkEditor?.contains(document.activeElement)) return commands;
+  if (current.mode !== "read_only") commands.push("splitMode");
   if (current.status.canUndo) commands.push("undo");
   if (current.status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
@@ -360,6 +370,7 @@ function performEditorAction(command: EditorCommand): boolean {
   let applied: boolean;
   switch (command) {
     case "sourceMode": closeLinkEditor(); applied = runtime!.enterSourceMode(); break;
+    case "splitMode": closeLinkEditor(); applied = runtime!.toggleSourcePreview(); break;
     case "blockSource": return runtime!.openBlockSource();
     case "visualMode":
     case "cancelSource": applied = runtime!.cancelSourceDraft(); break;
@@ -380,6 +391,12 @@ function performEditorAction(command: EditorCommand): boolean {
 }
 
 sourceModeButton.addEventListener("click", () => { performEditorAction("sourceMode"); updateModeControls(); });
+splitModeButton.addEventListener("click", () => { performEditorAction("splitMode"); updateModeControls(); });
+app.addEventListener("keydown", event => {
+  if (event.key !== "F6" || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey ||
+      event.isComposing || event.keyCode === 229) return;
+  if (performEditorAction("splitMode")) event.preventDefault();
+});
 blockSourceButton.addEventListener("pointerdown", event => event.preventDefault());
 blockSourceButton.addEventListener("click", () => { performEditorAction("blockSource"); updateModeControls(); });
 visualModeButton.addEventListener("click", () => { performEditorAction("visualMode"); updateModeControls(); });
@@ -981,7 +998,7 @@ window.inkora = {
               return !documentCommandBlocked && (command.command === "undo"
                 ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
             }, () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-            () => historyCommand || runtime?.getText() !== before));
+            () => runtime?.getText() !== before));
           } finally {
             executingCommand = false;
             updateModeControls();

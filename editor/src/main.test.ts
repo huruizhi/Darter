@@ -452,12 +452,12 @@ function frozenCaseText(path: string): string {
 
 it("显式源码提交保留未知语法诊断并按完整原文快照与撤销重做", async () => {
   const h = await bootMain();
-  const raw = "\uFEFFBefore $x$ after.\r\n";
-  const committed = "\uFEFFBefore $y$ after.\r\n";
+  const raw = "\uFEFFBefore ^x^ after.\r\n";
+  const committed = "\uFEFFBefore ^y^ after.\r\n";
   h.receive({ type: "loadDocument", requestID: "explicit-load", documentID: "explicit", revision: 0, text: raw });
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea")!;
-  area.value = area.value.replace("$x$", "$y$");
+  area.value = area.value.replace("^x^", "^y^");
   area.setSelectionRange(9, 10, "backward");
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
   h.sourceApply().click();
@@ -480,7 +480,7 @@ it("显式源码提交保留未知语法诊断并按完整原文快照与撤销�
 
 it("允许明确提交未改动的未知源码且不制造文档历史", async () => {
   const h = await bootMain();
-  const raw = "$x$\n";
+  const raw = "^x^\n";
   h.receive({ type: "loadDocument", requestID: "explicit-noop-load", documentID: "explicit-noop", revision: 0, text: raw });
   const states = h.stateMessages().length;
   h.sourceMode().click();

@@ -10,6 +10,7 @@ export class TextAreaEditorKernel implements EditorKernel {
   private readonly compositionListeners = new Set<(composing: boolean) => void>();
   private lastNotifiedText: string;
   private isComposing = false;
+  private compositionEndedAt = -Infinity;
   private originalText: string | undefined;
   private lineEndings: string[] = [];
   private defaultLineEnding = "\n";
@@ -22,6 +23,7 @@ export class TextAreaEditorKernel implements EditorKernel {
       this.notifyCompositionChange();
     });
     textArea.addEventListener("compositionend", () => {
+      this.compositionEndedAt = textArea.ownerDocument.defaultView!.performance.now();
       this.isComposing = false;
       this.notifyIfChanged();
       this.notifyCompositionChange();
@@ -35,6 +37,11 @@ export class TextAreaEditorKernel implements EditorKernel {
 
   get composing(): boolean {
     return this.isComposing;
+  }
+
+  get composingOrSettling(): boolean {
+    return this.isComposing ||
+      this.textArea.ownerDocument.defaultView!.performance.now() - this.compositionEndedAt < 50;
   }
 
   setText(text: string, fallbackLineEnding = "\n"): void {

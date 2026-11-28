@@ -403,8 +403,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     switch command {
-    case .undo: return editorState.canUndo
-    case .redo: return editorState.canRedo
+    case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
+    case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
     default: return editorState.availableCommands?.contains(command) == true
     }
   }

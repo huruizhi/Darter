@@ -2,15 +2,15 @@ import type MarkdownIt from "markdown-it";
 import type { StateBlock, StateInline } from "markdown-it";
 import { gfmAutolinks } from "./gfm-autolinks";
 
-function boundaryRule(kind: string, issue: string | undefined, form: 'block' | 'inline'): string {
+function boundaryRule(kind: string, issue: string | undefined): string {
   if (issue) {
     if (['jsx', 'esm', 'template_expression'].includes(kind)) return 'SYN-U001';
-    if (['json_front_matter', 'definition_list', 'unsupported_inline'].includes(kind) ||
-        (kind === 'math' && form === 'inline')) return 'SYN-U005';
+    if (['json_front_matter', 'definition_list', 'unsupported_inline', 'inline_math'].includes(kind)) return 'SYN-U005';
     return 'SYN-U002';
   }
   return ({front_matter: 'SYN-D001', footnote: 'SYN-D002', math: 'SYN-D003',
-    raw_html: 'SYN-D004', html_comment: 'SYN-D005', wiki: 'SYN-D006', callout: 'SYN-D007'} as Record<string, string>)[kind]
+    raw_html: 'SYN-D004', html_comment: 'SYN-D005', wiki: 'SYN-D006', callout: 'SYN-D007',
+    inline_math: 'SYN-D009'} as Record<string, string>)[kind]
     ?? 'SYN-U002';
 }
 
@@ -19,7 +19,7 @@ function acceptInline(state: StateInline, end: number, kind: string, issue?: str
   const token = state.push('inkora_protected_inline', '', 0);
   token.content = state.src.slice(from, end);
   token.meta = { inkoraOpaque: kind, inkoraFrom: from, inkoraTo: end, inkoraIssue: issue,
-    inkoraRule: boundaryRule(kind, issue, 'inline') };
+    inkoraRule: boundaryRule(kind, issue) };
   state.pos = end;
 }
 
@@ -27,7 +27,7 @@ function acceptBlock(state: StateBlock, start: number, end: number, kind: string
   const token = state.push("inkora_protected_block", "", 0);
   token.block = true;
   token.map = [start, end];
-  token.meta = { inkoraOpaque: kind, inkoraIssue: issue, inkoraRule: boundaryRule(kind, issue, 'block') };
+  token.meta = { inkoraOpaque: kind, inkoraIssue: issue, inkoraRule: boundaryRule(kind, issue) };
   state.line = end;
 }
 
@@ -170,7 +170,7 @@ export function installProtectedSyntax(markdown: MarkdownIt): void {
           if (at > from + marker.length && state.src.startsWith(marker, at) &&
               !(marker === '~' && (state.src[at - 1] === '~' || state.src[at + 1] === '~'))) {
             end = at + marker.length;
-            kind = marker === '$' ? 'math' : 'unsupported_inline'; break;
+            kind = marker === '$' ? 'inline_math' : 'unsupported_inline'; break;
           }
         }
       }
@@ -179,7 +179,12 @@ export function installProtectedSyntax(markdown: MarkdownIt): void {
     let bare = bareOwners.get(state);
     if (!bare) { bare = gfmAutolinks(state.src); bareOwners.set(state, bare); }
     if (bare.some(owner => owner.from < end! && owner.to > from)) return false;
-    acceptInline(state, end, kind, '无法证明该扩展语法的结构化边界；已保留原文并开放源码提交');
+    const math = kind === 'inline_math';
+    if (math && /[0-9]/.test(rest[1] ?? "") && /[0-9]/.test(state.src[end] ?? "")) return false;
+    const acceptedMath = math && state.src[from - 1] !== '$' && state.src[end] !== '$' &&
+      /^[^$\s](?:[^\n]*[^\s])?$/.test(state.src.slice(from + 1, end - 1));
+    acceptInline(state, end, math && !acceptedMath ? 'unsupported_inline' : kind, acceptedMath ? undefined :
+      '无法证明该扩展语法的结构化边界；已保留原文并开放源码提交');
     return true;
   });
   markdown.block.ruler.before("code", "inkora_front_matter", (

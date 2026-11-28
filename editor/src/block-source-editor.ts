@@ -14,15 +14,18 @@ interface SourceBlock {
   readonly doc: PMNode;
   readonly index: number;
   readonly range: Range;
+  readonly formula?: { start: number; end: number };
 }
 
-export function captureSourceBlock(raw: string, state: EditorState): SourceBlock | undefined {
+export function captureSourceBlock(raw: string, state: EditorState,
+  formula?: { pos: number; start: number; end: number }): SourceBlock | undefined {
   const parsed = parse(raw);
   if (parsed.issues.length || !parsed.doc.eq(state.doc)) return undefined;
-  const index = state.selection.$from.index(0);
+  const index = formula ? state.doc.resolve(formula.pos).index(0) : state.selection.$from.index(0);
   const range = parsed.ranges[index];
-  if (!range || state.selection.to > range.pos + range.size) return undefined;
-  return { raw, doc: parsed.doc, index, range };
+  if (!range || (formula ? formula.start < range.start || formula.end > range.end
+    : state.selection.to > range.pos + range.size)) return undefined;
+  return { raw, doc: parsed.doc, index, range, formula };
 }
 
 interface BlockSourceControls {
@@ -42,9 +45,13 @@ function blockPreview(raw: string, block: SourceBlock, source: string) {
   if (!isWellFormed(source) || /\r(?!\n)/.test(source)) return undefined;
   const parsed = parse(raw);
   const range = parsed.ranges[block.index];
+  const edited = block.formula ?? block.range;
+  const adjustedEnd = block.range.end + source.length - (edited.end - edited.start);
   if (parsed.issues.length || !range || range.start < block.range.start ||
-      range.end > block.range.start + source.length ||
+      range.end > adjustedEnd ||
       parsed.doc.childCount !== block.doc.childCount) return undefined;
+  if (block.formula && !parsed.opaqueSpans.some(span => span.kind === "inline_math" &&
+      span.sourceStart === edited.start && span.sourceEnd === edited.start + source.length)) return undefined;
   for (let index = 0; index < parsed.doc.childCount; index++) {
     if (index !== block.index && !parsed.doc.child(index).eq(block.doc.child(index))) return undefined;
   }
@@ -59,13 +66,14 @@ export function mountBlockSourceEditor(
 ): BlockSourceControls {
   const document = parent.ownerDocument;
   const window = document.defaultView!;
-  const { raw, range } = block;
+  const { raw } = block;
+  const range = block.formula ?? block.range;
   const original = raw.slice(range.start, range.end);
   const dialog = document.createElement("dialog");
   dialog.className = "block-source-editor";
-  dialog.setAttribute("aria-label", "编辑当前块的 Markdown");
+  dialog.setAttribute("aria-label", block.formula ? "编辑行内公式" : "编辑当前块的 Markdown");
   const area = document.createElement("textarea");
-  area.setAttribute("aria-label", "当前块 Markdown");
+  area.setAttribute("aria-label", block.formula ? "行内公式 Markdown" : "当前块 Markdown");
   area.spellcheck = false;
   area.autocapitalize = "off";
   const kernel = new TextAreaEditorKernel(area);
@@ -74,7 +82,9 @@ export function mountBlockSourceEditor(
     from: Math.min(selection.anchor, selection.head) - range.start,
     to: Math.max(selection.anchor, selection.head) - range.start,
   });
-  if (localSelection.ok) {
+  if (block.formula) {
+    area.setSelectionRange(1, area.value.length - 1);
+  } else if (localSelection.ok) {
     area.setSelectionRange(localSelection.value.start, localSelection.value.end,
       selection.anchor > selection.head ? "backward" : "forward");
   } else {
@@ -126,7 +136,8 @@ export function mountBlockSourceEditor(
       // The draft renderer is read-only and does not activate document links.
       preview.querySelectorAll("a[href]").forEach(anchor => anchor.removeAttribute("href"));
     }
-    status.textContent = lastPreview ? "" : "修改需保留一个完整块，且不能改变邻近块。";
+    status.textContent = lastPreview ? "" : block.formula ? "请保留一对 $ 定界符及其中的公式。"
+      : "修改需保留一个完整块，且不能改变邻近块。";
     applyButton.disabled = kernel.composing || !lastPreview;
     return current;
   };
@@ -139,7 +150,9 @@ export function mountBlockSourceEditor(
     const mapped = ledger.ok && sourceToVisual(ledger.ledger, current.selection.anchor, current.selection.head,
       { collapsedAffinity: current.selection.affinity }).ok;
     const nextSelection = mapped ? current.selection : {
-      anchor: updatedRange.start, head: updatedRange.start, affinity: "right" as const,
+      anchor: block.formula ? range.start + current.source.length : updatedRange.start,
+      head: block.formula ? range.start + current.source.length : updatedRange.start,
+      affinity: "right" as const,
     };
     if (actions.apply(current.candidate, nextSelection)) return true;
     status.textContent = "块源码无法应用，草稿已保留。";

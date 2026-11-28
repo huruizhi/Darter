@@ -10,6 +10,8 @@ import {
 } from "./editor-runtime";
 import type { InkoraEditorSession } from "./editor-session";
 import { SourceAuthoritySession } from "./source-authority";
+import { parse as parseSource } from "./source-document";
+import { buildSourceLedger } from "./source-ledger";
 import { createPasteTransaction } from "./editor-session";
 import {
   setHeading,
@@ -643,6 +645,123 @@ describe("production source authority runtime", () => {
     expect(session.status.revision).toBe(0);
     expect(runtime.status.canUndo).toBe(false);
     runtime.destroy();
+  });
+
+  it("keeps split drafts, IME preview and directed source selection independent of history", async () => {
+    const { dom, runtime, session } = createRuntime("\uFEFF# 原题\r\n\r\n正文\n");
+    const page = dom.window.document;
+    expect(runtime.toggleSourcePreview()).toBe(true);
+    const area = page.querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    const preview = () => page.querySelector(".source-split-preview h1")?.textContent;
+    expect(preview()).toBe("原题");
+    area.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    area.value = "\uFEFF# 中文\n\n正文\n";
+    area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true, isComposing: true }));
+    expect(preview()).toBe("原题");
+    expect(runtime.toggleSourcePreview()).toBe(false);
+    area.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
+    expect(preview()).toBe("中文");
+    expect(session.status.revision).toBe(0);
+    expect(runtime.getText()).toBe("\uFEFF# 原题\r\n\r\n正文\n");
+    area.setSelectionRange(3, 5, "backward");
+    expect(runtime.toggleSourcePreview()).toBe(true);
+    expect(runtime.toggleSourcePreview()).toBe(true);
+    expect(page.querySelector("textarea#editor")).toBe(area);
+    expect(area.selectionDirection).toBe("backward");
+    expect(runtime.applySourceDraft()).toBe(true);
+    expect(runtime.getText()).toBe("\uFEFF# 中文\r\n\r\n正文\n");
+    expect(session.status.revision).toBe(1);
+    expect(runtime.undo()).toBe(true);
+    await vi.waitFor(() => expect(preview()).toBe("原题"));
+    expect(runtime.redo()).toBe(true);
+    await vi.waitFor(() => expect(preview()).toBe("中文"));
+    runtime.destroy();
+    expect(page.querySelector(".source-split-preview")).toBeNull();
+  });
+
+  it("pairs CJK punctuation in one visual undo unit and keeps navigation out of history", () => {
+    const { dom, runtime, session } = createRuntime("中文\r\n");
+    let view = (runtime as unknown as { view: EditorView }).view;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3, 1)));
+    const press = (key: string) => view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key, bubbles: true, cancelable: true,
+    }));
+    expect(press("（")).toBe(false);
+    expect(runtime.getText()).toBe("（中文）\r\n");
+    expect(view.state.selection.anchor).toBeGreaterThan(view.state.selection.head);
+    expect(session.status.revision).toBe(1);
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.getText()).toBe("中文\r\n");
+    expect(runtime.redo()).toBe(true);
+    view = (runtime as unknown as { view: EditorView }).view;
+    expect(view.state.selection.anchor).toBeGreaterThan(view.state.selection.head);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 4)));
+    const before = session.status.revision;
+    expect(press("Tab")).toBe(false);
+    expect(view.state.selection.head).toBe(5);
+    expect(session.status.revision).toBe(before);
+    expect(runtime.getText()).toBe("（中文）\r\n");
+    runtime.destroy();
+  });
+
+  it("keeps composition keys and code literal and removes only an adjacent empty pair", () => {
+    const { dom, runtime, session } = createRuntime("甲（）\n\n`a`");
+    const view = (runtime as unknown as { view: EditorView }).view;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)));
+    const press = (key: string, isComposing = false) => view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key, isComposing, bubbles: true, cancelable: true,
+    }));
+    press("Backspace", true);
+    expect(runtime.getText()).toBe("甲（）\n\n`a`");
+    expect(press("Backspace")).toBe(false);
+    expect(runtime.getText()).toBe("甲\n\n`a`");
+    expect(session.status.revision).toBe(1);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)));
+    press("(");
+    expect(runtime.getText()).toBe("甲\n\n`a`");
+    runtime.destroy();
+  });
+
+  it("renders and edits an inline formula without touching surrounding original Markdown", async () => {
+    const raw = "\uFEFF公式 $x^2$ 与 `$literal$`。\r\n\r\n__保留__\n";
+    const { dom, runtime } = createRuntime(raw);
+    const page = dom.window.document;
+    const parsed = parseSource(raw);
+    const ledger = buildSourceLedger(raw, parsed.doc, parsed.ranges, parsed.tokenEvidence);
+    expect(ledger.ok, JSON.stringify(ledger.ok ? [] : ledger.diagnostics)).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(page.querySelectorAll("#editor math")).toHaveLength(1);
+    expect(page.querySelector("#editor math msup")).not.toBeNull();
+    page.querySelector<HTMLButtonElement>("button.inline-math")!.click();
+    const area = page.querySelector<HTMLTextAreaElement>("[aria-label='行内公式 Markdown']")!;
+    expect(area.value).toBe("$x^2$");
+    expect(area.value.slice(area.selectionStart, area.selectionEnd)).toBe("x^2");
+    area.value = "$y_1$";
+    area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    await vi.waitFor(() => expect(page.querySelector(".block-source-preview math msub")).not.toBeNull());
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.applySourceDraft()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw.replace("$x^2$", "$y_1$") });
+    expect(page.querySelector("#editor math msub")).not.toBeNull();
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.redo()).toBe(true);
+    expect(page.querySelector("#editor math msub")).not.toBeNull();
+    runtime.destroy();
+  });
+
+  it("renders closed math typed inline while treating currency, escapes and code as literal", () => {
+    const { runtime, dom } = createRuntime("");
+    const view = (runtime as unknown as { view: EditorView }).view;
+    typeThroughInputRules(view, "公式$x^2$次");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "公式$x^2$次" });
+    expect(dom.window.document.querySelector("#editor math msup")).not.toBeNull();
+    runtime.destroy();
+    const literal = "Prices $10 and $20, \\$escaped\\$ and `$code$`.\n";
+    const literalRuntime = createRuntime(literal);
+    expect(literalRuntime.runtime.snapshotText()).toEqual({ ok: true, value: literal });
+    expect(literalRuntime.dom.window.document.querySelector("#editor math")).toBeNull();
+    literalRuntime.runtime.destroy();
   });
 
   it.each([

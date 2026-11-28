@@ -288,10 +288,10 @@
         "SYN-U005",
         "ENC-001"
       ],
-      "raw": "Before $x$ after.\n",
+      "raw": "Before $x $ after.\n",
       "saveEligible": false,
       "explicitSourceCommit": {
-        "raw": "Before $y$ after.\n",
+        "raw": "Before $y $ after.\n",
         "saveEligible": true,
         "retainDiagnostics": true,
         "historyDelta": 1

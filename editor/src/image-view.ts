@@ -48,6 +48,11 @@ export class ImageResourceRegistry {
     return this.descriptors.get(href) ?? { href, status: "pending" };
   }
 
+  authorizedDisplayURL(href: string): string | undefined {
+    const { status, displayURL } = this.descriptor(href);
+    return status === "ready" && displayURL && capabilityPattern.test(displayURL) ? displayURL : undefined;
+  }
+
   subscribe(href: string, listener: () => void): () => void {
     const listeners = this.listeners.get(href) ?? new Set<() => void>();
     listeners.add(listener);

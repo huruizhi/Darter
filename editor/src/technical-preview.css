@@ -62,3 +62,16 @@ div#editor .is-mermaid:has(> .mermaid-preview[data-state="ready"]):not(.inkora-c
 }
 
 .technical-edit:focus-visible { outline: 2px solid AccentColor; outline-offset: 2px; }
+.inline-math {
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+button.inline-math {
+  padding: 0 0.15em;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}

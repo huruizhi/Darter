@@ -41,7 +41,7 @@
 - **当前块源码。** 可视编辑时按 F5，或选「显示」→「编辑当前块源码」。面板选取光标所在的顶层块，表格、列表和引用按外层块编辑。草稿保留块内换行，并让新增换行继承当前行。预览在约 65 ms 的停键后用当前文档上下文解析，只渲染目标块。输入法组字期间保留稳定预览。应用需保持一个可以定位的块，周围节点的解析结果不变。[块源码面板](../../editor/src/block-source-editor.ts) · [菜单](../../app/Sources/EditorCommandMenus.swift)
 - **应用、取消与保存。** 应用或 Cmd+Enter 只替换当前块的原文范围，并通过现有源码会话提交一次文档编辑。Esc 丢弃草稿，未提交的改动会阻断保存快照。关闭面板后恢复正文焦点，选区能映射时保留方向和位置。块面板使用现有 schema 的静态投影。正文中的图片解析和 Mermaid 渲染继续由原来的 NodeView 提供。[运行时接线](../../editor/src/editor-runtime.ts) · [保存与 Bridge](../bridge-protocol.md)
 
-本次实现覆盖 Inkora 现有 Markdown 支持范围内的原位格式和当前块源码预览。整篇源码分栏、括号自动配对、VMark 的扩展标记和行内公式可另行评估。行内公式沿用 [Markdown 支持矩阵](../markdown-support.md) 的原文保护约定。
+本次实现覆盖原位格式和当前块源码预览。后续实现与验证覆盖[整篇源码分栏、括号自动配对和行内公式](vmark-editing-parity.md)。
 
 [release]: https://github.com/xiaolai/vmark/releases/tag/v1.0.3
 [lock]: https://github.com/xiaolai/vmark/blob/dab4f3073f8cc19474ca94224e05c4f205ca1e59/pnpm-lock.yaml#L178-L222

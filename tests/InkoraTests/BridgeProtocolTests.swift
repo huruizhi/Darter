@@ -3,7 +3,7 @@ import XCTest
 final class BridgeProtocolTests: XCTestCase {
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
-      "sourceMode", "visualMode", "blockSource", "applySource", "cancelSource",
+      "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
       "insertTable", "insertImage",
       "find", "toggleOutline", "readingWidth760", "readingWidth900",
     ] {

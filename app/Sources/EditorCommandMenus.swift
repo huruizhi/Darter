@@ -21,6 +21,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction(
       "源码模式", .sourceMode, to: viewMenu, key: "2", modifiers: [.command, .option, .shift])
     addEditorAction(
+      "切换源码分栏预览", .splitMode, to: viewMenu,
+      key: String(UnicodeScalar(NSF6FunctionKey)!), modifiers: [.shift])
+    addEditorAction(
       "编辑当前块源码…", .blockSource, to: viewMenu,
       key: String(UnicodeScalar(NSF5FunctionKey)!), modifiers: [])
     addEditorAction(
