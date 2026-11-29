@@ -38,4 +38,4 @@ function visit(name, from) {
 const project = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 for (const name of Object.keys(project.dependencies)) visit(name, root);
 writeFileSync(join(root, 'public/RENDERER_NOTICES.txt'),
-  'Inkora production dependency licenses\n====================================\n\n' + notices.sort().join('\n\n---\n\n') + '\n');
+  'Darter production dependency licenses\n====================================\n\n' + notices.sort().join('\n\n---\n\n') + '\n');

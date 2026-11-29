@@ -17,10 +17,10 @@ class ManifestTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.archive = self.root / 'Inkora.zip'
+        self.archive = self.root / 'Darter.zip'
         self.output = self.root / 'out'
         self.input = self.root / 'input.json'
-        self.info = {'CFBundleIdentifier': 'com.huruizhi.Inkora', 'CFBundleVersion': '10',
+        self.info = {'CFBundleIdentifier': 'com.huruizhi.Darter', 'CFBundleVersion': '10',
                      'CFBundleShortVersionString': '0.1.0'}
         self.package()
         self.args = ['--output', str(self.output), '--archive', str(self.archive),
@@ -29,7 +29,7 @@ class ManifestTests(unittest.TestCase):
 
     def package(self):
         with zipfile.ZipFile(self.archive, 'w') as archive:
-            archive.writestr('Inkora.app/Contents/Info.plist', plistlib.dumps(self.info))
+            archive.writestr('Darter.app/Contents/Info.plist', plistlib.dumps(self.info))
 
     def invoke(self, success=True, action='create', extra=()):
         if not success:
@@ -63,7 +63,7 @@ class ManifestTests(unittest.TestCase):
             fixture = os.environ.get('MANIFEST_FIXTURE_DIR')
             if fixture:
                 Path(fixture).mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.archive, Path(fixture) / 'Inkora.zip')
+                shutil.copyfile(self.archive, Path(fixture) / 'Darter.zip')
         self.invoke(extra=['--channel', 'stable', '--tag', 'v0.1.0'])
 
     def test_build_rejections(self):
@@ -94,7 +94,7 @@ class ManifestTests(unittest.TestCase):
                             url.replace('github.com', 'user:secret@github.com'),
                             url.replace('github.com', 'github.com:443'),
                             url.replace('huruizhi/Inkora', 'other/Inkora'),
-                            url.replace('beta.3', 'beta.4'), url.replace('Inkora.zip', 'Other.zip')]:
+                            url.replace('beta.3', 'beta.4'), url.replace('Darter.zip', 'Other.zip')]:
             with self.subTest(url=replacement):
                 modified = copy.deepcopy(manifest)
                 modified['assets'][0]['url'] = replacement
@@ -117,7 +117,7 @@ class ManifestTests(unittest.TestCase):
         self.info['CFBundleIdentifier'] = 'wrong.bundle'
         self.package()
         self.invoke(False)
-        self.info['CFBundleIdentifier'] = 'com.huruizhi.Inkora'
+        self.info['CFBundleIdentifier'] = 'com.huruizhi.Darter'
         self.package()
         for extra in [ ['--tag', 'v0.2.0-beta.3'], ['--channel', 'stable'],
                        ['--tag', 'v0.1.0-beta.0'], ['--source-commit', 'A' * 40],

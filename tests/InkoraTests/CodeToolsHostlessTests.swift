@@ -48,14 +48,14 @@ final class CodeToolsHostlessTests: XCTestCase {
     try withEditor(raw) { _, controller, web, window, _ in
       _ = try js(
         """
-        try{window.codeToolsStoredNumbers=localStorage.getItem('inkora.code.line-numbers.v1')}catch{}
+        try{window.codeToolsStoredNumbers=localStorage.getItem('darter.code.line-numbers.v1')}catch{}
         window.codeToolsInitialNumbers=document.querySelector('[aria-label="显示代码行号"]').getAttribute('aria-pressed');
         if(codeToolsInitialNumbers!=='true')document.querySelector('[aria-label="显示代码行号"]').click();
         window.codeToolsOriginalNode=document.querySelector('pre code');true
         """, web)
       defer {
         _ = try? js(
-          "if(document.querySelector('[aria-label=\"显示代码行号\"]').getAttribute('aria-pressed')!==codeToolsInitialNumbers)document.querySelector('[aria-label=\"显示代码行号\"]').click();try{if(codeToolsStoredNumbers===null)localStorage.removeItem('inkora.code.line-numbers.v1');else if(typeof codeToolsStoredNumbers==='string')localStorage.setItem('inkora.code.line-numbers.v1',codeToolsStoredNumbers)}catch{};true",
+          "if(document.querySelector('[aria-label=\"显示代码行号\"]').getAttribute('aria-pressed')!==codeToolsInitialNumbers)document.querySelector('[aria-label=\"显示代码行号\"]').click();try{if(codeToolsStoredNumbers===null)localStorage.removeItem('darter.code.line-numbers.v1');else if(typeof codeToolsStoredNumbers==='string')localStorage.setItem('darter.code.line-numbers.v1',codeToolsStoredNumbers)}catch{};true",
           web)
       }
       for width: CGFloat in [900, 360] {

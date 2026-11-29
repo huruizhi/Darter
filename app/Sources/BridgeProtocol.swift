@@ -517,7 +517,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   private static func isCapabilityURL(_ string: String) -> Bool {
     guard
       let components = URLComponents(string: string),
-      components.scheme == "inkora-asset",
+      components.scheme == "darter-asset",
       components.host == "resource",
       components.user == nil,
       components.password == nil,

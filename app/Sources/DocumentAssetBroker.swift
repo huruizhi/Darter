@@ -51,7 +51,7 @@ protocol AssetTaskDelivery: Sendable {
 }
 
 private struct QueueAssetScheduler: AssetReadScheduling {
-  let queue = DispatchQueue(label: "inkora.asset.read", attributes: .concurrent)
+  let queue = DispatchQueue(label: "darter.asset.read", attributes: .concurrent)
   func perform(_ operation: @escaping @Sendable () -> Void) { queue.async(execute: operation) }
 }
 
@@ -451,7 +451,7 @@ final class DocumentAssetTaskCore: @unchecked Sendable {
       url.pathComponents.count == 2,
       let token = UUID(uuidString: url.lastPathComponent)
     else {
-      outlet.fail(NSError(domain: "InkoraAsset", code: 400))
+      outlet.fail(NSError(domain: "DarterAsset", code: 400))
       return
     }
     let identity = outlet.identity
@@ -463,7 +463,7 @@ final class DocumentAssetTaskCore: @unchecked Sendable {
         guard broker.isCurrent(token: token), result.status == .ready,
           let data = result.data, let mime = result.mimeType
         else {
-          outlet.fail(NSError(domain: "InkoraAsset", code: result.status == .stale ? 409 : 403))
+          outlet.fail(NSError(domain: "DarterAsset", code: result.status == .stale ? 409 : 403))
           return
         }
         let response = URLResponse(
@@ -495,7 +495,7 @@ private final class WKDocumentAssetOutlet: DocumentAssetTaskOutlet, @unchecked S
 }
 
 final class DocumentAssetSchemeHandler: NSObject, WKURLSchemeHandler {
-  nonisolated static let scheme = "inkora-asset"
+  nonisolated static let scheme = "darter-asset"
   private let core: DocumentAssetTaskCore
 
   init(broker: DocumentAssetBroker) {

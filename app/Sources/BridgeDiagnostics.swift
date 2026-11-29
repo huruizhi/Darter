@@ -28,7 +28,7 @@ final class BridgeDiagnostics {
   private let sink: Sink?
 
   init(
-    subsystem: String = "com.huruizhi.Inkora",
+    subsystem: String = "com.huruizhi.Darter",
     sink: Sink? = nil
   ) {
     logger = Logger(subsystem: subsystem, category: "EditorBridge")
@@ -44,7 +44,7 @@ final class BridgeDiagnostics {
     logger.log(
       "event=\(name, privacy: .public) request_id=\(requestID, privacy: .public) revision=\(revision, privacy: .public) category=\(category, privacy: .public)"
     )
-    if Bundle.main.bundleIdentifier == "com.huruizhi.Inkora.UITesting",
+    if Bundle.main.bundleIdentifier == "com.huruizhi.Darter.UITesting",
       let path = ProcessInfo.processInfo.environment["INKORA_MARKDOWN_SNAPSHOT_SOURCE"]
     {
       let url = URL(fileURLWithPath: path).appendingPathExtension("log")

@@ -1,4 +1,4 @@
-# Inkora
+# Darter
 
 面向 macOS 的现代 Markdown 编辑器：所见即所得的实时渲染编辑，Markdown 文件保真优先。
 

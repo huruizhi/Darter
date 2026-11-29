@@ -75,8 +75,8 @@ struct ReleaseLookup: Sendable {
           "schema", "bundleIdentifier", "buildVersion", "marketingVersion", "channel", "tag",
           "sourceCommit", "assets",
         ],
-        schema == "inkora.release.v1", info["tag"] as? String == tag,
-        info["bundleIdentifier"] as? String == "com.huruizhi.Inkora",
+        schema == "darter.release.v1", info["tag"] as? String == tag,
+        info["bundleIdentifier"] as? String == "com.huruizhi.Darter",
         info["channel"] as? String == (prerelease ? "beta" : "stable"),
         let version = info["buildVersion"] as? String
       else { throw ReleaseLookupError.unverifiable }
@@ -114,7 +114,7 @@ struct ReleaseLookup: Sendable {
         let zip = checks["zip"] as? [String: Any],
         let a = export["versions"] as? [String: String],
         let b = zip["versions"] as? [String: String],
-        a["CFBundleIdentifier"] == "com.huruizhi.Inkora", a == b,
+        ["com.huruizhi.Darter", "com.huruizhi.Inkora"].contains(a["CFBundleIdentifier"]), a == b,
         let version = a["CFBundleVersion"]
       else { throw ReleaseLookupError.unverifiable }
       for check in checks.values {

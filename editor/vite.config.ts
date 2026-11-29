@@ -4,7 +4,7 @@ export default defineConfig({
   base: "./",
   plugins: [
     {
-      name: "inkora-classic-file-build",
+      name: "darter-classic-file-build",
       apply: "build",
       transformIndexHtml: {
         order: "post",

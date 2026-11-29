@@ -41,9 +41,9 @@ def zip_info(path):
         require(all(not name.startswith('/') and '..' not in Path(name).parts for name in names),
                 'Unsafe ZIP path')
         infos = [name for name in names if name.endswith('.app/Contents/Info.plist') and name.count('/') == 2]
-        require(infos == ['Inkora.app/Contents/Info.plist'], 'Expected only Inkora.app')
+        require(infos == ['Darter.app/Contents/Info.plist'], 'Expected only Darter.app')
         info = plistlib.loads(archive.read(infos[0]))
-    require(info.get('CFBundleIdentifier') == 'com.huruizhi.Inkora', 'Wrong bundleIdentifier')
+    require(info.get('CFBundleIdentifier') == 'com.huruizhi.Darter', 'Wrong bundleIdentifier')
     build_version(info.get('CFBundleVersion'))
     require(isinstance(info.get('CFBundleShortVersionString'), str) and
             re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)',
@@ -69,7 +69,7 @@ def candidate(archive, assets, tag, channel, source):
         records.append({'name': path.name,
                         'url': f'https://github.com/{REPOSITORY}/releases/download/{tag}/{path.name}',
                         'byteLength': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
-    return {'schema': 'inkora.release.v1', 'bundleIdentifier': info['CFBundleIdentifier'],
+    return {'schema': 'darter.release.v1', 'bundleIdentifier': info['CFBundleIdentifier'],
             'buildVersion': info['CFBundleVersion'], 'marketingVersion': marketing,
             'channel': channel, 'tag': tag, 'sourceCommit': source, 'assets': records}
 

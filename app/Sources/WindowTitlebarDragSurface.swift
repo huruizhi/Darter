@@ -102,7 +102,7 @@ final class WindowTitlebarDragSurface: NSView {
       && abs(lhs.width - rhs.width) <= 1 && abs(lhs.height - rhs.height) <= 1
   }
 
-  // The same inkora JSON transport and origin checks as document events. Geometry
+  // The same darter JSON transport and origin checks as document events. Geometry
   // is refreshed after CSS layout, including sidebar transitions and statistics.
   static let layoutScript = """
     (() => {
@@ -113,7 +113,7 @@ final class WindowTitlebarDragSurface: NSView {
         const tools = document.querySelector('.editor-corner-tools');
         if (!title || !tools) return;
         const t = title.getBoundingClientRect(), c = tools.getBoundingClientRect();
-        window.webkit.messageHandlers.inkora.postMessage(JSON.stringify({
+        window.webkit.messageHandlers.darter.postMessage(JSON.stringify({
           protocolVersion: 1, type: 'titlebarLayout',
           viewportWidth: innerWidth, viewportHeight: innerHeight,
           left: Math.max(90, t.left), right: Math.min(t.right, c.left),

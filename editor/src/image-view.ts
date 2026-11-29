@@ -23,7 +23,7 @@ export type ImageAttributeEdit = (
   attrs: { alt: string; title: string | null },
 ) => { ok: boolean; message?: string };
 
-const capabilityPattern = /^inkora-asset:\/\/resource\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const capabilityPattern = /^darter-asset:\/\/resource\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isExternal(href: string): boolean {
   return /^(?:https?|data|file):/i.test(href);

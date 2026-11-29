@@ -1,4 +1,4 @@
-# Inkora Agent 协作规范
+# Darter Agent 协作规范
 
 - 沟通与文档使用中文；代码标识符、提交信息使用英文 Conventional Commits（subject ≤72 字符）。
 - 每个任务在独立 worktree / 分支 `task/<TASK-ID>-<slug>` 上进行，只改任务范围内的文件。

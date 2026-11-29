@@ -120,11 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private func makeMainMenu() -> NSMenu {
     let mainMenu = NSMenu()
 
-    let applicationItem = NSMenuItem(title: "Inkora", action: nil, keyEquivalent: "")
+    let applicationItem = NSMenuItem(title: "Darter", action: nil, keyEquivalent: "")
     mainMenu.addItem(applicationItem)
     let applicationMenu = NSMenu()
     applicationMenu.addItem(
-      withTitle: "About Inkora",
+      withTitle: "About Darter",
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       keyEquivalent: ""
     )
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     applicationMenu.addItem(.separator())
     applicationMenu.addItem(
-      withTitle: "Quit Inkora",
+      withTitle: "Quit Darter",
       action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q"
     )

@@ -104,7 +104,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       requestTimeout: requestTimeout,
       diagnostics: diagnostics
     )
-    configuration.userContentController.add(bridge, name: "inkora")
+    configuration.userContentController.add(bridge, name: "darter")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -148,7 +148,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         self.navigateSidebarFile(file, access: access, completion: completion)
       })
     sidebarBridge.useFolder(document?.sidebarFolderAccess)
-    configuration.userContentController.add(sidebarBridge, name: "inkoraSidebar")
+    configuration.userContentController.add(sidebarBridge, name: "darterSidebar")
 
     let webView = InkoraWebView(frame: .zero, configuration: configuration)
     webView.imageFileHandler = { [weak self] url in self?.beginImageImport(fileURL: url) }
@@ -540,7 +540,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   // Explicitly enabled only in the isolated UI application; no production I/O.
   private func captureTestSnapshot(_ state: BridgeEditorState, bridge: EditorBridge) {
-    guard Bundle.main.bundleIdentifier == "com.huruizhi.Inkora.UITesting",
+    guard Bundle.main.bundleIdentifier == "com.huruizhi.Darter.UITesting",
       let path = ProcessInfo.processInfo.environment["INKORA_MARKDOWN_SNAPSHOT_SOURCE"]
     else { return }
     let identity = "\(state.documentID):\(state.revision)"
@@ -1192,7 +1192,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     let localOwners = LocalImageMigrationCoordinator.localImageURIs(in: ownership.imageURIs)
     let hasDraftOwner = ownership.imageURIs.contains {
-      $0.lowercased().hasPrefix("inkora-draft:")
+      $0.lowercased().hasPrefix("darter-draft:")
     }
     if localOwners.isEmpty && !hasDraftOwner {
       completion(.success(nil))
@@ -1554,7 +1554,7 @@ final class EditorRecoveryView: NSView {
 
   init(message: String, target: AnyObject, action: Selector) {
     messageLabel = NSTextField(
-      labelWithString: "Inkora could not load the editor: \(message)"
+      labelWithString: "Darter could not load the editor: \(message)"
     )
     retryButton = NSButton(title: "Reload Editor", target: target, action: action)
     super.init(frame: .zero)

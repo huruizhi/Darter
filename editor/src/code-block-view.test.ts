@@ -245,7 +245,7 @@ describe("code block node view", () => {
     const link = harness.view.dom.querySelector<HTMLButtonElement>("button.inkora-code-license");
     expect(link).not.toBeNull();
     link!.click();
-    expect(harness.view.dom.querySelector(".inkora-code-notices pre")!.textContent).toContain("Inkora production dependency licenses");
+    expect(harness.view.dom.querySelector(".inkora-code-notices pre")!.textContent).toContain("Darter production dependency licenses");
     expect(link!.getAttribute("aria-label")).toBe("第三方许可");
   });
 

@@ -124,7 +124,7 @@ final class LocalImageMigrationCoordinator {
 
   func publish(_ plan: LocalImageMigrationPlan) throws {
     let staging = plan.targetAuthorizedDirectory.appendingPathComponent(
-      ".inkora-image-staging-\(plan.id.uuidString.lowercased())", isDirectory: true)
+      ".darter-image-staging-\(plan.id.uuidString.lowercased())", isDirectory: true)
     do {
       try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
       defer { try? FileManager.default.removeItem(at: staging) }
@@ -296,7 +296,7 @@ final class LocalImageMigrationCoordinator {
 
   private static func isLocalRelativeURI(_ uri: String) -> Bool {
     guard !uri.isEmpty, !uri.hasPrefix("/"), !uri.hasPrefix("#"),
-      !uri.lowercased().hasPrefix("inkora-draft:")
+      !uri.lowercased().hasPrefix("darter-draft:")
     else { return false }
     guard let components = URLComponents(string: uri) else { return false }
     return components.scheme == nil && components.host == nil

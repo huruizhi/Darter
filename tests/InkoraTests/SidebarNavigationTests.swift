@@ -303,7 +303,7 @@ final class SidebarNavigationTests: XCTestCase {
     let bridge = EditorBridge(
       delegate: delegate, requestTimeout: .milliseconds(30),
       evaluator: { script, completion in
-        let prefix = "window.inkora.receive("
+        let prefix = "window.darter.receive("
         if script.hasPrefix(prefix), script.hasSuffix(")") {
           let literal = String(script.dropFirst(prefix.count).dropLast())
           if let json = try? JSONDecoder().decode(String.self, from: Data(literal.utf8)),

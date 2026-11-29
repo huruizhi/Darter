@@ -3,12 +3,12 @@
 set -euo pipefail
 
 if (( $# != 1 )); then
-  print -u2 "Usage: ui-launch-smoke.sh <Inkora.app>"
+  print -u2 "Usage: ui-launch-smoke.sh <Darter.app>"
   exit 64
 fi
 
 app_bundle=$1
-executable="$app_bundle/Contents/MacOS/Inkora"
+executable="$app_bundle/Contents/MacOS/Darter"
 artifact_root=${INKORA_ARTIFACTS_DIR:-"$PWD/artifacts"}
 screenshot="$artifact_root/screenshots/launch.png"
 mkdir -p "${screenshot:h}"
@@ -20,12 +20,12 @@ capture_screenshot() {
 }
 
 if [[ ! -x $executable ]]; then
-  print -u2 "Inkora executable is missing: $executable"
+  print -u2 "Darter executable is missing: $executable"
   exit 66
 fi
 
 "$executable" -ApplePersistenceIgnoreState YES \
-  -INKTestDefaultsSuite "InkoraSmoke-$(uuidgen)" \
+  -INKTestDefaultsSuite "DarterSmoke-$(uuidgen)" \
   --inkora-test-recovery-session "$(uuidgen)" &
 app_pid=$!
 
@@ -39,7 +39,7 @@ trap cleanup EXIT INT TERM
 
 for _ in {1..30}; do
   if ! kill -0 "$app_pid" 2>/dev/null; then
-    print -u2 "Inkora exited during launch"
+    print -u2 "Darter exited during launch"
     capture_screenshot
     exit 1
   fi
@@ -47,4 +47,4 @@ for _ in {1..30}; do
 done
 
 capture_screenshot
-print -r -- "Inkora launch smoke passed (pid=$app_pid)"
+print -r -- "Darter launch smoke passed (pid=$app_pid)"

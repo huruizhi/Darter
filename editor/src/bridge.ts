@@ -624,7 +624,7 @@ function requireNullableString(value: Record<string, unknown>, key: string): str
   return field as string | null;
 }
 
-const capabilityPattern = /^inkora-asset:\/\/resource\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const capabilityPattern = /^darter-asset:\/\/resource\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function requireCapabilityURL(value: Record<string, unknown>, key: string): string {
   const field = requireString(value, key);

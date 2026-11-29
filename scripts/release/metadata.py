@@ -12,7 +12,7 @@ def invalid(message):
 
 def expand(value):
     if isinstance(value, str):
-        return value.replace("$(PRODUCT_BUNDLE_IDENTIFIER)", "com.huruizhi.Inkora")
+        return value.replace("$(PRODUCT_BUNDLE_IDENTIFIER)", "com.huruizhi.Darter")
     if isinstance(value, list):
         return [expand(item) for item in value]
     if isinstance(value, dict):
@@ -47,8 +47,8 @@ elif mode == "check":
     with open(sys.argv[3], "rb") as source:
         expected = expand(plistlib.load(source))
     actual = plistlib.loads(sys.stdin.buffer.read())
-    if info.get("CFBundleIdentifier") != "com.huruizhi.Inkora":
-        invalid("Release bundle id must be com.huruizhi.Inkora")
+    if info.get("CFBundleIdentifier") != "com.huruizhi.Darter":
+        invalid("Release bundle id must be com.huruizhi.Darter")
     # Xcode may inject only these signing metadata keys, never runtime exceptions.
     metadata = {"com.apple.application-identifier", "com.apple.developer.team-identifier"}
     if {k: v for k, v in actual.items() if k not in metadata} != expected:
@@ -56,7 +56,7 @@ elif mode == "check":
     team = os.environ.get("INKORA_TEAM_ID")
     if team:
         for key, value in (("com.apple.developer.team-identifier", team),
-                           ("com.apple.application-identifier", team + ".com.huruizhi.Inkora")):
+                           ("com.apple.application-identifier", team + ".com.huruizhi.Darter")):
             if key in actual and actual[key] != value:
                 invalid("Signed entitlement team or application identifier mismatch")
     print("Release bundle id and signed entitlements verified")

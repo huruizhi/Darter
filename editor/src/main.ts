@@ -41,14 +41,14 @@ import "./technical-preview.css";
 
 declare global {
   interface Window {
-    inkora: {
+    darter: {
       receive(serialized: string): void;
     };
-    inkoraSidebar: { receive(serialized: string): void };
+    darterSidebar: { receive(serialized: string): void };
     webkit?: {
       messageHandlers?: {
-        inkora?: { postMessage(serialized: string): void };
-        inkoraSidebar?: { postMessage(serialized: string): void };
+        darter?: { postMessage(serialized: string): void };
+        darterSidebar?: { postMessage(serialized: string): void };
       };
     };
 }
@@ -473,7 +473,7 @@ const sidebarConnection = new SidebarConnection({
   binding: () => activeDocumentID !== undefined && activeRevision !== undefined
     ? { documentID: activeDocumentID, revision: activeRevision } : undefined,
   send: serialized => {
-    const handler = window.webkit?.messageHandlers?.inkoraSidebar;
+    const handler = window.webkit?.messageHandlers?.darterSidebar;
     if (!handler) return false;
     handler.postMessage(serialized);
     return true;
@@ -483,7 +483,7 @@ const sidebarConnection = new SidebarConnection({
   result: (query, result) => panel.updateFileSearch(query, result),
   error: message => panel.showWorkspaceError(message),
 });
-window.inkoraSidebar = { receive: serialized => sidebarConnection.receive(serialized) };
+window.darterSidebar = { receive: serialized => sidebarConnection.receive(serialized) };
 function revealRange(command: Extract<NativeCommand, { type: "setDocumentTitle" | "revealRange" }>): "applied" | "sourceChoice" | undefined {
   const { documentID, revision } = command;
   const raw = runtime?.getText() ?? "";
@@ -792,7 +792,7 @@ function postToNative(message: Parameters<typeof encodeEditorMessage>[0]): void 
       availableCommands, readingWidth]);
   }
   const serialized = encodeEditorMessage(message);
-  const handler = window.webkit?.messageHandlers?.inkora;
+  const handler = window.webkit?.messageHandlers?.darter;
   if (handler) {
     handler.postMessage(serialized);
   }
@@ -827,7 +827,7 @@ function recordRuntimeChange(
   if (message) postToNative(message);
 }
 
-window.inkora = {
+window.darter = {
   receive(serialized: string): void {
     let requestID: string | undefined;
     try {

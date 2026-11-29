@@ -41,9 +41,9 @@ def metadata(archive, current, architectures):
         require(all(not n.startswith('/') and '..' not in Path(n).parts for n in names),
                 'Unsafe archive path')
         infos = [n for n in names if n.endswith('.app/Contents/Info.plist') and n.count('/') == 2]
-        require(infos == ['Inkora.app/Contents/Info.plist'], 'Expected exactly Inkora.app')
+        require(infos == ['Darter.app/Contents/Info.plist'], 'Expected exactly Darter.app')
         info = plistlib.loads(package.read(infos[0]))
-        require(info.get('CFBundleIdentifier') == 'com.huruizhi.Inkora', 'Wrong bundle ID')
+        require(info.get('CFBundleIdentifier') == 'com.huruizhi.Darter', 'Wrong bundle ID')
         version = info.get('CFBundleVersion', '')
         require(isinstance(version, str) and re.fullmatch(r'[1-9][0-9]*', version)
                 and int(version) > current, 'Build must increase')
@@ -53,10 +53,10 @@ def metadata(archive, current, architectures):
         require(re.fullmatch(r'\d+\.\d+(?:\.\d+)?', minimum) and int(minimum.split('.')[0]) >= 14,
                 'Invalid minimum macOS')
         executable = info.get('CFBundleExecutable', '')
-        require(executable == 'Inkora', 'Unexpected executable')
-        with tempfile.TemporaryDirectory(prefix='inkora-architecture-') as directory:
+        require(executable == 'Darter', 'Unexpected executable')
+        with tempfile.TemporaryDirectory(prefix='darter-architecture-') as directory:
             binary = Path(directory) / executable
-            binary.write_bytes(package.read('Inkora.app/Contents/MacOS/' + executable))
+            binary.write_bytes(package.read('Darter.app/Contents/MacOS/' + executable))
             actual = set(run(['lipo', '-archs', str(binary)]).split())
         require(actual == set(architectures.split(',')), 'Archive architectures differ')
         return info
@@ -104,10 +104,10 @@ def main():
         signature = run([tool, '--ed-key-file', key, '-p', archive])
         root = ET.Element('rss', version='2.0')
         channel = ET.SubElement(root, 'channel')
-        ET.SubElement(channel, 'title').text = 'Inkora'
+        ET.SubElement(channel, 'title').text = 'Darter'
         ET.SubElement(channel, 'link').text = args.feed_url
         item = ET.SubElement(channel, 'item')
-        ET.SubElement(item, 'title').text = 'Inkora ' + info['CFBundleShortVersionString']
+        ET.SubElement(item, 'title').text = 'Darter ' + info['CFBundleShortVersionString']
         for tag, value in [('version', info['CFBundleVersion']),
                            ('shortVersionString', info['CFBundleShortVersionString']),
                            ('minimumSystemVersion', info['LSMinimumSystemVersion'])]:

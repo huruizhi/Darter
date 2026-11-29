@@ -486,6 +486,6 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
       let text = String(data: argument, encoding: .utf8)
     else { return }
     replySink?(json)
-    webView?.evaluateJavaScript("window.inkoraSidebar?.receive(\(text))", completionHandler: nil)
+    webView?.evaluateJavaScript("window.darterSidebar?.receive(\(text))", completionHandler: nil)
   }
 }
