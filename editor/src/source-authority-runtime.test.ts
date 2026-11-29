@@ -750,6 +750,41 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
+  it.each([
+    ["clear", "\uFEFF公式 $x^2$ 与 `$literal$`。\r\n\r\n__保留__\n", "$$"],
+    ["clear all", "前文\r\n\r\n$x^2$\r\n\r\n__后文__\n", ""],
+    ["delete button", "\uFEFF$x^2$\r\n", null],
+  ])("removes the exact inline formula source through %s and keeps document history", (_action, raw, cleared) => {
+    const { dom, runtime } = createRuntime(raw);
+    const page = dom.window.document;
+    const expected = raw.replace("$x^2$", "");
+    page.querySelector<HTMLButtonElement>("button.inline-math")!.click();
+
+    if (cleared === null) {
+      const button = [...page.querySelectorAll<HTMLButtonElement>("dialog button")]
+        .find(button => button.textContent === "删除公式");
+      expect(button).toBeDefined();
+      button!.click();
+    } else {
+      const area = page.querySelector<HTMLTextAreaElement>("[aria-label='行内公式 Markdown']")!;
+      area.value = cleared;
+      area.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+      expect(runtime.getText()).toBe(raw);
+      expect(runtime.applySourceDraft()).toBe(true);
+    }
+
+    expect(page.querySelector(".block-source-editor")).toBeNull();
+    expect(page.querySelector("#editor math")).toBeNull();
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    const deletionPoint = raw.indexOf("$x^2$");
+    expect(runtime.directedSelection).toEqual({ selectionAnchor: deletionPoint, selectionHead: deletionPoint });
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    runtime.destroy();
+  });
+
   it("renders closed math typed inline while treating currency, escapes and code as literal", () => {
     const { runtime, dom } = createRuntime("");
     const view = (runtime as unknown as { view: EditorView }).view;
