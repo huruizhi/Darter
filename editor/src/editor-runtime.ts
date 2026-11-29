@@ -3,7 +3,7 @@ import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
-import { NodeSelection, Selection, TextSelection, type EditorState } from "prosemirror-state";
+import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -305,8 +305,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   snapshotText(): SourceNavigationResult<string> {
-    if (this.composing) return { ok: false, message: "请先完成组合输入" };
-    if (!this.session.saveEligible) {
+    if (this.composing || !this.session.saveEligible) {
       const reason = this.session.draftDirty
         ? "源码草稿尚未提交"
         : this.session.issues[0]?.message ??
@@ -446,12 +445,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         if (parsed.issues.length || match?.kind !== "protected_block" ||
             parsed.doc.nodeAt(match.pos)?.attrs.kind !== "math") return false;
         const caret = { anchor: end, head: end, affinity: "right" as const };
-        if (changed ? !this.session.updateDraft(candidate, caret) || !this.session.applySource()
-          : !this.session.cancelSource()) return false;
+        const accepted = changed
+          ? this.session.updateDraft(candidate, caret) && this.session.applySource()
+          : this.session.cancelSource();
+        if (!accepted) return false;
         const state = this.session.state;
-        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true)
-          ?? NodeSelection.create(state.doc, match.pos);
-        this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
+        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true);
+        if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
+        else this.session.selectBlockMath(match.pos);
         this.closeBlockSource(focusEditor);
         this.notifyChange(changed ? "document" : "status");
         return true;
@@ -947,6 +948,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
               !event.isComposing && event.keyCode !== 229 && !this.composing && !activeView.composing) {
             const entry = this.session.captureBlockMathEntry();
             if (entry && this.openBlockMath(entry)) {
+              event.preventDefault();
+              return true;
+            }
+            const raw = this.session.currentRaw;
+            if (!this.blockSourceOpen && this.session.enterAfterTerminalMath()) {
+              activeView.updateState(this.session.state);
+              this.notifyChange(raw === this.session.currentRaw ? "status" : "document");
               event.preventDefault();
               return true;
             }

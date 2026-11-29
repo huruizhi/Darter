@@ -1,5 +1,5 @@
 import { Fragment, Node as PMNode } from 'prosemirror-model';
-import { EditorState, TextSelection, Transaction } from 'prosemirror-state';
+import { EditorState, NodeSelection, TextSelection, Transaction } from 'prosemirror-state';
 import { parse, schema, type Issue, type Range } from "./source-document";
 import {
   buildSourceLedger,
@@ -785,15 +785,6 @@ export class SourceAuthoritySession {
   } | null = null;
   private pendingMathFence: number | undefined;
 
-  captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {
-    const start = this.pendingMathFence;
-    const { selection } = this.state;
-    if (start === undefined || !selection.empty || this.rawSelection.head !== start + 2) return undefined;
-    const range = this.parseSource(this.currentRaw).ranges.find(range => range.start === start && range.end === start + 2);
-    if (range?.kind !== 'paragraph' || selection.head !== range.pos + range.size - 1) return undefined;
-    return { start, end: range.end, pos: range.pos, size: range.size };
-  }
-
   private rawBoundaryCache: { raw: string; boundaries: Pick<ReadonlySet<number>, 'has'> } | null = null;
   private mathContentCache: { raw: string; doc: PMNode; values: Map<number, string> } | null = null;
 
@@ -872,6 +863,54 @@ export class SourceAuthoritySession {
     return { raw: this.currentRaw, imageURIs };
   }
 
+  captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {
+    const start = this.pendingMathFence;
+    const { selection } = this.state;
+    if (start === undefined || !selection.empty || this.rawSelection.head !== start + 2) return undefined;
+    const range = this.parseSource(this.currentRaw).ranges.find(range => range.start === start && range.end === start + 2);
+    if (range?.kind !== 'paragraph' || selection.head !== range.pos + range.size - 1) return undefined;
+    return { start, end: range.end, pos: range.pos, size: range.size };
+  }
+
+  selectBlockMath(pos: number): boolean {
+    const node = this.state.doc.nodeAt(pos);
+    if (node?.type.name !== 'protected_block' || node.attrs.kind !== 'math' || this.issues.length) return false;
+    const range = this.parseSource(this.currentRaw).ranges.find(item => item.pos === pos);
+    if (!range || this.currentRaw.slice(range.start, range.end) !== node.attrs.raw) return false;
+    const selection = NodeSelection.create(this.state.doc, pos);
+    this.state = this.state.apply(this.state.tr.setSelection(selection));
+    this.rawSelection = { anchor: range.start, head: range.end, affinity: 'right' };
+    this.projection = { ...this.projection, anchors: dedupeAnchors([
+      ...this.projection.anchors,
+      { visual: selection.anchor, raw: range.start, reason: '块公式起始围栏' },
+      { visual: selection.head, raw: range.end, reason: '块公式结束围栏' },
+    ]) };
+    return true;
+  }
+
+  enterAfterTerminalMath(): boolean {
+    const { selection, doc } = this.state;
+    if (!(selection instanceof NodeSelection) || selection.to !== doc.content.size ||
+        selection.node.attrs.kind !== 'math' || selection.node.type.name !== 'protected_block' ||
+        this.draft || !this.saveEligible) return false;
+    const before = this.snapshot();
+    const raw = this.currentRaw;
+    const trailing = raw.match(/(?:\r?\n){1,2}$/)?.[0].match(/\n/g)?.length ?? 0;
+    const insert = eolAt(raw, raw.length).repeat(2 - trailing);
+    const patch = { from: raw.length, to: raw.length, insert };
+    const transaction = this.state.tr.insert(selection.to, schema.nodes.paragraph.create());
+    transaction.setSelection(TextSelection.create(transaction.doc, selection.to + 1));
+    try {
+      this.accept(raw + insert, this.state.apply(transaction), [patch], before,
+        '文末块公式后的段落入口', raw.length + insert.length, transaction.mapping);
+      if (insert) this.logicalRevision++;
+      return true;
+    } catch {
+      this.restore(before);
+      return false;
+    }
+  }
+
   /** Display-only content from the same canonical tokens; never a save source. */
   captureMathContent(position: number | undefined, expectedRaw: string): string | undefined {
     if (position === undefined) return undefined;
@@ -918,9 +957,10 @@ export class SourceAuthoritySession {
     return parsed;
   }
 
-  private resolvePendingMathFence(): void {
+  private resolvePendingMathFence(requireClean = false): void {
     if (this.pendingMathFence === undefined) return;
     const parsed = parse(this.currentRaw);
+    if (requireClean && parsed.issues.length) return;
     this.pendingMathFence = undefined;
     const { anchor, head, affinity } = this.rawSelection;
     this.state = createInkoraProjectionState(parsed.doc, this.options);
@@ -1622,7 +1662,7 @@ export class SourceAuthoritySession {
             (Math.min(rawSelection.anchor, rawSelection.head) < marker ||
               Math.max(rawSelection.anchor, rawSelection.head) > marker + 2 ||
               this.state.selection.$head.parent.textContent !== '$$')) {
-          this.resolvePendingMathFence();
+          this.resolvePendingMathFence(true);
         }
         if (compositionId !== undefined) this.compactComposition();
         return true;

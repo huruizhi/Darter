@@ -849,6 +849,36 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
+  it("continues writing after completing the last formula in the document", () => {
+    const { dom, runtime } = createRuntime("前文\n\n$$\nx\n$$");
+    const page = dom.window.document;
+    page.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    const field = page.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    field.value = "y";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(runtime.applySourceDraft()).toBe(true);
+    const view = (runtime as unknown as { view: EditorView }).view;
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true, cancelable: true,
+    }));
+    typeThroughInputRules(view, "z");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "前文\n\n$$\ny\n$$\n\nz" });
+    runtime.destroy();
+  });
+
+  it("leaves text after a pending formula marker editable", () => {
+    const { runtime } = createRuntime("前文\n\nx\n\n后文");
+    const view = (runtime as unknown as { view: EditorView }).view;
+    const marker = view.state.doc.firstChild!.nodeSize + 1;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, marker, marker + 1)));
+    view.dispatch(view.state.tr.insertText("$$"));
+    const after = marker + view.state.doc.child(1).nodeSize;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, after)));
+    typeThroughInputRules(view, "z");
+    expect(runtime.getText()).toBe("前文\n\n$$\n\nz后文");
+    runtime.destroy();
+  });
+
   it("uses the canonical formula parse after an explicit source confirmation", () => {
     const { dom, runtime } = createRuntime("");
     const view = (runtime as unknown as { view: EditorView }).view;
