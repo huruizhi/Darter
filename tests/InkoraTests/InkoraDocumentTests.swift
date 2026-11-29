@@ -354,7 +354,7 @@ final class InkoraDocumentTests: XCTestCase {
   func testApplicationDeclaresMarkdownDocumentAssociation() throws {
     let applicationURL = Bundle(for: Self.self).bundleURL
       .deletingLastPathComponent()
-      .appendingPathComponent("Inkora.app", isDirectory: true)
+      .appendingPathComponent("Darter.app", isDirectory: true)
     let applicationBundle = try XCTUnwrap(Bundle(url: applicationURL))
     let documentTypes = try XCTUnwrap(
       applicationBundle.object(forInfoDictionaryKey: "CFBundleDocumentTypes")

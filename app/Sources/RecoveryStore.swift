@@ -278,10 +278,10 @@ final class RecoveryStore {
   static func applicationStore() -> RecoveryStore? {
     // Hostless XCTest never writes real user recovery data.
     guard let identifier = Bundle.main.bundleIdentifier,
-      ["com.huruizhi.Inkora", "com.huruizhi.Inkora.UITesting"].contains(identifier)
+      ["com.huruizhi.Darter", "com.huruizhi.Darter.UITesting"].contains(identifier)
     else { return nil }
     var url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("Inkora/Recovery", isDirectory: true)
+      .appendingPathComponent("Darter/Recovery", isDirectory: true)
     let args = ProcessInfo.processInfo.arguments
     if let index = args.firstIndex(of: "--inkora-test-recovery-session"), args.count > index + 1,
       let id = UUID(uuidString: args[index + 1])

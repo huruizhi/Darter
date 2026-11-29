@@ -72,14 +72,14 @@ final class ReleaseLookupTests: XCTestCase {
   func testNewBuildThenActualHistoricalBeta1ThroughPublicLookup() async throws {
     let tag = "v0.1.0-beta.2"
     let base = "https://github.com/huruizhi/Inkora/releases/download/"
-    let zip = base + tag + "/Inkora.zip"
+    let zip = base + tag + "/Darter.zip"
     let manifest: [String: Any] = [
-      "schema": "inkora.release.v1", "bundleIdentifier": "com.huruizhi.Inkora",
+      "schema": "darter.release.v1", "bundleIdentifier": "com.huruizhi.Darter",
       "buildVersion": "5", "marketingVersion": "0.1.0", "channel": "beta", "tag": tag,
       "sourceCommit": String(repeating: "a", count: 40),
       "assets": [
         [
-          "name": "Inkora.zip", "url": zip, "byteLength": 123,
+          "name": "Darter.zip", "url": zip, "byteLength": 123,
           "sha256": String(repeating: "b", count: 64),
         ]
       ],
@@ -125,7 +125,7 @@ final class ReleaseLookupTests: XCTestCase {
   }
   func testLegacyRejectsPresentInvalidSchema() throws {
     let legacy = try JSONSerialization.jsonObject(with: metadata()) as! [String: Any]
-    for schema: Any in [42, NSNull(), false, [], [:], "", "unknown", "inkora.release.v1"] {
+    for schema: Any in [42, NSNull(), false, [], [:], "", "unknown", "darter.release.v1"] {
       var info = legacy
       info["schema"] = schema
       XCTAssertThrowsError(
@@ -233,14 +233,14 @@ final class ReleaseLookupTests: XCTestCase {
 
   func testPublicManifestBindsReleaseAssetAndRejectsConflict() throws {
     let tag = "v0.1.0-beta.3"
-    let url = "https://github.com/huruizhi/Inkora/releases/download/\(tag)/Inkora.zip"
+    let url = "https://github.com/huruizhi/Inkora/releases/download/\(tag)/Darter.zip"
     var info: [String: Any] = [
-      "schema": "inkora.release.v1", "bundleIdentifier": "com.huruizhi.Inkora",
+      "schema": "darter.release.v1", "bundleIdentifier": "com.huruizhi.Darter",
       "buildVersion": "10", "marketingVersion": "0.1.0", "channel": "beta", "tag": tag,
       "sourceCommit": String(repeating: "a", count: 40),
       "assets": [
         [
-          "name": "Inkora.zip", "url": url, "byteLength": 123,
+          "name": "Darter.zip", "url": url, "byteLength": 123,
           "sha256": String(repeating: "b", count: 64),
         ]
       ],
@@ -255,7 +255,7 @@ final class ReleaseLookupTests: XCTestCase {
       try ReleaseLookup.build(
         metadata: JSONSerialization.data(withJSONObject: info), tag: tag, prerelease: true,
         assetURLs: [url]))
-    let duplicate = Data("{\"schema\":\"inkora.release.v1\",\"schema\":\"other\"}".utf8)
+    let duplicate = Data("{\"schema\":\"darter.release.v1\",\"schema\":\"other\"}".utf8)
     XCTAssertThrowsError(try ReleaseLookup.build(metadata: duplicate, tag: tag, prerelease: true))
   }
 

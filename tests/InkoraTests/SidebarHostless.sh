@@ -16,7 +16,7 @@ cp "$root/app/Sources/SidebarCatalog.swift" "$root/app/Sources/SidebarWorkspaceB
   "$root/tests/InkoraTests/SidebarWorkspaceBridgeTests.swift" "$package/Sources/"
 cat > "$package/Sources/BridgeConstants.swift" <<'SWIFT'
 // External constants only; Catalog and Bridge implementations compile unchanged.
-enum EditorResourceSchemeHandler { static let scheme = "inkora-editor" }
+enum EditorResourceSchemeHandler { static let scheme = "darter-editor" }
 enum BridgeProtocolV1 { static let maxSafeRevision = 9_007_199_254_740_991 }
 SWIFT
 swift test --package-path "$package"

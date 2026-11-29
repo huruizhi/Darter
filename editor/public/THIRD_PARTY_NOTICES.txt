@@ -1,4 +1,4 @@
-Inkora Third-Party Notices
+Darter Third-Party Notices
 ==========================
 
 highlight.js 11.12.0

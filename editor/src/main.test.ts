@@ -95,15 +95,15 @@ async function bootMain(): Promise<Harness> {
   const sent: SentMessage[] = [];
   (dom.window as unknown as { webkit: unknown }).webkit = {
     messageHandlers: {
-      inkora: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
+      darter: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
     },
   };
-  // 动态导入例外：main.ts 有模块级副作用（查询 #app、注册 window.inkora、
+  // 动态导入例外：main.ts 有模块级副作用（查询 #app、注册 window.darter、
   // 发 ready），每个用例需经 resetModules 取全新实例，静态导入无法满足。
    vi.resetModules();
   await import("./main");
   const receive = (message: Record<string, unknown>): void => {
-    dom.window.inkora.receive(JSON.stringify({ protocolVersion: 1, ...message }));
+    dom.window.darter.receive(JSON.stringify({ protocolVersion: 1, ...message }));
   };
   const stateMessages = (): SentMessage[] => sent.filter((m) => m.type === "stateChanged");
   return {
@@ -907,7 +907,7 @@ it("root070: rejected image descriptors never update the current document DOM", 
       imageURIs: ["./a.png"],
     },
     descriptors: [{ href: "./a.png", status: "ready",
-      displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174001" }],
+      displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174001" }],
   });
   expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "stale_revision" });
   expect(h.editorHost().innerHTML).toBe(before);
@@ -920,11 +920,11 @@ it("root070: rejected image descriptors never update the current document DOM", 
       imageURIs: ["./a.png"],
     },
     descriptors: [{ href: "./a.png", status: "ready",
-      displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174003" }],
+      displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174003" }],
   });
   expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false } });
   expect(h.editorHost().querySelector(".image-node img")?.getAttribute("src"))
-    .toBe("inkora-asset://resource/123e4567-e89b-12d3-a456-426614174003");
+    .toBe("darter-asset://resource/123e4567-e89b-12d3-a456-426614174003");
 });
 
 it("INK-M1-090: descriptors independently reject same-revision raw and owner changes", async () => {
@@ -948,7 +948,7 @@ it("INK-M1-090: descriptors independently reject same-revision raw and owner cha
       },
       descriptors: [{
         href: mismatch.owners[0], status: "ready",
-        displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000",
+        displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174000",
       }],
     });
 
@@ -1051,9 +1051,9 @@ it("root070: image import preserves an active link-field composition", async () 
     revision, documentEpoch: "123e4567-e89b-12d3-a456-426614174000",
     assetID: "123e4567-e89b-12d3-a456-426614174001",
     selectionAnchor: selection.selectionAnchor, selectionHead: selection.selectionHead,
-    uri: "inkora-draft://asset/123e4567-e89b-12d3-a456-426614174001",
+    uri: "darter-draft://asset/123e4567-e89b-12d3-a456-426614174001",
     alt: "image", title: null,
-    displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174002",
+    displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174002",
   });
   expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
   expect(form.isConnected).toBe(true);
@@ -1069,9 +1069,9 @@ it("root070: image import preserves an active link-field composition", async () 
     revision, documentEpoch: "123e4567-e89b-12d3-a456-426614174000",
     assetID: "123e4567-e89b-12d3-a456-426614174001",
     selectionAnchor: selection.selectionAnchor, selectionHead: selection.selectionHead,
-    uri: "inkora-draft://asset/123e4567-e89b-12d3-a456-426614174001",
+    uri: "darter-draft://asset/123e4567-e89b-12d3-a456-426614174001",
     alt: "image", title: null,
-    displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174002",
+    displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174002",
   });
   expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: revision + 1, dirty: true } });
   expect(h.editorHost().querySelector(".image-node")).not.toBeNull();
@@ -1082,7 +1082,7 @@ it("INK-M1-077: first-save retry follows the current asset owner through the bri
   const documentID = "image-retry";
   const documentEpoch = "123e4567-e89b-12d3-a456-426614174010";
   const assetID = "123e4567-e89b-12d3-a456-426614174011";
-  const draft = `inkora-draft://asset/${assetID}`;
+  const draft = `darter-draft://asset/${assetID}`;
   h.receive({
     type: "loadDocument", requestID: "retry-load", documentID, revision: 0, text: "",
   });
@@ -1091,7 +1091,7 @@ it("INK-M1-077: first-save retry follows the current asset owner through the bri
   h.receive({
     type: "applyImageImport", requestID: "retry-import", documentID, revision: 0,
     documentEpoch, assetID, uri: draft, alt: "图", title: null,
-    displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174012",
+    displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174012",
     selectionAnchor: selection.selectionAnchor, selectionHead: selection.selectionHead,
   });
   expect(h.sent.at(-1)).toMatchObject({
@@ -3008,10 +3008,10 @@ it("侧栏选目录前草稿须明确选择，返回保留内容且不发Native�
   const h = await bootMain();
   const sidebar: Array<Record<string, unknown>> = [];
   const w = h.dom.window as unknown as Window;
-  w.webkit!.messageHandlers!.inkoraSidebar = { postMessage: text => { sidebar.push(JSON.parse(text)); } };
+  w.webkit!.messageHandlers!.darterSidebar = { postMessage: text => { sidebar.push(JSON.parse(text)); } };
   h.receive({ type: "loadDocument", requestID: "draft-side-load", documentID: "draft-side", revision: 0, text: "原文\n" });
   const ready = sidebar.at(-1)!;
-  w.inkoraSidebar.receive(JSON.stringify({ kind: "ready", requestID: ready.requestID, documentID: "draft-side", contextID: "ctx" }));
+  w.darterSidebar.receive(JSON.stringify({ kind: "ready", requestID: ready.requestID, documentID: "draft-side", contextID: "ctx" }));
   h.receive({ type: "executeCommand", requestID: "draft-side-source", documentID: "draft-side", revision: 0, command: "sourceMode" });
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.value = "未提交草稿\n";

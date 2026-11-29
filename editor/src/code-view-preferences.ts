@@ -1,4 +1,4 @@
-const key = 'inkora.code.line-numbers.v1';
+const key = 'darter.code.line-numbers.v1';
 type Preferences = { readonly lineNumbers: boolean; toggle(): void; subscribe(listener: () => void): () => void };
 const preferences = new WeakMap<Window, Preferences>();
 

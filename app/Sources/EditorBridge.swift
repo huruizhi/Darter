@@ -42,7 +42,7 @@ enum EditorBridgeError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .editorUnavailable:
-      "The editor is unavailable, so Inkora cannot save this document."
+      "The editor is unavailable, so Darter cannot save this document."
     case .editorNotReady:
       "The editor is still loading. Try again after it becomes ready."
     case .invalidMessage:
@@ -529,7 +529,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     _ userContentController: WKUserContentController,
     didReceive message: WKScriptMessage
   ) {
-    guard message.name == "inkora" else { return }
+    guard message.name == "darter" else { return }
     guard
       message.frameInfo.isMainFrame,
       message.frameInfo.securityOrigin.protocol == EditorResourceSchemeHandler.scheme,
@@ -1012,7 +1012,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         throw EditorBridgeError.invalidMessage
       }
 
-      let script = "window.inkora.receive(\(literal))"
+      let script = "window.darter.receive(\(literal))"
       if let evaluator {
         evaluator(script) { error in
           if let error {

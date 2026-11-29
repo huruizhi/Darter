@@ -24,16 +24,16 @@ final class UpdatePolicyTests: XCTestCase {
   func testLaunchPolicyExcludesDebugAndTestHosts() {
     XCTAssertTrue(
       UpdateLaunchPolicy.permitsStarting(
-        isDebug: false, bundleIdentifier: "com.huruizhi.Inkora", environment: [:]))
+        isDebug: false, bundleIdentifier: "com.huruizhi.Darter", environment: [:]))
     XCTAssertFalse(
       UpdateLaunchPolicy.permitsStarting(
-        isDebug: true, bundleIdentifier: "com.huruizhi.Inkora", environment: [:]))
+        isDebug: true, bundleIdentifier: "com.huruizhi.Darter", environment: [:]))
     XCTAssertFalse(
       UpdateLaunchPolicy.permitsStarting(
-        isDebug: false, bundleIdentifier: "com.huruizhi.Inkora.UITesting", environment: [:]))
+        isDebug: false, bundleIdentifier: "com.huruizhi.Darter.UITesting", environment: [:]))
     XCTAssertFalse(
       UpdateLaunchPolicy.permitsStarting(
-        isDebug: false, bundleIdentifier: "com.huruizhi.Inkora",
+        isDebug: false, bundleIdentifier: "com.huruizhi.Darter",
         environment: ["XCTestConfigurationFilePath": "/temporary/test"]))
   }
 

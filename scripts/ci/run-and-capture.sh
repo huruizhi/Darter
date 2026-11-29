@@ -62,14 +62,14 @@ fi
 if [[ $OSTYPE == darwin* ]]; then
   system_log="$log_dir/$label-system.log"
   /usr/bin/log show --last 10m --style compact --info \
-    --predicate 'process == "Inkora" OR process CONTAINS[c] "WebKit" OR subsystem == "com.apple.WebKit"' \
+    --predicate 'process == "Darter" OR process CONTAINS[c] "WebKit" OR subsystem == "com.apple.WebKit"' \
     > "$system_log" 2>&1 || true
 
   diagnostic_source="$HOME/Library/Logs/DiagnosticReports"
   diagnostic_dir="$artifact_root/diagnostic-reports"
   reports=(
-    "$diagnostic_source"/Inkora*.crash(N)
-    "$diagnostic_source"/Inkora*.ips(N)
+    "$diagnostic_source"/Darter*.crash(N)
+    "$diagnostic_source"/Darter*.ips(N)
     "$diagnostic_source"/*WebKit*.crash(N)
     "$diagnostic_source"/*WebKit*.ips(N)
   )

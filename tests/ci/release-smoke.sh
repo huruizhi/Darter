@@ -62,7 +62,7 @@ python3 - "$root" "$tmp" <<'PY'
 import pathlib, plistlib, subprocess, sys
 root, tmp = map(pathlib.Path, sys.argv[1:])
 info = tmp / 'Info.plist'
-info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.huruizhi.Inkora'}))
+info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.huruizhi.Darter'}))
 expected = root / 'app/Resources/Inkora.entitlements'
 expanded = tmp / 'expanded.entitlements'
 subprocess.run(['python3', str(root / 'scripts/release/metadata.py'), 'entitlements', str(expected), str(expanded)], check=True)
@@ -76,12 +76,12 @@ check(entitlements, True)
 placeholder = tmp / 'placeholder.entitlements'
 placeholder.write_bytes(plistlib.dumps({'fixture': ['$(PRODUCT_BUNDLE_IDENTIFIER)-spki']}))
 subprocess.run(['python3', str(root / 'scripts/release/metadata.py'), 'entitlements', str(placeholder), str(expanded)], check=True)
-assert plistlib.loads(expanded.read_bytes()) == {'fixture': ['com.huruizhi.Inkora-spki']}
+assert plistlib.loads(expanded.read_bytes()) == {'fixture': ['com.huruizhi.Darter-spki']}
 
 check(dict(entitlements, **{'com.apple.security.get-task-allow': True}), False)
 check(dict(entitlements, **{'com.apple.security.cs.allow-jit': True}), False)
 check(dict(entitlements, **{'com.apple.developer.team-identifier': 'WRONG'}), False)
-info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.huruizhi.Inkora.UITesting'}))
+info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.huruizhi.Darter.UITesting'}))
 check(entitlements, False)
 PY
 echo 'Release argument, missing-credential, redaction and metadata checks passed'

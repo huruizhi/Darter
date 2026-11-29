@@ -22,7 +22,7 @@ final class DocumentTerminationReview: NSObject {
       review: { [self] complete in
         reviewCompletion = complete
         NSDocumentController.shared.reviewUnsavedDocuments(
-          withAlertTitle: "Quit Inkora?", cancellable: true, delegate: self,
+          withAlertTitle: "Quit Darter?", cancellable: true, delegate: self,
           didReviewAllSelector: #selector(didReviewDocuments(_:didReviewAll:contextInfo:)),
           contextInfo: nil)
       },

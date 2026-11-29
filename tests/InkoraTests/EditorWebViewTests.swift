@@ -358,7 +358,7 @@ final class EditorWebViewTests: XCTestCase {
           footnote: document.querySelector('.footnote-definition strong')?.textContent || '',
         containerMath: document.querySelectorAll('#editor blockquote .math-preview math, #editor li .math-preview math').length,
           inert: !document.querySelector('#editor script, #editor foreignObject, #editor image'),
-          local: [...document.scripts].every(script => !script.src || script.src.startsWith('inkora-editor://app/')),
+          local: [...document.scripts].every(script => !script.src || script.src.startsWith('darter-editor://app/')),
           policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]').content,
         }))()
         """) as! [String: Any]
@@ -554,7 +554,7 @@ final class EditorWebViewTests: XCTestCase {
     ) { ($0 as? String)?.contains("中文 🚀") == true }
 
     XCTAssertTrue((value as? String)?.contains("中文 🚀") == true)
-    XCTAssertEqual(webView.url?.scheme, "inkora-editor")
+    XCTAssertEqual(webView.url?.scheme, "darter-editor")
   }
 
   @MainActor
@@ -677,7 +677,7 @@ final class EditorWebViewTests: XCTestCase {
     let serialized = try XCTUnwrap(String(data: commandData, encoding: .utf8))
     let literalData = try JSONEncoder().encode(serialized)
     let literal = try XCTUnwrap(String(data: literalData, encoding: .utf8))
-    _ = try await webView.evaluateJavaScript("window.inkora.receive(\(literal))")
+    _ = try await webView.evaluateJavaScript("window.darter.receive(\(literal))")
     _ = try await waitForJavaScriptValue(in: webView, script: editorTextScript) {
       $0 as? String == "before"
     }
@@ -879,10 +879,10 @@ final class EditorWebViewTests: XCTestCase {
     bridge.executeEditorCommand(.undo)
     var imageError: Error?
     bridge.applyImageImport(
-      documentEpoch: UUID(), assetID: UUID(), uri: "inkora-draft://asset/test",
+      documentEpoch: UUID(), assetID: UUID(), uri: "darter-draft://asset/test",
       alt: "", title: nil,
       displayURL: try XCTUnwrap(
-        URL(string: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000")),
+        URL(string: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174000")),
       selectionAnchor: 1, selectionHead: 1
     ) { imageError = $0 }
 
@@ -937,7 +937,7 @@ final class EditorWebViewTests: XCTestCase {
       documentEpoch: UUID(), ownership: stale,
       rewrites: [
         BridgeImageRewrite(
-          assetID: UUID().uuidString.lowercased(), from: "inkora-draft://asset/a",
+          assetID: UUID().uuidString.lowercased(), from: "darter-draft://asset/a",
           to: "Note.assets/a.png")
       ]
     ) { rewriteError = $0 }
@@ -1280,12 +1280,12 @@ final class EditorWebViewTests: XCTestCase {
       BridgeSnapshot(
         documentID: document.bridgeDocumentID,
         revision: document.bridgeRevision, text: text))
-    _ = try await webView.evaluateJavaScript("window.inkoraRecoveryOldPage = true")
+    _ = try await webView.evaluateJavaScript("window.darterRecoveryOldPage = true")
     controller.webViewWebContentProcessDidTerminate(webView)
     var reloaded = false
     for _ in 0..<100 {
       let ready = try? await webView.evaluateJavaScript(
-        "window.inkoraRecoveryOldPage !== true && document.querySelector('#editor') !== null")
+        "window.darterRecoveryOldPage !== true && document.querySelector('#editor') !== null")
       if ready as? Bool == true {
         reloaded = true
         break
@@ -1399,13 +1399,13 @@ final class EditorWebViewTests: XCTestCase {
   func testOnlyTheBundledEditorOriginMayNavigateOrServeResources() throws {
     XCTAssertTrue(
       EditorNavigationPolicy.allows(
-        try XCTUnwrap(URL(string: "inkora-editor://app/index.html"))
+        try XCTUnwrap(URL(string: "darter-editor://app/index.html"))
       )
     )
     XCTAssertFalse(EditorNavigationPolicy.allows(try XCTUnwrap(URL(string: "about:blank"))))
     XCTAssertFalse(
       EditorNavigationPolicy.allows(
-        try XCTUnwrap(URL(string: "inkora-editor://other/index.html"))
+        try XCTUnwrap(URL(string: "darter-editor://other/index.html"))
       )
     )
     XCTAssertFalse(
@@ -1415,16 +1415,16 @@ final class EditorWebViewTests: XCTestCase {
 
     let handler = try XCTUnwrap(EditorResourceSchemeHandler(bundle: Bundle(for: Self.self)))
     XCTAssertNoThrow(
-      try handler.resolve(URL(string: "inkora-editor://app/index.html"))
+      try handler.resolve(URL(string: "darter-editor://app/index.html"))
     )
     XCTAssertThrowsError(
-      try handler.resolve(URL(string: "inkora-editor://other/index.html"))
+      try handler.resolve(URL(string: "darter-editor://other/index.html"))
     )
     XCTAssertThrowsError(
-      try handler.resolve(URL(string: "inkora-editor://app/../Info.plist"))
+      try handler.resolve(URL(string: "darter-editor://app/../Info.plist"))
     )
     XCTAssertThrowsError(
-      try handler.resolve(URL(string: "inkora-editor://app/index.html?remote=1"))
+      try handler.resolve(URL(string: "darter-editor://app/index.html?remote=1"))
     )
   }
 
@@ -1435,7 +1435,7 @@ final class EditorWebViewTests: XCTestCase {
     )
     let html = try String(contentsOf: indexURL, encoding: .utf8)
 
-    XCTAssertTrue(html.contains("script-src inkora-editor://app"))
+    XCTAssertTrue(html.contains("script-src darter-editor://app"))
     XCTAssertTrue(html.contains("connect-src 'none'"))
     XCTAssertTrue(html.contains("frame-src 'none'"))
     XCTAssertFalse(html.contains("script-src http:"))
@@ -1466,7 +1466,7 @@ final class EditorWebViewTests: XCTestCase {
           ?? controller.view.subviews.compactMap { $0 as? WKWebView }.first)
       let ready = try await waitForJavaScriptValue(
         in: webView,
-        script: "window.inkora !== undefined && document.querySelector('#editor') !== null"
+        script: "window.darter !== undefined && document.querySelector('#editor') !== null"
       ) { $0 as? Bool == true }
       XCTAssertEqual(ready as? Bool, true, "Editor did not load: \(fixture)")
 
@@ -2109,7 +2109,7 @@ private func stateEvent(
 }
 
 private func decodeBridgeCommand(from script: String) throws -> BridgeNativeCommand? {
-  let prefix = "window.inkora.receive("
+  let prefix = "window.darter.receive("
   guard script.hasPrefix(prefix), script.hasSuffix(")") else { return nil }
   let literal = String(script.dropFirst(prefix.count).dropLast())
   let serialized = try JSONDecoder().decode(String.self, from: Data(literal.utf8))

@@ -27,9 +27,9 @@ targetTemplates:
         buildPhase: resources
     settings:
       base:
-        INKORA_BUNDLE_IDENTIFIER: com.huruizhi.Inkora
+        INKORA_BUNDLE_IDENTIFIER: com.huruizhi.Darter
         PRODUCT_BUNDLE_IDENTIFIER: $(INKORA_BUNDLE_IDENTIFIER)
-        PRODUCT_NAME: Inkora
+        PRODUCT_NAME: Darter
         INFOPLIST_FILE: app/Resources/Info.plist
         CODE_SIGN_ENTITLEMENTS: app/Resources/Inkora.entitlements
         CODE_SIGN_STYLE: Automatic
@@ -55,7 +55,7 @@ targets:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) INKORA_SPARKLE
-        PRODUCT_NAME: Inkora
+        PRODUCT_NAME: Darter
     preBuildScripts:
       - name: Require trusted signing identity
         script: |

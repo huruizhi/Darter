@@ -2,7 +2,7 @@ import Foundation
 import WebKit
 
 final class EditorResourceSchemeHandler: NSObject, WKURLSchemeHandler {
-  static let scheme = "inkora-editor"
+  static let scheme = "darter-editor"
 
   private let resourceDirectory: URL
 

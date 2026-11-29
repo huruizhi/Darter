@@ -29,10 +29,10 @@ struct UpdateConfiguration: Equatable {
 final class UpdatePreferences {
   private let defaults: UserDefaults
   private enum Key {
-    static let checks = "InkoraUpdatesAutomaticChecks"
-    static let downloads = "InkoraUpdatesAutomaticDownloads"
-    static let channel = "InkoraUpdatesChannel"
-    static let pendingBuild = "InkoraUpdatesPendingBuild"
+    static let checks = "DarterUpdatesAutomaticChecks"
+    static let downloads = "DarterUpdatesAutomaticDownloads"
+    static let channel = "DarterUpdatesChannel"
+    static let pendingBuild = "DarterUpdatesPendingBuild"
   }
 
   init(defaults: UserDefaults) { self.defaults = defaults }
@@ -64,7 +64,7 @@ struct UpdateLaunchPolicy {
   static func permitsStarting(
     isDebug: Bool, bundleIdentifier: String?, environment: [String: String]
   ) -> Bool {
-    !isDebug && bundleIdentifier == "com.huruizhi.Inkora"
+    !isDebug && bundleIdentifier == "com.huruizhi.Darter"
       && environment["XCTestConfigurationFilePath"] == nil
       && environment["XCTestBundlePath"] == nil
   }

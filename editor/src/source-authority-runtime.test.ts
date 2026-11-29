@@ -134,11 +134,11 @@ describe("production source authority runtime", () => {
     expect(createRuntime(invalid).runtime.captureImageOwnership().imageURIs)
       .toEqual(["Old.assets/real.png"]);
 
-    const draft = "plain inkora-draft://asset/plain\n" +
-      "`![code](inkora-draft://asset/code)`\n" +
-      "![owned](inkora-draft://asset/owned)\n";
+    const draft = "plain darter-draft://asset/plain\n" +
+      "`![code](darter-draft://asset/code)`\n" +
+      "![owned](darter-draft://asset/owned)\n";
     expect(createRuntime(draft).runtime.captureImageOwnership().imageURIs)
-      .toEqual(["inkora-draft://asset/owned"]);
+      .toEqual(["darter-draft://asset/owned"]);
 
     const quoteFence = "> ~~~md\n> ![example](Old.assets/missing-quote.png)\n> ~~~\n";
     const quoteRuntime = createRuntime(quoteFence).runtime;
@@ -209,15 +209,15 @@ describe("production source authority runtime", () => {
     expect(session.reopen("tail\n", { anchor: 0, head: 0, affinity: "right" })).toBe(true);
     expect(session.insertImage({
       assetID: "asset-1",
-      uri: "inkora-draft://asset/1",
+      uri: "darter-draft://asset/1",
       alt: "图",
       title: null,
     })).toBe(true);
-    const draftImage = "![图](inkora-draft://asset/1)tail\n";
+    const draftImage = "![图](darter-draft://asset/1)tail\n";
     expect(session.currentRaw).toBe(draftImage);
     expect(session.rewriteManagedImages([{
       assetID: "asset-1",
-      from: "inkora-draft://asset/1",
+      from: "darter-draft://asset/1",
       to: "doc.assets/final.png",
     }])).toBe(true);
     const finalImage = "![图](doc.assets/final.png)tail\n";
@@ -290,12 +290,12 @@ describe("production source authority runtime", () => {
       {
         href: "./doc.assets/a.png",
         status: "ready",
-        displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000",
+        displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174000",
       },
     ]);
 
     const image = dom.window.document.querySelector<HTMLImageElement>(".image-node img");
-    expect(image?.getAttribute("src")).toBe("inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000");
+    expect(image?.getAttribute("src")).toBe("darter-asset://resource/123e4567-e89b-12d3-a456-426614174000");
     expect(runtime.getText()).toBe(raw);
     expect(sourceSession.stateReport()).toMatchObject({
       currentRaw: before.currentRaw,
@@ -328,7 +328,7 @@ describe("production source authority runtime", () => {
     expect(sourceSession.setRawSelection(sourceSession.currentRaw.length)).toBe(true);
     expect(sourceSession.insertImage({
       assetID: "123e4567-e89b-12d3-a456-426614174000",
-      uri: "inkora-draft://asset/123e4567-e89b-12d3-a456-426614174000",
+      uri: "darter-draft://asset/123e4567-e89b-12d3-a456-426614174000",
       alt: "新图",
       title: null,
     })).toBe(true);
@@ -336,23 +336,23 @@ describe("production source authority runtime", () => {
 
     expect(sourceSession.rewriteManagedImages([{
       assetID: "123e4567-e89b-12d3-a456-426614174000",
-      from: "inkora-draft://asset/123e4567-e89b-12d3-a456-426614174000",
+      from: "darter-draft://asset/123e4567-e89b-12d3-a456-426614174000",
       to: "Note.assets/%E6%96%B0%20%E5%9B%BE.png",
     }])).toBe(true);
     expect(runtime.getText()).toContain("![keep](old.assets/a.png)");
     expect(runtime.getText()).toContain("Note.assets/%E6%96%B0%20%E5%9B%BE.png");
-    expect(runtime.getText()).not.toContain("inkora-draft:");
+    expect(runtime.getText()).not.toContain("darter-draft:");
     expect(sourceSession.status.revision).toBe(2);
     expect(sourceSession.undo()).toBe(true);
     expect(runtime.getText()).toBe(draftRaw);
     expect(sourceSession.redo()).toBe(true);
-    expect(runtime.getText()).not.toContain("inkora-draft:");
+    expect(runtime.getText()).not.toContain("darter-draft:");
     runtime.destroy();
   });
 
   it("retries a published first-save owner without undo or a phantom history step", () => {
     const assetID = "123e4567-e89b-12d3-a456-426614174000";
-    const draft = `inkora-draft://asset/${assetID}`;
+    const draft = `darter-draft://asset/${assetID}`;
     const { runtime, session } = createRuntime("");
     const sourceSession = session as unknown as SourceAuthoritySession;
     expect(sourceSession.insertImage({ assetID, uri: draft, alt: "图", title: null })).toBe(true);
@@ -383,7 +383,7 @@ describe("production source authority runtime", () => {
 
   it("does not retarget a managed asset after source editing removed its real image owner", () => {
     const assetID = "123e4567-e89b-12d3-a456-426614174001";
-    const draft = `inkora-draft://asset/${assetID}`;
+    const draft = `darter-draft://asset/${assetID}`;
     const { runtime, session } = createRuntime("");
     const sourceSession = session as unknown as SourceAuthoritySession;
     expect(sourceSession.insertImage({ assetID, uri: draft, alt: "图", title: null })).toBe(true);
@@ -407,7 +407,7 @@ describe("production source authority runtime", () => {
   });
 
   it("refuses a managed rewrite when source editing changed the draft URI into a normal link", () => {
-    const draft = "inkora-draft://asset/123e4567-e89b-12d3-a456-426614174000";
+    const draft = "darter-draft://asset/123e4567-e89b-12d3-a456-426614174000";
     const { runtime, session } = createRuntime(`![图](${draft})\n`);
     const sourceSession = session as unknown as SourceAuthoritySession;
     expect(sourceSession.beginSource()).toBe(true);

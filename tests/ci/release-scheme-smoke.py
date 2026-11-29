@@ -41,7 +41,7 @@ record = {'scheme': value('-scheme'), 'configuration': value('-configuration'),
           'unsigned': 'CODE_SIGNING_ALLOWED=NO' in args,
           'runtime': 'ENABLE_HARDENED_RUNTIME=YES' in args,
           'manual': 'CODE_SIGN_STYLE=Manual' in args,
-          'bundle': 'INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Inkora' in args}
+          'bundle': 'INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter' in args}
 pathlib.Path(os.environ['SCHEME_RECORD']).write_text(json.dumps(record))
 sys.exit(86)  # Stop before any signing, export, packaging or verification.
 ''')

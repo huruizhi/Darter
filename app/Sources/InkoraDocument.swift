@@ -14,7 +14,7 @@ enum InkoraDocumentError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .invalidUTF8, .utf16Detected, .utf32Detected:
-      "Inkora currently supports UTF-8 Markdown files only."
+      "Darter currently supports UTF-8 Markdown files only."
     }
   }
 
@@ -379,7 +379,7 @@ final class InkoraDocument: NSDocument {
       ?? "InkoraDocumentWindow"
     window.setFrameUsingName(frameName)
     window.setFrameAutosaveName(frameName)
-    if Bundle.main.bundleIdentifier == "com.huruizhi.Inkora.UITesting",
+    if Bundle.main.bundleIdentifier == "com.huruizhi.Darter.UITesting",
       ProcessInfo.processInfo.environment["INKORA_TEST_FIXED_PRESENTATION"] == "1"
     {
       window.appearance = NSAppearance(named: .aqua)

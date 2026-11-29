@@ -206,7 +206,7 @@ final class BridgeProtocolTests: XCTestCase {
   func testImageCommandsRoundTripWithStrictDocumentEpochAndCapabilities() throws {
     let descriptor = BridgeImageDescriptor(
       href: "Note.assets/a.png", status: .ready,
-      displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000",
+      displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174000",
       message: nil)
     let importCommand = BridgeNativeCommand.applyImageImport(
       requestID: "image-1", documentID: "doc-1", revision: 4,
@@ -215,7 +215,7 @@ final class BridgeProtocolTests: XCTestCase {
       selectionAnchor: 3, selectionHead: 1)
     let ownership = BridgeImageOwnershipProof(
       documentID: "doc-1", revision: 4, raw: "![a](Note.assets/a.png)",
-      imageURIs: ["Note.assets/a.png", "inkora-draft://asset/asset-1"])
+      imageURIs: ["Note.assets/a.png", "darter-draft://asset/asset-1"])
     let descriptors = BridgeNativeCommand.setImageDescriptors(
       requestID: "descriptors-1", documentID: "doc-1", revision: 4,
       documentEpoch: "epoch-1", ownership: ownership, descriptors: [descriptor])
@@ -224,7 +224,7 @@ final class BridgeProtocolTests: XCTestCase {
       documentEpoch: "epoch-1", ownership: ownership,
       rewrites: [
         BridgeImageRewrite(
-          assetID: "asset-1", from: "inkora-draft://asset/asset-1",
+          assetID: "asset-1", from: "darter-draft://asset/asset-1",
           to: "Note.assets/a.png")
       ])
 

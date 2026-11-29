@@ -48,7 +48,7 @@ private final class AppKitRecoveryReviewPresenter: RecoveryReviewPresenting {
       ? "没有找到可验证的正文草稿。恢复后会打开空白的“仅恢复图片草稿”，不会重放旧选区。"
       : "已找到同一会话的正文草稿，将逐字节恢复正文。"
     alert.informativeText =
-      "会话中有 \(candidate.assets.count) 个已验证图片。\(body) 打开后仍需在编辑器中明确确认，Inkora 才会按当前光标插入。"
+      "会话中有 \(candidate.assets.count) 个已验证图片。\(body) 打开后仍需在编辑器中明确确认，Darter 才会按当前光标插入。"
     alert.addButton(withTitle: "恢复图片草稿")
     alert.addButton(withTitle: "稍后")
     alert.addButton(withTitle: "放弃")

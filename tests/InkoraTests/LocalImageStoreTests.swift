@@ -23,7 +23,7 @@ final class LocalImageStoreTests: XCTestCase {
     XCTAssertEqual(asset.sha256, RecoveryFingerprint.hash(png))
     XCTAssertEqual(asset.byteCount, png.count)
     XCTAssertEqual(asset.mimeType, "image/png")
-    XCTAssertEqual(asset.markdownURI, "inkora-draft://asset/\(asset.id.uuidString.lowercased())")
+    XCTAssertEqual(asset.markdownURI, "darter-draft://asset/\(asset.id.uuidString.lowercased())")
     XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
     XCTAssertTrue(asset.storageURL.path.hasPrefix(root.path + "/"))
 

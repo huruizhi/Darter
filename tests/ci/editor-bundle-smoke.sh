@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if (( $# != 1 )); then
-  print -u2 "Usage: editor-bundle-smoke.sh <Inkora.app>"
+  print -u2 "Usage: editor-bundle-smoke.sh <Darter.app>"
   exit 64
 fi
 
@@ -22,7 +22,7 @@ if [[ -z $script_path || ! -f "$editor_root/$script_path" ]]; then
   exit 66
 fi
 
-grep -q "script-src inkora-editor://app" "$index"
+grep -q "script-src darter-editor://app" "$index"
 grep -q "connect-src 'none'" "$index"
 if grep -Eq 'https?://' "$index"; then
   print -u2 "Bundled editor HTML contains a network URL"

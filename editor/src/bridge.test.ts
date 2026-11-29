@@ -72,7 +72,7 @@ describe("Bridge protocol v1 contracts", () => {
       uri: "Note.assets/a%20b.png",
       alt: "a b",
       title: null,
-      displayURL: "inkora-asset://resource/123e4567-e89b-12d3-a456-426614174000",
+      displayURL: "darter-asset://resource/123e4567-e89b-12d3-a456-426614174000",
       selectionAnchor: 3,
       selectionHead: 1,
     }))).toMatchObject({ type: "applyImageImport", assetID: "asset-1", title: null });
@@ -98,12 +98,12 @@ describe("Bridge protocol v1 contracts", () => {
       documentEpoch: "epoch-1",
       imageOwnership: {
         documentID: "doc-1", revision: 4,
-        raw: "![a](inkora-draft://asset/asset-1)",
-        imageURIs: ["inkora-draft://asset/asset-1"],
+        raw: "![a](darter-draft://asset/asset-1)",
+        imageURIs: ["darter-draft://asset/asset-1"],
       },
       rewrites: [{
         assetID: "asset-1",
-        from: "inkora-draft://asset/asset-1",
+        from: "darter-draft://asset/asset-1",
         to: "Note.assets/a.png",
       }],
     }))).toMatchObject({ type: "prepareImageSave", rewrites: [{ assetID: "asset-1" }] });

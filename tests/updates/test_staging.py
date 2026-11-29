@@ -41,23 +41,23 @@ try key.publicKey.rawRepresentation.base64EncodedData().write(to: URL(fileURLWit
             seed.chmod(0o600)
             source = root / 'main.c'
             source.write_text('int main(void) { return 0; }')
-            binary = root / 'Inkora'
+            binary = root / 'Darter'
             subprocess.run(['clang', str(source), '-o', str(binary)], check=True, capture_output=True)
             architecture = subprocess.check_output(['lipo', '-archs', str(binary)], text=True).strip()
-            info = {'CFBundleIdentifier': 'com.huruizhi.Inkora', 'CFBundleExecutable': 'Inkora',
+            info = {'CFBundleIdentifier': 'com.huruizhi.Darter', 'CFBundleExecutable': 'Darter',
                     'CFBundleVersion': '10', 'CFBundleShortVersionString': '0.1.0',
                     'LSMinimumSystemVersion': '14.0'}
-            archive = root / 'Inkora.zip'
+            archive = root / 'Darter.zip'
             def package():
                 with zipfile.ZipFile(archive, 'w') as zipped:
-                    zipped.writestr('Inkora.app/Contents/Info.plist', plistlib.dumps(info))
-                    zipped.write(binary, 'Inkora.app/Contents/MacOS/Inkora')
+                    zipped.writestr('Darter.app/Contents/Info.plist', plistlib.dumps(info))
+                    zipped.write(binary, 'Darter.app/Contents/MacOS/Darter')
             package()
             output = root / 'staging'
             cmd = ['python3', str(ROOT / 'scripts/updates/staging.py'), '--output', str(output),
                    '--archive', str(archive), '--tool', os.environ['SPARKLE_BIN'] + '/sign_update',
                    '--key-file', str(seed), '--public-key', public.read_text(),
-                   '--url', 'https://example.org/Inkora.zip', '--feed-url', 'https://example.org/appcast.xml',
+                   '--url', 'https://example.org/Darter.zip', '--feed-url', 'https://example.org/appcast.xml',
                    '--current-build', '9', '--architectures', architecture, '--channel', 'stable']
             count = 0
             def check(action, success, extra=()):
@@ -81,7 +81,7 @@ try key.publicKey.rawRepresentation.base64EncodedData().write(to: URL(fileURLWit
                 fixture = os.environ.get('UPDATE_FIXTURE_DIR')
                 if fixture:
                     pathlib.Path(fixture).mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(archive, pathlib.Path(fixture) / 'Inkora.zip')
+                    shutil.copyfile(archive, pathlib.Path(fixture) / 'Darter.zip')
 
             original = archive.read_bytes()
             archive.write_bytes(original + b'corruption')
@@ -89,7 +89,7 @@ try key.publicKey.rawRepresentation.base64EncodedData().write(to: URL(fileURLWit
             archive.write_bytes(original)
             feed = output / 'appcast.xml'
             signed_feed = feed.read_bytes()
-            feed.write_bytes(signed_feed.replace(b'Inkora', b'Other', 1))
+            feed.write_bytes(signed_feed.replace(b'Darter', b'Other', 1))
             check('verify', False)
             feed.write_bytes(signed_feed)
             check('verify', False, ['--current-build', '10'])
@@ -105,7 +105,7 @@ try key.publicKey.rawRepresentation.base64EncodedData().write(to: URL(fileURLWit
             info['CFBundleIdentifier'] = 'wrong.bundle'
             package()
             check('stage', False)
-            info['CFBundleIdentifier'] = 'com.huruizhi.Inkora'
+            info['CFBundleIdentifier'] = 'com.huruizhi.Darter'
             package()
             check('stage', True, ['--channel', 'beta'])
             check('verify', False)  # stable cannot silently consume beta staging

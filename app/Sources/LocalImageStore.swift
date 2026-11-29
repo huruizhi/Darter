@@ -344,7 +344,7 @@ final class LocalImageSession {
       asset = LocalImageAsset(
         id: id,
         originalName: allocated.name,
-        markdownURI: "inkora-draft://asset/\(id.uuidString.lowercased())",
+        markdownURI: "darter-draft://asset/\(id.uuidString.lowercased())",
         storageURL: allocated.url,
         sha256: checksum,
         byteCount: data.count,

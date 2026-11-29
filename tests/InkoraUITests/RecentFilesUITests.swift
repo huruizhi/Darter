@@ -317,7 +317,7 @@ final class RecentFilesUITests: AcceptanceTestCase {
   private func builtApplicationURL() throws -> URL {
     var searchURL = Bundle(for: Self.self).bundleURL
     for _ in 0..<8 {
-      let candidate = searchURL.appendingPathComponent("Inkora.app", isDirectory: true)
+      let candidate = searchURL.appendingPathComponent("Darter.app", isDirectory: true)
       if FileManager.default.fileExists(atPath: candidate.path) {
         return candidate
       }
@@ -327,7 +327,7 @@ final class RecentFilesUITests: AcceptanceTestCase {
       domain: "InkoraUITests",
       code: 1,
       userInfo: [
-        NSLocalizedDescriptionKey: "Could not locate Inkora.app beside the UI test runner"
+        NSLocalizedDescriptionKey: "Could not locate Darter.app beside the UI test runner"
       ]
     )
   }

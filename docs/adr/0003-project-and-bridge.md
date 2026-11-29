@@ -4,15 +4,15 @@
 
 ## 背景
 
-Inkora 需要可审查的 macOS 工程定义、离线 Web 编辑器资源，以及不会破坏 Markdown 文本的跨层接口。
+Darter（原名 Inkora）需要可审查的 macOS 工程定义、离线 Web 编辑器资源，以及不会破坏 Markdown 文本的跨层接口。
 
 ## 决策
 
 1. 使用 XcodeGen，以 `project.yml` 作为 Xcode 工程的唯一来源。`make setup` 安装工具并生成
    `Inkora.xcodeproj`，生成物不提交。
 2. Vite 将编辑器构建到 `build/editor`。Xcode 以 `editor` folder reference 将完整目录复制进
-   App Bundle。原生侧以只读 `inkora-editor://app/` scheme handler 从该目录提供静态资源，
-   不通过 HTTP/HTTPS 加载资源，也不暴露 Bundle 外的文件路径。
+   App Bundle。原生侧以只读 `darter-editor://app/`（INK-UX-221 前为 `inkora-editor://app/`）
+   scheme handler 从该目录提供静态资源，不通过 HTTP/HTTPS 加载资源，也不暴露 Bundle 外的文件路径。
 3. Swift 与 TypeScript 通过单一 `WKScriptMessageHandler` 交换 UTF-8 JSON 字符串。
    初始骨架使用协议 v0；INK-004 已将唯一跨层接口升级为带 revision 的 v1，定义在
    `docs/bridge-protocol.md`。

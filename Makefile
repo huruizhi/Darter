@@ -2,7 +2,7 @@ SHELL := /bin/zsh
 PROJECT := Inkora.xcodeproj
 SCHEME := Inkora
 DOCUMENT_UI_SCHEME := InkoraDocumentOpenUI
-APP_BUNDLE_IDENTIFIER ?= com.huruizhi.Inkora
+APP_BUNDLE_IDENTIFIER ?= com.huruizhi.Darter
 DERIVED_DATA := $(CURDIR)/build/DerivedData
 ARTIFACTS_DIR ?= $(CURDIR)/artifacts
 CAPTURE := $(CURDIR)/scripts/ci/run-and-capture.sh
@@ -65,23 +65,23 @@ test-native: editor-build generate require-xcode prepare-artifacts
 test-document-open-ui: editor-build generate require-xcode prepare-artifacts
 	rm -rf "$(DOCUMENT_UI_RESULT)"
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" INKORA_XCRESULT_PATH="$(DOCUMENT_UI_RESULT)" \
-		INKORA_EXPORT_UI_ATTACHMENTS=1 TEST_RUNNER_INKORA_MARKDOWN_SNAPSHOT_SOURCE="$(HOME)/Library/Containers/com.huruizhi.Inkora.UITesting/Data/tmp/inkora-acceptance/current.md" \
+		INKORA_EXPORT_UI_ATTACHMENTS=1 TEST_RUNNER_INKORA_MARKDOWN_SNAPSHOT_SOURCE="$(HOME)/Library/Containers/com.huruizhi.Darter.UITesting/Data/tmp/inkora-acceptance/current.md" \
 		$(CAPTURE) document-open-ui \
 		$(UI_LOCK) $(UI_PREFLIGHT) xcuitest \
 		xcodebuild -quiet -project $(PROJECT) -scheme $(DOCUMENT_UI_SCHEME) \
-		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Inkora.UITesting \
+		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(DOCUMENT_UI_RESULT)" \
 		-only-testing:InkoraUITests/DocumentOpenUITests \
 		-only-testing:InkoraUITests/RecentFilesUITests \
 		-only-testing:InkoraUITests/AcceptanceUITests test
 
-test-ui: APP_BUNDLE_IDENTIFIER := com.huruizhi.Inkora.UITesting
+test-ui: APP_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 test-ui: build prepare-artifacts
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" $(CAPTURE) ui \
 		$(UI_LOCK) $(UI_PREFLIGHT) desktop \
 		tests/ci/ui-launch-smoke.sh \
-		"$(DERIVED_DATA)/Build/Products/Debug/Inkora.app"
+		"$(DERIVED_DATA)/Build/Products/Debug/Darter.app"
 
 # Existing archive/export packages must be checked without rebuilding or changing
 # their signing identity. Release scripts already sanitize/capture command output.
@@ -89,19 +89,19 @@ ifneq ($(strip $(RELEASE_APP_BUNDLE)),)
 release-bundle-check:
 	tests/ci/editor-bundle-smoke.sh "$(RELEASE_APP_BUNDLE)"
 else
-release-bundle-check: APP_BUNDLE_IDENTIFIER := com.huruizhi.Inkora.UITesting
+release-bundle-check: APP_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 release-bundle-check: build-release prepare-artifacts
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" $(CAPTURE) release-bundle \
 		tests/ci/editor-bundle-smoke.sh \
-		"$(DERIVED_DATA)/Build/Products/Release/Inkora.app"
+		"$(DERIVED_DATA)/Build/Products/Release/Darter.app"
 endif
 
-test-ui-release: APP_BUNDLE_IDENTIFIER := com.huruizhi.Inkora.UITesting
+test-ui-release: APP_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 test-ui-release: release-bundle-check
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" $(CAPTURE) ui-release \
 		$(UI_LOCK) $(UI_PREFLIGHT) desktop \
 		tests/ci/ui-launch-smoke.sh \
-		"$(DERIVED_DATA)/Build/Products/Release/Inkora.app"
+		"$(DERIVED_DATA)/Build/Products/Release/Darter.app"
 
 test-ci: prepare-artifacts
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" tests/ci/entrypoint-smoke.sh
@@ -131,7 +131,7 @@ build-release: editor-build generate require-xcode prepare-artifacts
 		-configuration Release -derivedDataPath $(DERIVED_DATA) build
 
 run: build
-	open "$(DERIVED_DATA)/Build/Products/Debug/Inkora.app"
+	open "$(DERIVED_DATA)/Build/Products/Debug/Darter.app"
 
 editor-build:
 	$(PNPM) --dir editor build
@@ -221,7 +221,7 @@ bench-full: bench
 		TEST_RUNNER_INKORA_PERF_PROFILE=full \
 		TEST_RUNNER_INKORA_PERF_OUTPUT="$(PERF_RESULTS_DIR)/launch.json" \
 		xcodebuild -quiet -project $(PROJECT) -scheme $(DOCUMENT_UI_SCHEME) \
-		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Inkora.UITesting \
+		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(LAUNCH_PERF_RESULT)" \
 		-only-testing:InkoraUITests/PerformanceBaselineUITests test
