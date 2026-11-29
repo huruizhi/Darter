@@ -918,6 +918,18 @@ export class SourceAuthoritySession {
     return parsed;
   }
 
+  private resolvePendingMathFence(): void {
+    if (this.pendingMathFence === undefined) return;
+    const parsed = parse(this.currentRaw);
+    this.pendingMathFence = undefined;
+    const { anchor, head, affinity } = this.rawSelection;
+    this.state = createInkoraProjectionState(parsed.doc, this.options);
+    this.issues = parsed.issues;
+    this.projection = { kind: 'exact', reason: '离开块公式输入行后重新解析', anchors: [], provenance: [] };
+    if (!parsed.issues.length) this.setRawSelection(anchor, head, affinity);
+    this.version++;
+  }
+
   private snapshot(): Snapshot {
     return {
       raw: this.currentRaw,
@@ -1605,6 +1617,13 @@ export class SourceAuthoritySession {
             { visual: this.state.selection.head, raw: rawSelection.head, reason: '真实 PM 选区移动' },
           ]),
         };
+        const marker = this.pendingMathFence;
+        if (marker !== undefined && !this.composing &&
+            (Math.min(rawSelection.anchor, rawSelection.head) < marker ||
+              Math.max(rawSelection.anchor, rawSelection.head) > marker + 2 ||
+              this.state.selection.$head.parent.textContent !== '$$')) {
+          this.resolvePendingMathFence();
+        }
         if (compositionId !== undefined) this.compactComposition();
         return true;
       } catch (error) {
@@ -1664,7 +1683,7 @@ export class SourceAuthoritySession {
       } else {
         this.pendingMathFence = undefined;
         const head = target.selection.$head;
-        if (!this.composing && insert === '$' && textReplacement && sourceCaret !== undefined &&
+        if (!this.composing && (insert === '$' || insert === '$$') && textReplacement && sourceCaret !== undefined &&
             head.depth === 1 && head.parent.type.name === 'paragraph' &&
             head.parent.textContent === '$$' && head.parentOffset === 2 &&
             isStandaloneMathFence(plan.candidate, sourceCaret - 2)) {
@@ -2102,6 +2121,7 @@ export class SourceAuthoritySession {
       return false;
     }
     if (draft.raw === this.currentRaw) {
+      this.resolvePendingMathFence();
       this.recordSourceCommit();
       this.draft = null;
       return true;

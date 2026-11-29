@@ -25,7 +25,9 @@ export function mountBlockMathEditor(
   const eol = eolForLine(raw, range.start);
   const openingEnd = original.indexOf("\n") + 1;
   const opening = openingEnd ? original.slice(0, openingEnd) : "$$" + eol;
-  const enclosed = openingEnd ? original.slice(openingEnd, -2) : "";
+  const closingStart = openingEnd ? original.lastIndexOf("\n") + 1 : 0;
+  const closing = openingEnd ? original.slice(closingStart) : "$$";
+  const enclosed = original.slice(openingEnd, closingStart);
   const closingEol = enclosed.match(/\r?\n$/)?.[0];
   const body = closingEol ? enclosed.slice(0, -closingEol.length) : enclosed;
 
@@ -60,7 +62,7 @@ export function mountBlockMathEditor(
 
   const candidate = (value: string) => {
     const replacement = openingEnd && value === body ? original
-      : opening + value + (closingEol ?? eol) + "$$";
+      : opening + value + (closingEol ?? eol) + closing;
     return raw.slice(0, range.start) + replacement + raw.slice(range.end);
   };
   const containsFence = (value: string) => /^(?:[ \t]*)\$\$$/m.test(value.replace(/\r\n/g, "\n"));

@@ -3,7 +3,7 @@ import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
-import { TextSelection, type Selection, type EditorState } from "prosemirror-state";
+import { NodeSelection, Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -305,9 +305,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   snapshotText(): SourceNavigationResult<string> {
-    if (this.blockSource && "range" in this.blockSource && !this.blockSource.apply(false)) {
-      return { ok: false, message: "块公式草稿尚未提交" };
-    }
+    if (this.composing) return { ok: false, message: "请先完成组合输入" };
     if (!this.session.saveEligible) {
       const reason = this.session.draftDirty
         ? "源码草稿尚未提交"
@@ -426,7 +424,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private openBlockMath(range: BlockMathSource): boolean {
     const view = this.view;
-    if (!view || this.auxiliaryInputFocused || this.composing || view.composing || this.tableDialog) return false;
+    if (!view || this.auxiliaryInputFocused || this.composing || view.composing ||
+        this.tableDialog || this.session.issues.length) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
     if (!this.session.beginSource()) return false;
@@ -440,15 +439,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       apply: (candidate, focusEditor) => {
         if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
             this.session.version !== version) return false;
+        const changed = candidate !== raw;
         const parsed = parseCanonicalSource(candidate);
         const end = range.end + candidate.length - raw.length;
         const match = parsed.ranges.find(item => item.start === range.start && item.end === end);
         if (parsed.issues.length || match?.kind !== "protected_block" ||
             parsed.doc.nodeAt(match.pos)?.attrs.kind !== "math") return false;
         const caret = { anchor: end, head: end, affinity: "right" as const };
-        if (!this.session.updateDraft(candidate, caret) || !this.session.applySource()) return false;
+        if (changed ? !this.session.updateDraft(candidate, caret) || !this.session.applySource()
+          : !this.session.cancelSource()) return false;
+        const state = this.session.state;
+        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true)
+          ?? NodeSelection.create(state.doc, match.pos);
+        this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
         this.closeBlockSource(focusEditor);
-        this.notifyChange(raw === candidate ? "status" : "document");
+        this.notifyChange(changed ? "document" : "status");
         return true;
       },
       cancel: () => { this.cancelSourceDraft(); },
@@ -1017,7 +1022,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
             (continuesOwner || (compositionID !== undefined && compositionID === this.compositionID))) {
           this.scheduleCompositionSettlement();
         }
-        if (!accepted || before === this.session.currentRaw || this.session.composing) return;
+        if (!accepted || this.session.composing) return;
+        if (before === this.session.currentRaw) {
+          if (beforeState.doc !== this.session.state.doc) this.onChange(this.status, "status");
+          return;
+        }
         if (this.session.status.revision > this.publishedLogicalRevision) {
           this.publishedLogicalRevision = this.session.status.revision;
           this.onChange(this.status, "document");
@@ -1175,8 +1184,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     } else {
       const mathContent = this.session.captureMathContent(getPos(), node.attrs.raw);
       const pos = getPos();
-      const topLevelMath = mathContent !== undefined && pos !== undefined &&
-        this.session.state.doc.resolve(pos).depth === 0 && /^\$\$\r?\n/.test(node.attrs.raw);
+      const topLevelMath = !this.session.issues.length && mathContent !== undefined && pos !== undefined &&
+        this.session.state.doc.resolve(pos).depth === 0 && /^[ \t]*\$\$\r?\n/.test(node.attrs.raw);
       const editMath = topLevelMath ? () => {
         if (!current()) return;
         const currentPos = getPos()!;

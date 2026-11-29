@@ -722,11 +722,12 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
-  it("creates a block formula on Enter and undoes its first edit as one step", () => {
+  it.each(["separate keys", "one text event"])("creates and undoes a block formula as one step after %s", input => {
     const { dom, runtime } = createRuntime("");
     const document = dom.window.document;
     const view = (runtime as unknown as { view: EditorView }).view;
-    typeThroughInputRules(view, "$$");
+    if (input === "one text event") view.dispatch(view.state.tr.insertText("$$"));
+    else typeThroughInputRules(view, "$$");
     expect(document.querySelector("#editor p")?.textContent).toBe("$$");
     expect(runtime.directedSelection).toEqual({ selectionAnchor: 2, selectionHead: 2 });
 
@@ -737,6 +738,8 @@ describe("production source authority runtime", () => {
     expect(document.activeElement).toBe(field);
     field.value = "x^4";
     field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(runtime.snapshotText().ok).toBe(false);
+    expect(document.activeElement).toBe(field);
     const outside = document.createElement("button");
     document.body.append(outside);
     outside.focus();
@@ -815,6 +818,47 @@ describe("production source authority runtime", () => {
     expect(page.activeElement).toBe(outside);
     expect(field.isConnected).toBe(false);
     expect(runtime.snapshotText()).toEqual({ ok: true, value: "前文\r\n\r\n$$\r\nx+\\text{你好}\r\n$$\r\n\r\n后文\n" });
+    runtime.destroy();
+  });
+
+  it("preserves indented formula delimiters and their original line endings", () => {
+    const raw = "前文\r\n\r\n  $$\r\nx\n  $$\r\n\r\n后文\n";
+    const { dom, runtime } = createRuntime(raw);
+    const page = dom.window.document;
+    page.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    const field = page.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    expect(field.value).toBe("x");
+    field.value = "y";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(runtime.applySourceDraft()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "前文\r\n\r\n  $$\r\ny\n  $$\r\n\r\n后文\n" });
+    runtime.destroy();
+  });
+
+  it("continues writing in the paragraph after a finished block formula", () => {
+    const { dom, runtime } = createRuntime("前文\n\n$$\nx\n$$\n\n后文");
+    const page = dom.window.document;
+    page.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    const field = page.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    field.value = "y";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(runtime.applySourceDraft()).toBe(true);
+    const view = (runtime as unknown as { view: EditorView }).view;
+    typeThroughInputRules(view, "z");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "前文\n\n$$\ny\n$$\n\nz后文" });
+    runtime.destroy();
+  });
+
+  it("uses the canonical formula parse after an explicit source confirmation", () => {
+    const { dom, runtime } = createRuntime("");
+    const view = (runtime as unknown as { view: EditorView }).view;
+    typeThroughInputRules(view, "$$");
+    expect(runtime.snapshotText().ok).toBe(false);
+    expect(runtime.enterSourceMode()).toBe(true);
+    expect(runtime.applySourceDraft()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "$$" });
+    expect(runtime.cancelSourceDraft()).toBe(true);
+    expect(dom.window.document.querySelector(".protected-block pre")?.textContent).toBe("$$");
     runtime.destroy();
   });
 
