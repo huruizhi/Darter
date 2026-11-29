@@ -1,10 +1,10 @@
-name: Inkora
+name: Darter
 options:
   bundleIdPrefix: com.huruizhi
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
-  postGenCommand: mkdir -p Inkora.xcodeproj/project.xcworkspace/xcshareddata/swiftpm && cp config/Package.resolved Inkora.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+  postGenCommand: mkdir -p Darter.xcodeproj/project.xcworkspace/xcshareddata/swiftpm && cp config/Package.resolved Darter.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -14,7 +14,7 @@ packages:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.10.0
 targetTemplates:
-  InkoraApplication:
+  DarterApplication:
     type: application
     platform: macOS
     sources:
@@ -46,10 +46,10 @@ targetTemplates:
           "$SRCROOT/.tools/node_modules/.bin/pnpm" build
         basedOnDependencyAnalysis: false
 targets:
-  Inkora:
-    templates: [InkoraApplication]
-  InkoraDistribution:
-    templates: [InkoraApplication]
+  Darter:
+    templates: [DarterApplication]
+  DarterDistribution:
+    templates: [DarterApplication]
     dependencies:
       - package: Sparkle
     settings:
@@ -75,7 +75,7 @@ targets:
             esac
           fi
         basedOnDependencyAnalysis: false
-  InkoraTests:
+  DarterTests:
     type: bundle.unit-test
     platform: macOS
     settings:
@@ -92,36 +92,36 @@ targets:
       - path: app/Sources
         excludes:
           - AppDelegate.swift
-  InkoraUITests:
+  DarterUITests:
     type: bundle.ui-testing
     platform: macOS
     sources:
       - path: tests/InkoraUITests
       - path: tests/InkoraTests/PerfTestSupport.swift
     dependencies:
-      - target: Inkora
+      - target: Darter
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: Inkora
+        TEST_TARGET_NAME: Darter
 schemes:
-  Inkora:
+  Darter:
     build:
       targets:
-        Inkora: all
-        InkoraTests: [test]
+        Darter: all
+        DarterTests: [test]
     test:
       targets:
-        - InkoraTests
-  InkoraDocumentOpenUI:
+        - DarterTests
+  DarterDocumentOpenUI:
     build:
       targets:
-        Inkora: all
-        InkoraUITests: [test]
+        Darter: all
+        DarterUITests: [test]
     test:
       targets:
-        - InkoraUITests
-  InkoraDistribution:
+        - DarterUITests
+  DarterDistribution:
     build:
       targets:
-        InkoraDistribution: all
+        DarterDistribution: all

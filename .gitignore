@@ -4,6 +4,7 @@ build/
 artifacts/
 .tools/
 DerivedData/
+Darter.xcodeproj/
 Inkora.xcodeproj/
 *.xcuserstate
 xcuserdata/

@@ -1,7 +1,7 @@
 SHELL := /bin/zsh
-PROJECT := Inkora.xcodeproj
-SCHEME := Inkora
-DOCUMENT_UI_SCHEME := InkoraDocumentOpenUI
+PROJECT := Darter.xcodeproj
+SCHEME := Darter
+DOCUMENT_UI_SCHEME := DarterDocumentOpenUI
 APP_BUNDLE_IDENTIFIER ?= com.huruizhi.Darter
 DERIVED_DATA := $(CURDIR)/build/DerivedData
 ARTIFACTS_DIR ?= $(CURDIR)/artifacts
@@ -52,7 +52,7 @@ test-bridge: editor-build generate require-xcode prepare-artifacts
 		xcodebuild -quiet -project $(PROJECT) -scheme $(SCHEME) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(BRIDGE_RESULT)" \
-		-only-testing:InkoraTests/BridgeProtocolTests test
+		-only-testing:DarterTests/BridgeProtocolTests test
 
 test-native: editor-build generate require-xcode prepare-artifacts
 	rm -rf "$(NATIVE_RESULT)"
@@ -60,7 +60,7 @@ test-native: editor-build generate require-xcode prepare-artifacts
 		$(CAPTURE) native \
 		xcodebuild -quiet -project $(PROJECT) -scheme $(SCHEME) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
-		-resultBundlePath "$(NATIVE_RESULT)" -only-testing:InkoraTests test
+		-resultBundlePath "$(NATIVE_RESULT)" -only-testing:DarterTests test
 
 test-document-open-ui: editor-build generate require-xcode prepare-artifacts
 	rm -rf "$(DOCUMENT_UI_RESULT)"
@@ -72,9 +72,9 @@ test-document-open-ui: editor-build generate require-xcode prepare-artifacts
 		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(DOCUMENT_UI_RESULT)" \
-		-only-testing:InkoraUITests/DocumentOpenUITests \
-		-only-testing:InkoraUITests/RecentFilesUITests \
-		-only-testing:InkoraUITests/AcceptanceUITests test
+		-only-testing:DarterUITests/DocumentOpenUITests \
+		-only-testing:DarterUITests/RecentFilesUITests \
+		-only-testing:DarterUITests/AcceptanceUITests test
 
 test-ui: APP_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 test-ui: build prepare-artifacts
@@ -153,7 +153,7 @@ require-xcode:
 	}
 
 clean:
-	rm -rf "$(CURDIR)/build" "$(ARTIFACTS_DIR)" editor/dist Inkora.xcodeproj
+	rm -rf "$(CURDIR)/build" "$(ARTIFACTS_DIR)" editor/dist "$(PROJECT)"
 
 # Performance baselines (INK-023). `make bench` is light, deterministic and
 # CI-safe: it never launches the app UI. `make bench-full` adds the WKWebView
@@ -191,7 +191,7 @@ bench: perf-samples editor-build generate require-xcode prepare-artifacts
 		xcodebuild -quiet -project $(PROJECT) -scheme $(SCHEME) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(NATIVE_PERF_RESULT)" \
-		-only-testing:InkoraTests/PerformanceBaselineTests test
+		-only-testing:DarterTests/PerformanceBaselineTests test
 	$(MAKE) perf-compare
 
 bench-full: bench
@@ -212,7 +212,7 @@ bench-full: bench
 		xcodebuild -quiet -project $(PROJECT) -scheme $(SCHEME) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(WEBVIEW_PERF_RESULT)" \
-		-only-testing:InkoraTests/PerformanceWebViewTests test
+		-only-testing:DarterTests/PerformanceWebViewTests test
 	rm -f "$(PERF_RESULTS_DIR)/launch.json"
 	rm -rf "$(LAUNCH_PERF_RESULT)"
 	INKORA_ARTIFACTS_DIR="$(ARTIFACTS_DIR)" INKORA_XCRESULT_PATH="$(LAUNCH_PERF_RESULT)" $(CAPTURE) bench-launch \
@@ -224,7 +224,7 @@ bench-full: bench
 		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(LAUNCH_PERF_RESULT)" \
-		-only-testing:InkoraUITests/PerformanceBaselineUITests test
+		-only-testing:DarterUITests/PerformanceBaselineUITests test
 	xcrun xcresulttool export attachments --path "$(LAUNCH_PERF_RESULT)" \
 		--output-path "$(PERF_RESULTS_DIR)/launch-attachments" --filter 'inkora-launch*'
 	node scripts/perf/extract-launch-memory.mjs "$(LAUNCH_PERF_RESULT)" "$(PERF_RESULTS_DIR)/launch.json" "$(PERF_RESULTS_DIR)/launch-attachments"
@@ -260,7 +260,7 @@ bench-production-webview: perf-samples editor-build generate require-xcode prepa
 		xcodebuild -quiet -project $(PROJECT) -scheme $(SCHEME) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(ARTIFACTS_DIR)/test-results/production-perf.xcresult" \
-		-only-testing:InkoraTests/PerformanceWebViewTests/testProductionVisualWorkflowBenchmarks test
+		-only-testing:DarterTests/PerformanceWebViewTests/testProductionVisualWorkflowBenchmarks test
 
 # Local staging only. Arguments contain paths/public metadata, never key material.
 .PHONY: updates-stage updates-verify test-updates

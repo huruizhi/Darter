@@ -36,7 +36,7 @@ args = sys.argv[1:]
 def value(flag):
     return args[args.index(flag) + 1]
 # Store only public build selection, never credential arguments.
-record = {'scheme': value('-scheme'), 'configuration': value('-configuration'),
+record = {'project': value('-project'), 'scheme': value('-scheme'), 'configuration': value('-configuration'),
           'destination': value('-destination'), 'action': args[-1],
           'unsigned': 'CODE_SIGNING_ALLOWED=NO' in args,
           'runtime': 'ENABLE_HARDENED_RUNTIME=YES' in args,
@@ -60,16 +60,16 @@ sys.exit(86)  # Stop before any signing, export, packaging or verification.
                                     env=env, capture_output=True)
             self.assertEqual(result.returncode, 86, result.stderr)
             self.assertEqual(json.loads(record.read_text()), {
-                'scheme': expected_scheme, 'configuration': 'Release',
+                'project': 'Darter.xcodeproj', 'scheme': expected_scheme, 'configuration': 'Release',
                 'destination': 'generic/platform=macOS', 'action': 'archive',
                 'unsigned': unsigned, 'runtime': True, 'manual': not unsigned, 'bundle': True})
             self.assertNotIn(b'ABCDEFGHIJ', result.stdout + result.stderr)
 
     def test_dry_run_uses_default_scheme_without_credentials(self):
-        self.check_archive('dry-run', 'Inkora', True)
+        self.check_archive('dry-run', 'Darter', True)
 
     def test_developer_id_archive_uses_distribution_scheme(self):
-        self.check_archive('archive', 'InkoraDistribution', False)
+        self.check_archive('archive', 'DarterDistribution', False)
 
 
 if __name__ == '__main__':
