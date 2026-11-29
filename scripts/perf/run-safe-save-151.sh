@@ -20,7 +20,7 @@ export TEST_RUNNER_INKORA_PERF_SAMPLES_DIR="$INKORA_PERF_SAMPLES_DIR"
 export TEST_RUNNER_INKORA_PERF_OUTPUT="$INKORA_PERF_OUTPUT"
 export TEST_RUNNER_INKORA_PRODUCTION_PERF_SIZES="$INKORA_PRODUCTION_PERF_SIZES"
 # Unique result path retains previous failed attempts and their raw distributions.
-xcodebuild -quiet -project Inkora.xcodeproj -scheme Inkora \
+xcodebuild -quiet -project Darter.xcodeproj -scheme Darter \
   -destination 'platform=macOS' -derivedDataPath "$root/build/DerivedData" \
   -resultBundlePath "$root/artifacts/test-results/safe-save-151-$(date +%s).xcresult" \
-  -only-testing:InkoraTests/PerformanceWebViewTests/testProductionSafeSaveBenchmarks test
+  -only-testing:DarterTests/PerformanceWebViewTests/testProductionSafeSaveBenchmarks test

@@ -9,7 +9,7 @@ Darter（原名 Inkora）需要可审查的 macOS 工程定义、离线 Web 编�
 ## 决策
 
 1. 使用 XcodeGen，以 `project.yml` 作为 Xcode 工程的唯一来源。`make setup` 安装工具并生成
-   `Inkora.xcodeproj`，生成物不提交。
+   `Darter.xcodeproj`（INK-OPS-223 前为 `Inkora.xcodeproj`），生成物不提交。
 2. Vite 将编辑器构建到 `build/editor`。Xcode 以 `editor` folder reference 将完整目录复制进
    App Bundle。原生侧以只读 `darter-editor://app/`（INK-UX-221 前为 `inkora-editor://app/`）
    scheme handler 从该目录提供静态资源，不通过 HTTP/HTTPS 加载资源，也不暴露 Bundle 外的文件路径。

@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 MAX_BUILD = 9223372036854775807
-REPOSITORY = 'huruizhi/Inkora'
+REPOSITORY = 'huruizhi/Darter'
 
 
 def require(value, message):

@@ -33,13 +33,13 @@ macOS 14+、完整 Xcode（含系统 Python 3）、仓库既有 XcodeGen / Node 
 
 | 命令 | 行为 |
 | --- | --- |
-| `make release-archive` | 构建离线资源、生成工程，Release `xcodebuild archive` 使用 InkoraDistribution（包含 Sparkle），正式 bundle id 与 Hardened Runtime |
+| `make release-archive` | 构建离线资源、生成工程，Release `xcodebuild archive` 使用 DarterDistribution（包含 Sparkle），正式 bundle id 与 Hardened Runtime |
 | `make release-sign` | 使用仓库 `ExportOptions.plist`，填入环境变量后执行 `xcodebuild -exportArchive`，method=developer-id；校验签名与权限 |
 | `make release-dmg` | 从已导出的 App 生成签名 DMG / ZIP；不公证，不代表可发布 |
 | `make release-notarize` | ZIP 提交公证并等待 Accepted → staple App → 重建 ZIP/DMG → 公证并 staple DMG |
 | `make release-verify` | 校验 App、DMG 内 App 与解压 ZIP 内 App；成功后生成 SHA256SUMS |
 | `make release` | 按 archive → sign → notarize（含打包）→ verify 顺序完整执行 |
-| `make release-dry-run` | 无凭据使用默认 Inkora scheme（不链接 Sparkle）archive → 显式 ad-hoc 签名 → DMG/ZIP → 结构验证；不提交 Apple、不做 Gatekeeper / staple 验证 |
+| `make release-dry-run` | 无凭据使用默认 Darter scheme（不链接 Sparkle）archive → 显式 ad-hoc 签名 → DMG/ZIP → 结构验证；不提交 Apple、不做 Gatekeeper / staple 验证 |
 
 不要并行执行发布目标；每个 worktree 同一时间只运行一次发布操作。
 单独重跑 `release-sign`、`release-dmg` 会改变产物或移除票据，应重新执行 `release-notarize release-verify`。
@@ -80,7 +80,7 @@ xcrun notarytool log '<submission-id>' --keychain-profile "$INKORA_NOTARY_PROFIL
 `project.yml` 既有 `ENABLE_HARDENED_RUNTIME: YES` 覆盖 Release；脚本另在 archive 强制 YES。
 保留 `app/Resources/Inkora.entitlements` 中的 App Sandbox、用户所选文件读写、app-scope 书签和 network.client。
 network.client 为系统 WebKit 子进程和独立 Sparkle 更新模块保留；离线资源、自定义 scheme、CSP 与导航限制继续阻止编辑器 HTTP(S) 访问，见 ADR-0003。
-WKWebView 的 JS 在系统 WebContent 进程运行，因此不为 Inkora 主进程添加 allow-jit、unsigned-executable-memory、disable-library-validation 等 runtime exception。
+WKWebView 的 JS 在系统 WebContent 进程运行，因此不为 Darter 主进程添加 allow-jit、unsigned-executable-memory、disable-library-validation 等 runtime exception。
 权限是否满足正式签名后的真实启动仍须凭据阶段人工确认，本次不会启动 App 验证。
 
 验证精确比较签名后的权限与仓库权限，仅容许 Xcode 添加且与 Team / bundle id 匹配的签名元数据；拒绝 get-task-allow、UITesting id 或额外 runtime exception。
@@ -89,8 +89,8 @@ WKWebView 的 JS 在系统 WebContent 进程运行，因此不为 Inkora 主进�
 ZIP 本身不能 staple，因此先 staple App，再重建 ZIP；DMG 另行签名、公证、staple。
 依据：[Apple 公证要求](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)、[自定义公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。
 
-- 正式产物与脱敏日志：`artifacts/release/developer-id/Inkora.dmg`、`Inkora.zip`、`SHA256SUMS`、`release.log`。
-- dry-run：`artifacts/release/dry-run/Inkora-DRY-RUN.dmg`、`Inkora-DRY-RUN.zip`、`SHA256SUMS`、`release.log`。仅证明结构验证，不代表通过公证；默认不能发布，本次已明确授权的未签名预览版按上节例外处理。
+- 正式产物与脱敏日志：`artifacts/release/developer-id/Darter.dmg`、`Darter.zip`、`SHA256SUMS`、`release.log`。
+- dry-run：`artifacts/release/dry-run/Darter-DRY-RUN.dmg`、`Darter-DRY-RUN.zip`、`SHA256SUMS`、`release.log`。仅证明结构验证，不代表通过公证；默认不能发布，本次已明确授权的未签名预览版按上节例外处理。
 - archive / export 位于忽略的 `build/release/<kind>/`；Xcode 可能在这里留下身份元数据，不能上传整个 build 目录。
 - 临时 ExportOptions 在系统临时目录中生成，权限仅当前用户可读，退出时清理；仓库 plist 只有占位符。
 - 所有发布子进程 stdout/stderr 先脱敏身份、Team ID、profile 名称，再写控制台和 release.log；不要以 `bash -x`、shell tracing 或额外通用 capture 包装发布入口。
@@ -101,10 +101,10 @@ ZIP 本身不能 staple，因此先 staple App，再重建 ZIP；DMG 另行签�
 
 机器结构检查已由 `make release-verify` 脚本化，不会启动 GUI；以下步骤必须由人实际执行并记录 macOS、CPU、版本/build、SHA256、结果和问题。
 
-1. 在当前验收 macOS 上准备干净 VM 或新建用户；没有已安装 Inkora、个人偏好、最近文件和恢复草稿。本轮按用户[当前系统验收决定](decisions/current-system-acceptance.md)不执行 macOS 14 专门验收；部署目标不变，不将当前结果声称为 14 实测兼容。
+1. 在当前验收 macOS 上准备干净 VM 或新建用户；没有已安装 Darter、个人偏好、最近文件和恢复草稿。本轮按用户[当前系统验收决定](decisions/current-system-acceptance.md)不执行 macOS 14 专门验收；部署目标不变，不将当前结果声称为 14 实测兼容。
 2. 在干净环境用浏览器下载真正签名并公证的候选 DMG 和 ZIP，使下载带 quarantine 属性；对照发布机 SHA256SUMS 校验。不要去掉 quarantine 或关闭 Gatekeeper。
-3. **断网**，挂载 DMG，将 Inkora 拖入 Applications 后弹出 DMG。首次双击 App，确认 Gatekeeper 正常放行（允许标准下载确认提示，无“无法验证开发者”错误），不使用 Open Anyway 绕过。
-4. 在 Finder 双击 `.md`，验证文件关联和文件名；如默认编辑器未关联，使用“打开方式”选择 Inkora，并记录关联结果。
+3. **断网**，挂载 DMG，将 Darter 拖入 Applications 后弹出 DMG。首次双击 App，确认 Gatekeeper 正常放行（允许标准下载确认提示，无“无法验证开发者”错误），不使用 Open Anyway 绕过。
+4. 在 Finder 双击 `.md`，验证文件关联和文件名；如默认编辑器未关联，使用“打开方式”选择 Darter，并记录关联结果。
 5. 编辑中文、输入法 composition、选区、撤销重做，保存，关闭并重开，对照磁盘文件；验证离线资源加载和无网络依赖。使用测试文档，不使用真实笔记。
 6. 对 ZIP 解压后的 App 独立重复首次启动与文件打开，避免已放行的 App 掩盖问题；必要时还原 VM 快照或使用另一干净用户。
 7. 汇总通过/失败、实际验收系统与日志；任一未解决阻塞问题都停止 Beta 发布。新用户不能替代真实 quarantine/Gatekeeper 测试；本轮 macOS 14 专门验收已由用户明确排除。
@@ -120,12 +120,12 @@ ZIP 本身不能 staple，因此先 staple App，再重建 ZIP；DMG 另行签�
 
 ```sh
 cd artifacts/release/developer-id
-shasum -a 256 Inkora.dmg Inkora.zip
+shasum -a 256 Darter.dmg Darter.zip
 shasum -a 256 -c SHA256SUMS
 # 将标签与 commit 改为已验证的候选版本；beta-notes.md 由发布者准备。
-gh release create v0.1.0-beta.1 --target '<verified-commit>' \
-  --draft --prerelease --title 'Inkora 0.1.0 Beta 1' \
-  --notes-file /path/to/beta-notes.md Inkora.dmg Inkora.zip SHA256SUMS
+gh release create v0.1.0-beta.3 --repo huruizhi/Darter --target '<verified-commit>' \
+  --draft --prerelease --title 'Darter 0.1.0 Beta 3' \
+  --notes-file /path/to/beta-notes.md Darter.dmg Darter.zip SHA256SUMS
 ```
 
 - [ ] 人工最终确认后发布草稿；本任务不执行创建或发布 Release，不将凭据放入 CI。

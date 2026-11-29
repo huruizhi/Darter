@@ -12,8 +12,16 @@ enum ReleaseLookupError: Error { case unverifiable, transport }
 /// Read-only public release metadata; never downloads executable archives.
 struct ReleaseLookup: Sendable {
   let session: URLSession
+  private static let repository = "huruizhi/Darter"
   static let endpoint = URL(
-    string: "https://api.github.com/repos/huruizhi/Inkora/releases?per_page=10")!
+    string: "https://api.github.com/repos/\(repository)/releases?per_page=10")!
+
+  // Exact public provenance bytes for unsigned releases. This grants read-only lookup
+  // compatibility and does not grant installation trust.
+  private static let historical: [String: (build: UInt64, sha256: String)] = [
+    "v0.1.0-beta.1": (3, "b29c77533ab291232e7d612f6ca293200ea93a8858e9d7da7a7d5327b19a7e26"),
+    "v0.1.0-beta.2": (5, "b4ae72712e3ba9414072f7e9f82a7ba5064cca8645a5ffa83e7c001ab07c806b"),
+  ]
 
   func latest(channel: UpdateChannel) async throws -> ReleaseInformation? {
     let data = try await fetch(Self.endpoint)
@@ -27,20 +35,28 @@ struct ReleaseLookup: Sendable {
       else { throw ReleaseLookupError.unverifiable }
       if channel == .stable && prerelease { continue }
       guard let tag = release["tag_name"] as? String,
+        Self.validTag(tag, prerelease: prerelease),
         let pageText = release["html_url"] as? String,
         let page = URL(string: pageText), page.scheme == "https", page.host == "github.com",
-        pageText == "https://github.com/huruizhi/Inkora/releases/tag/\(tag)",
+        Self.releaseURLs("tag/\(tag)", tag: tag).contains(pageText),
         let assets = release["assets"] as? [[String: Any]],
         let provenance = assets.first(where: { $0["name"] as? String == "PROVENANCE.json" }),
         let assetText = provenance["browser_download_url"] as? String,
         let asset = URL(string: assetText), asset.scheme == "https", asset.host == "github.com",
-        assetText == "https://github.com/huruizhi/Inkora/releases/download/\(tag)/PROVENANCE.json",
+        Self.releaseURLs("download/\(tag)/PROVENANCE.json", tag: tag).contains(assetText),
         asset.lastPathComponent == "PROVENANCE.json"
       else { throw ReleaseLookupError.unverifiable }
       let metadata = try await fetch(asset)
+      let assetURLs = Set(
+        assets.compactMap { entry -> String? in
+          guard let name = entry["name"] as? String,
+            let text = entry["browser_download_url"] as? String,
+            Self.releaseURLs("download/\(tag)/\(name)", tag: tag).contains(text)
+          else { return nil }
+          return text
+        })
       let build = try Self.build(
-        metadata: metadata, tag: tag, prerelease: prerelease,
-        assetURLs: Set(assets.compactMap { $0["browser_download_url"] as? String }))
+        metadata: metadata, tag: tag, prerelease: prerelease, assetURLs: assetURLs)
       if latest == nil || build > latest!.build {
         latest = ReleaseInformation(build: build, page: page)
       }
@@ -48,25 +64,37 @@ struct ReleaseLookup: Sendable {
     return latest
   }
 
+  private static func releaseURLs(_ path: String, tag: String) -> [String] {
+    let canonical = "https://github.com/\(repository)/releases/\(path)"
+    guard historical[tag] != nil else { return [canonical] }
+    return [canonical, "https://github.com/huruizhi/Inkora/releases/\(path)"]
+  }
+
+  private static func validTag(_ tag: String, prerelease: Bool) -> Bool {
+    let pattern =
+      prerelease
+      ? "\\Av[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[1-9][0-9]*\\z" : "\\Av[0-9]+\\.[0-9]+\\.[0-9]+\\z"
+    return tag.range(of: pattern, options: .regularExpression) != nil
+  }
+
   static func build(metadata: Data, tag: String, prerelease: Bool, assetURLs: Set<String> = [])
     throws -> UInt64
   {
-    guard let info = try object(metadata) as? [String: Any] else {
-      throw ReleaseLookupError.unverifiable
-    }
-    // Exact historical public bytes, independently checked against the build 3 ZIP.
-    // This grants read-only release lookup compatibility, never installation trust.
-    let historicalSHA = "b29c77533ab291232e7d612f6ca293200ea93a8858e9d7da7a7d5327b19a7e26"
-    if SHA256.hash(data: metadata).map({ String(format: "%02x", $0) }).joined() == historicalSHA {
-      let base = "https://github.com/huruizhi/Inkora/releases/download/v0.1.0-beta.1/"
-      let required = Set(
-        ["zip", "dmg"].map {
-          base + "Inkora-0.1.0-beta.1-unsigned-universal.\($0)"
-        })
-      guard tag == "v0.1.0-beta.1", prerelease, required.isSubset(of: assetURLs) else {
+    if let record = historical[tag] {
+      let digest = SHA256.hash(data: metadata).map { String(format: "%02x", $0) }.joined()
+      let assetName = "Inkora-\(tag.dropFirst())-unsigned-universal"
+      let hasAssets = ["zip", "dmg"].allSatisfy { ext in
+        releaseURLs("download/\(tag)/\(assetName).\(ext)", tag: tag).contains {
+          assetURLs.contains($0)
+        }
+      }
+      guard prerelease, digest == record.sha256, hasAssets else {
         throw ReleaseLookupError.unverifiable
       }
-      return 3
+      return record.build
+    }
+    guard let info = try object(metadata) as? [String: Any] else {
+      throw ReleaseLookupError.unverifiable
     }
     let value: String
     if info.keys.contains("schema") {
@@ -85,10 +113,7 @@ struct ReleaseLookup: Sendable {
         commit.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
         let manifestAssets = info["assets"] as? [[String: Any]], !manifestAssets.isEmpty
       else { throw ReleaseLookupError.unverifiable }
-      let expectedTag =
-        prerelease
-        ? "^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[1-9][0-9]*$" : "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
-      guard tag.range(of: expectedTag, options: .regularExpression) != nil,
+      guard validTag(tag, prerelease: prerelease),
         tag == "v\(marketing)" || tag.hasPrefix("v\(marketing)-beta.")
       else { throw ReleaseLookupError.unverifiable }
       var assetNames: Set<String> = []
@@ -99,7 +124,7 @@ struct ReleaseLookup: Sendable {
           assetNames.insert(name).inserted,
           let text = entry["url"] as? String, assetURLs.contains(text),
           let url = URL(string: text), url.scheme == "https", url.host == "github.com",
-          text == "https://github.com/huruizhi/Inkora/releases/download/\(tag)/\(name)",
+          text == "https://github.com/\(repository)/releases/download/\(tag)/\(name)",
           let length = entry["byteLength"] as? NSNumber,
           CFGetTypeID(length) != CFBooleanGetTypeID(), length.doubleValue > 0,
           length.doubleValue.rounded() == length.doubleValue,

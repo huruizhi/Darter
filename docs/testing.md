@@ -122,7 +122,7 @@ sudo /usr/bin/automationmodetool enable-automationmode-without-authentication
 `sudo /usr/bin/automationmodetool disable-automationmode-without-authentication`。
 模式已开启时预检允许运行，但若仍需认证，模式失效后可能再次阻塞。
 
-runner 应运行于登录用户的 LaunchAgent。当前检查已确认它属于 `gui/501`，
+runner 应运行于登录用户的 LaunchAgent。既有服务继续使用注册时的名称和 `inkora` 标签。当前检查已确认它属于 `gui/501`，
 不需重装。若检查发现只有 LaunchDaemon，应由管理员停掉该服务，再在已登录账户下
 按 runner 的 `svc.sh` 安装 LaunchAgent；不要同时启动两个 Listener。
 修复前的 CI 曾确认：虽然服务位于 GUI 域，`SessionCreate=true` 的 runsvc 与测试子进程
@@ -160,7 +160,7 @@ launchctl bootstrap "gui/$(id -u)" "$runner_plist"
 ## UI 测试数据隔离
 
 `test-document-open-ui`、`test-ui` 和 `test-ui-release` 构建使用独立 bundle ID
-`com.huruizhi.Inkora.UITesting`，与用户正式 App 的最近文件、Sandbox 容器、窗口偏好隔离。
+`com.huruizhi.Darter.UITesting`，与用户正式 App 的最近文件、Sandbox 容器、窗口偏好隔离。
 XCUITest 另以 `-INKTestDefaultsSuite` 隔离每个用例的恢复历史；冷启动经 Launch Services
 传入相同参数。恢复草稿另以 `--inkora-test-recovery-session` 隔离；测试 bundle
 启用与正式 App 相同的草稿恢复流程，Hostless XCTest 不启用真实存储。

@@ -49,13 +49,13 @@ archive_app() {
   rm -rf "$archive" "$work/export"
   if [[ $kind == dry-run ]]; then
     echo 'DRY RUN: unsigned archive, ad-hoc structure validation only. NOT FOR DISTRIBUTION.'
-    xcodebuild -quiet -project Inkora.xcodeproj -scheme Inkora -configuration Release \
+    xcodebuild -quiet -project Darter.xcodeproj -scheme Darter -configuration Release \
       -destination 'generic/platform=macOS' -archivePath "$archive" \
       INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter ENABLE_HARDENED_RUNTIME=YES \
       CODE_SIGNING_ALLOWED=NO archive
   else
     # Only the distribution scheme links the native Sparkle updater.
-    xcodebuild -quiet -project Inkora.xcodeproj -scheme InkoraDistribution -configuration Release \
+    xcodebuild -quiet -project Darter.xcodeproj -scheme DarterDistribution -configuration Release \
       -destination 'generic/platform=macOS' -archivePath "$archive" \
       INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter ENABLE_HARDENED_RUNTIME=YES \
       CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$INKORA_SIGN_IDENTITY" \
