@@ -722,6 +722,102 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
+  it("creates a block formula on Enter and undoes its first edit as one step", () => {
+    const { dom, runtime } = createRuntime("");
+    const document = dom.window.document;
+    const view = (runtime as unknown as { view: EditorView }).view;
+    typeThroughInputRules(view, "$$");
+    expect(document.querySelector("#editor p")?.textContent).toBe("$$");
+    expect(runtime.directedSelection).toEqual({ selectionAnchor: 2, selectionHead: 2 });
+
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true, cancelable: true,
+    }));
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    expect(document.activeElement).toBe(field);
+    field.value = "x^4";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+
+    expect(document.activeElement).toBe(outside);
+    expect(document.querySelector("#editor .math-output msup")).not.toBeNull();
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "$$\nx^4\n$$" });
+    expect(runtime.undo()).toBe(true);
+    expect(document.querySelector("#editor p")?.textContent).toBe("$$");
+    expect(runtime.getText()).toBe("$$");
+    expect(runtime.directedSelection).toEqual({ selectionAnchor: 2, selectionHead: 2 });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "$$\nx^4\n$$" });
+    runtime.destroy();
+  });
+
+  it("keeps a new empty formula on blur and keeps errors after its next edit", () => {
+    const { dom, runtime } = createRuntime("\uFEFF\r\n");
+    const page = dom.window.document;
+    const view = (runtime as unknown as { view: EditorView }).view;
+    const outside = page.createElement("button");
+    page.body.append(outside);
+
+    typeThroughInputRules(view, "$$");
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true, cancelable: true,
+    }));
+    outside.focus();
+    const empty = "\uFEFF$$\r\n\r\n$$\r\n";
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: empty });
+    expect(page.querySelector(".math-output .empty-math-block")?.textContent).toBe("空公式");
+
+    page.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    const field = page.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    field.value = "x";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    field.value = "x^";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(page.querySelector(".block-math-editor .math-output mi")?.textContent).toBe("x");
+    expect(page.querySelector(".block-math-error")?.textContent).toBe("缺少上标或下标内容");
+    outside.focus();
+
+    const invalid = "\uFEFF$$\r\nx^\r\n$$\r\n";
+    expect(page.querySelector(".block-math-editor")).toBeNull();
+    expect(page.querySelector(".math-preview .block-math-error")?.textContent).toContain("缺少上标或下标内容");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: invalid });
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: empty });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: invalid });
+    runtime.destroy();
+  });
+
+  it("settles block formula input before accepting blur or taking a snapshot", async () => {
+    const raw = "前文\r\n\r\n$$\r\nx\r\n$$\r\n\r\n后文\n";
+    const { dom, runtime } = createRuntime(raw);
+    const page = dom.window.document;
+    page.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    const field = page.querySelector<HTMLTextAreaElement>('textarea[aria-label="块公式 LaTeX"]')!;
+    field.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    field.value = "x+\\text{nihao}";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true, isComposing: true }));
+    const outside = page.createElement("button");
+    page.body.append(outside);
+    outside.focus();
+
+    expect(runtime.snapshotText().ok).toBe(false);
+    expect(runtime.getText()).toBe(raw);
+    expect(field.isConnected).toBe(true);
+    const stable = runtime.whenCompositionStable();
+    field.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    expect(runtime.snapshotText().ok).toBe(false);
+    field.value = "x+\\text{你好}";
+    field.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true }));
+    expect(await stable).toBe(true);
+    expect(page.activeElement).toBe(outside);
+    expect(field.isConnected).toBe(false);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "前文\r\n\r\n$$\r\nx+\\text{你好}\r\n$$\r\n\r\n后文\n" });
+    runtime.destroy();
+  });
+
   it("renders and edits an inline formula without touching surrounding original Markdown", async () => {
     const raw = "\uFEFF公式 $x^2$ 与 `$literal$`。\r\n\r\n__保留__\n";
     const { dom, runtime } = createRuntime(raw);

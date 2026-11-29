@@ -47,6 +47,7 @@ export type CanonicalImageOwnership = {
 
 type Snapshot = {
   raw: string;
+  pendingMathFence: number | undefined;
   state: EditorState;
   rawSelection: RawSelection;
   projection: ProjectionAudit;
@@ -341,6 +342,12 @@ function eolAt(raw: string, offset: number): '\n' | '\r\n' {
   if (after) return after[0] as '\n' | '\r\n';
   const before = [...raw.matchAll(/\r\n|\n/g)].at(-1)?.[0];
   return (before ?? '\n') as '\n' | '\r\n';
+}
+
+function isStandaloneMathFence(raw: string, start: number): boolean {
+  return (start === 0 || raw[start - 1] === '\n' || (start === 1 && raw[0] === '\uFEFF')) &&
+    raw.slice(start, start + 2) === '$$' &&
+    (start + 2 === raw.length || raw[start + 2] === '\n' || raw.slice(start + 2, start + 4) === '\r\n');
 }
 
 function mapRawOffset(offset: number, patches: readonly NativePatch[], side: -1 | 1): number {
@@ -769,13 +776,24 @@ export class SourceAuthoritySession {
   // Parsing is a pure function of raw within this document epoch. Keep one
   // immutable result across validation/acceptance/ledger construction;
   // projection proofs still bind raw + PM doc identity + projection identity.
-  private parsedSourceCache: { raw: string; parsed: ReturnType<typeof parse> } | null = null;
+  private parsedSourceCache: { raw: string; marker: number | undefined; parsed: ReturnType<typeof parse> } | null = null;
   private projectionContextCache: {
     raw: string;
     doc: PMNode;
     projection: ProjectionAudit;
     context: ProjectionContext;
   } | null = null;
+  private pendingMathFence: number | undefined;
+
+  captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {
+    const start = this.pendingMathFence;
+    const { selection } = this.state;
+    if (start === undefined || !selection.empty || this.rawSelection.head !== start + 2) return undefined;
+    const range = this.parseSource(this.currentRaw).ranges.find(range => range.start === start && range.end === start + 2);
+    if (range?.kind !== 'paragraph' || selection.head !== range.pos + range.size - 1) return undefined;
+    return { start, end: range.end, pos: range.pos, size: range.size };
+  }
+
   private rawBoundaryCache: { raw: string; boundaries: Pick<ReadonlySet<number>, 'has'> } | null = null;
   private mathContentCache: { raw: string; doc: PMNode; values: Map<number, string> } | null = null;
 
@@ -808,7 +826,7 @@ export class SourceAuthoritySession {
     };
   }
   get saveEligible(): boolean {
-    if (this.composing || this.draftDirty || this.unresolvedIntent) return false;
+    if (this.composing || this.draftDirty || this.unresolvedIntent || this.pendingMathFence !== undefined) return false;
     const source = this.sourceCommit;
     if (source && source.raw === this.currentRaw && source.doc === this.state.doc &&
         source.epoch === this.epoch) return true;
@@ -893,15 +911,17 @@ export class SourceAuthoritySession {
   }
 
   private parseSource(raw: string): ReturnType<typeof parse> {
-    if (this.parsedSourceCache?.raw === raw) return this.parsedSourceCache.parsed;
-    const parsed = parse(raw);
-    this.parsedSourceCache = { raw, parsed };
+    const marker = this.pendingMathFence;
+    if (this.parsedSourceCache?.raw === raw && this.parsedSourceCache.marker === marker) return this.parsedSourceCache.parsed;
+    const parsed = parse(raw, marker);
+    this.parsedSourceCache = { raw, marker, parsed };
     return parsed;
   }
 
   private snapshot(): Snapshot {
     return {
       raw: this.currentRaw,
+      pendingMathFence: this.pendingMathFence,
       state: this.state,
       rawSelection: cloneSelection(this.rawSelection),
       projection: cloneProjection(this.projection),
@@ -930,6 +950,7 @@ export class SourceAuthoritySession {
 
   private restore(snapshot: Snapshot): void {
     this.currentRaw = snapshot.raw;
+    this.pendingMathFence = snapshot.pendingMathFence;
     this.state = snapshot.state;
     this.rawSelection = cloneSelection(snapshot.rawSelection);
     this.projection = cloneProjection(snapshot.projection);
@@ -1636,6 +1657,20 @@ export class SourceAuthoritySession {
       if (!placement && sourceCaret === undefined && plan.patches.length === 1 && textReplacement) {
         sourceCaret = plan.patches[0].from + plan.patches[0].insert.length;
       }
+      const marker = this.pendingMathFence;
+      const markerAfterEdit = marker === undefined ? undefined : mapRawOffset(marker, plan.patches, 1);
+      if (markerAfterEdit !== undefined && isStandaloneMathFence(plan.candidate, markerAfterEdit)) {
+        this.pendingMathFence = markerAfterEdit;
+      } else {
+        this.pendingMathFence = undefined;
+        const head = target.selection.$head;
+        if (!this.composing && insert === '$' && textReplacement && sourceCaret !== undefined &&
+            head.depth === 1 && head.parent.type.name === 'paragraph' &&
+            head.parent.textContent === '$$' && head.parentOffset === 2 &&
+            isStandaloneMathFence(plan.candidate, sourceCaret - 2)) {
+          this.pendingMathFence = sourceCaret - 2;
+        }
+      }
       const parsed = this.parseSource(plan.candidate);
       if (!placement && !this.composing) sourceCaret = completedTaskMarkerCaret(before.raw, before.state.doc,
         context.ledger, plan, parsed, target.doc) ?? sourceCaret;
@@ -2076,6 +2111,7 @@ export class SourceAuthoritySession {
     if (anchorError || headError) { this.diagnostic = anchorError ?? headError ?? '非法源码选区'; return false; }
     const before = this.snapshot();
     try {
+      this.pendingMathFence = undefined;
       const parsed = this.parseSource(draft.raw);
       const firstEol = draft.raw.match(/\r\n|\n/)?.[0];
       if (firstEol) this.preferredEol = firstEol === '\r\n' ? '\r\n' : '\n';
@@ -2149,6 +2185,7 @@ export class SourceAuthoritySession {
   reopen(raw: string, selection?: RawSelection): boolean {
     if (this.composing) return this.guard('reset');
     this.finishComposition();
+    this.pendingMathFence = undefined;
     // Equal bytes in a new document epoch cannot reuse the old PM identity:
     // transactions retained by an old view must fail the baseline guard.
     this.parsedSourceCache = null;

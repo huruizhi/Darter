@@ -5,6 +5,7 @@ const footnoteMarkdown = new MarkdownIt("commonmark", { html: false }).disable("
 
 export interface TechnicalPreviewActions {
   edit?: () => void;
+  editMath?: () => void;
   navigate?: (element: HTMLElement, toDefinition: boolean) => void;
 }
 
@@ -43,6 +44,30 @@ export function footnoteReference(raw: string, actions: TechnicalPreviewActions 
   return sup;
 }
 
+/** Keep the last rendered result while reporting an incomplete LaTeX expression. */
+export function renderBlockMathContents(output: HTMLElement, expression: string): string | undefined {
+  if (!expression.trim()) {
+    const placeholder = output.ownerDocument.createElement("span");
+    placeholder.className = "empty-math-block";
+    placeholder.textContent = "空公式";
+    output.replaceChildren(placeholder);
+    return;
+  }
+  try {
+    if (expression.length > 16000) return "公式超过预览长度限制";
+    output.innerHTML = katex.renderToString(expression, {
+      displayMode: true, output: "mathml", trust: false, strict: "error",
+      throwOnError: true, maxExpand: 1000, maxSize: 20, macros: {},
+    });
+    return;
+  } catch (failure) {
+    const message = failure instanceof Error ? failure.message : "无法预览公式";
+    return /Expected group after ['"]?[\^_]/.test(message)
+      ? "缺少上标或下标内容"
+      : message;
+  }
+}
+
 /** Only called for canonical accepted opaque kinds; never classifies source. */
 export function renderTechnicalPreview(
   element: HTMLElement, raw: string, kind: string, mathContent?: string,
@@ -67,21 +92,25 @@ export function renderTechnicalPreview(
     element.setAttribute("aria-label", "公式；可在源码中修改");
     const output = document.createElement("div");
     output.className = "math-output";
-    try {
-      const expression = mathContent ?? lines.slice(1, -1).join("\n");
-      if (expression.length > 16000) throw Error("公式超过预览长度限制");
-      output.innerHTML = katex.renderToString(expression, {
-        displayMode: true, output: "mathml", trust: false, strict: "error",
-        throwOnError: true, maxExpand: 1000, maxSize: 20, macros: {},
-      });
-      element.append(output);
-    } catch {
+    const message = renderBlockMathContents(output, mathContent ?? lines.slice(1, -1).join("\n"));
+    if (message) {
       const error = document.createElement("p");
-      error.className = "technical-preview-error";
-      error.textContent = "公式暂无法预览，请在源码中检查。原文已保留。";
+      error.className = "technical-preview-error block-math-error";
+      error.textContent = message + "。原文已保留。";
       const source = document.createElement("pre");
       source.textContent = raw;
       element.append(error, source);
+    } else {
+      element.append(output);
+    }
+    if (actions.editMath) {
+      element.classList.add("math-preview--interactive");
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "math-block-edit";
+      edit.setAttribute("aria-label", "编辑块公式");
+      edit.addEventListener("click", event => { event.stopPropagation(); actions.editMath?.(); });
+      element.append(edit);
     }
     return true;
   }
