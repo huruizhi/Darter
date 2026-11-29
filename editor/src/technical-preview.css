@@ -75,3 +75,115 @@ button.inline-math {
   color: inherit;
   cursor: pointer;
 }
+
+div#editor .block-math-source-hidden {
+  display: none;
+}
+
+div#editor .block-math-editor {
+  position: relative;
+  display: grid;
+  gap: .5rem;
+  margin: 1em 0;
+  padding: .75rem 1rem;
+  border: 1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+  border-radius: 8px;
+  white-space: normal;
+}
+
+.block-math-source {
+  padding: .45rem .65rem;
+  border-radius: 5px;
+  background: color-mix(in srgb, CanvasText 5%, Canvas);
+  color: color-mix(in srgb, CanvasText 60%, Canvas);
+  font: .85rem/1.5 ui-monospace, monospace;
+}
+
+.block-math-source textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: .2rem .25rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: CanvasText;
+  font: inherit;
+  resize: vertical;
+}
+
+.block-math-source textarea:focus-visible,
+.math-block-edit:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: -2px;
+}
+
+.block-math-editor .math-output {
+  min-height: 1.5rem;
+  padding: .35rem;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.block-math-editor button {
+  justify-self: end;
+  padding: .25rem .6rem;
+  border: 1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+  border-radius: 5px;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  font-size: .8rem;
+}
+
+.empty-math-block {
+  color: color-mix(in srgb, CanvasText 56%, Canvas);
+  font: .9rem/1.5 system-ui;
+}
+
+div#editor .block-math-error {
+  margin: 0;
+  color: #a12833;
+  font: .82rem/1.45 system-ui;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.block-math-error:empty,
+#editor .math-preview--interactive > pre {
+  display: none;
+}
+
+.math-preview--interactive {
+  position: relative;
+  min-height: 1.5rem;
+}
+
+.math-preview--interactive .technical-edit {
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto auto;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.math-preview--interactive:hover .technical-edit,
+.math-preview--interactive .technical-edit:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.math-block-edit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: text;
+}
+
+@media (prefers-color-scheme: dark) {
+  div#editor .block-math-error { color: #f39aa2; }
+}

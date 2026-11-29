@@ -7,6 +7,7 @@ import { buildSourceLedger, sourceToVisual } from "./source-ledger";
 import { mapRawRangeToTextarea, readRawSelection } from "./source-navigation";
 import { isWellFormed } from "./source-replacement";
 import type { RawSelection } from "./source-authority";
+import { renderInlineMath } from "./technical-preview";
 import "./block-source-editor.css";
 
 interface SourceBlock {
@@ -44,10 +45,13 @@ interface BlockSourceActions {
 function blockPreview(raw: string, block: SourceBlock, source: string) {
   if (!isWellFormed(source) || /\r(?!\n)/.test(source)) return undefined;
   const parsed = parse(raw);
+  if (parsed.issues.length) return undefined;
+  // Removing the whole formula can also remove its enclosing paragraph.
+  if (block.formula && source === "") return { parsed };
   const range = parsed.ranges[block.index];
   const edited = block.formula ?? block.range;
   const adjustedEnd = block.range.end + source.length - (edited.end - edited.start);
-  if (parsed.issues.length || !range || range.start < block.range.start ||
+  if (!range || range.start < block.range.start ||
       range.end > adjustedEnd ||
       parsed.doc.childCount !== block.doc.childCount) return undefined;
   if (block.formula && !parsed.opaqueSpans.some(span => span.kind === "inline_math" &&
@@ -72,6 +76,12 @@ export function mountBlockSourceEditor(
   const dialog = document.createElement("dialog");
   dialog.className = "block-source-editor";
   dialog.setAttribute("aria-label", block.formula ? "编辑行内公式" : "编辑当前块的 Markdown");
+  if (block.formula) {
+    dialog.classList.add("block-source-editor--formula");
+    const title = document.createElement("h2");
+    title.textContent = "编辑行内公式";
+    dialog.append(title);
+  }
   const area = document.createElement("textarea");
   area.setAttribute("aria-label", block.formula ? "行内公式 Markdown" : "当前块 Markdown");
   area.spellcheck = false;
@@ -83,6 +93,7 @@ export function mountBlockSourceEditor(
     to: Math.max(selection.anchor, selection.head) - range.start,
   });
   if (block.formula) {
+    area.rows = 2;
     area.setSelectionRange(1, area.value.length - 1);
   } else if (localSelection.ok) {
     area.setSelectionRange(localSelection.value.start, localSelection.value.end,
@@ -106,16 +117,25 @@ export function mountBlockSourceEditor(
   cancelButton.textContent = "取消";
   const footer = document.createElement("div");
   footer.className = "block-source-actions";
+  const deleteButton = block.formula ? document.createElement("button") : undefined;
+  if (deleteButton) {
+    deleteButton.type = "button";
+    deleteButton.className = "block-source-delete";
+    deleteButton.textContent = "删除公式";
+    footer.append(deleteButton);
+  }
   footer.append(status, cancelButton, applyButton);
   dialog.append(area, preview, footer);
 
   const draft = () => {
-    const source = kernel.getText();
+    const input = kernel.getText();
+    const source = block.formula && input === "$$" ? "" : input;
+    const removingFormula = !!block.formula && source === "";
     const candidate = raw.slice(0, range.start) + source + raw.slice(range.end);
-    const current = readRawSelection(source, area.value,
+    const current = removingFormula ? undefined : readRawSelection(source, area.value,
       area.selectionStart, area.selectionEnd, area.selectionDirection);
-    const mapped = current.ok ? current.value : { anchor: 0, head: 0 };
-    return { source, candidate, selection: {
+    const mapped = current?.ok ? current.value : { anchor: 0, head: 0 };
+    return { source, candidate, removingFormula, selection: {
       anchor: range.start + mapped.anchor, head: range.start + mapped.head, affinity: "right" as const,
     } };
   };
@@ -130,14 +150,19 @@ export function mountBlockSourceEditor(
     try { lastPreview = blockPreview(current.candidate, block, current.source); }
     catch { lastPreview = undefined; }
     preview.replaceChildren();
-    if (lastPreview) {
+    if (lastPreview && block.formula && !current.removingFormula) {
+      const formula = document.createElement("span");
+      renderInlineMath(formula, current.source);
+      preview.append(formula);
+    } else if (lastPreview?.node) {
       const dom = DOMSerializer.fromSchema(block.doc.type.schema).serializeNode(lastPreview.node, { document });
       preview.append(dom);
       // The draft renderer is read-only and does not activate document links.
       preview.querySelectorAll("a[href]").forEach(anchor => anchor.removeAttribute("href"));
     }
-    status.textContent = lastPreview ? "" : block.formula ? "请保留一对 $ 定界符及其中的公式。"
-      : "修改需保留一个完整块，且不能改变邻近块。";
+    status.textContent = lastPreview
+      ? (current.removingFormula ? "应用后删除公式" : "")
+      : (block.formula ? "请用一对 $ 包住公式" : "修改需保留一个完整块，且不能改变邻近块。");
     applyButton.disabled = kernel.composing || !lastPreview;
     return current;
   };
@@ -149,10 +174,9 @@ export function mountBlockSourceEditor(
     const ledger = buildSourceLedger(current.candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence);
     const mapped = ledger.ok && sourceToVisual(ledger.ledger, current.selection.anchor, current.selection.head,
       { collapsedAffinity: current.selection.affinity }).ok;
+    const fallbackCaret = block.formula ? range.start + current.source.length : updatedRange?.start ?? range.start;
     const nextSelection = mapped ? current.selection : {
-      anchor: block.formula ? range.start + current.source.length : updatedRange.start,
-      head: block.formula ? range.start + current.source.length : updatedRange.start,
-      affinity: "right" as const,
+      anchor: fallbackCaret, head: fallbackCaret, affinity: "right" as const,
     };
     if (actions.apply(current.candidate, nextSelection)) return true;
     status.textContent = "块源码无法应用，草稿已保留。";
@@ -168,10 +192,16 @@ export function mountBlockSourceEditor(
   const unsubscribeComposition = kernel.onCompositionChange(active => {
     if (active) window.clearTimeout(timer);
     applyButton.disabled = active || !lastPreview;
+    if (deleteButton) deleteButton.disabled = active;
     actions.composition(active);
     if (!active) refreshPreview();
   });
   applyButton.addEventListener("click", apply);
+  deleteButton?.addEventListener("click", () => {
+    if (kernel.composing) return;
+    kernel.setText("");
+    apply();
+  });
   cancelButton.addEventListener("click", cancel);
   dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
   dialog.addEventListener("keydown", event => {

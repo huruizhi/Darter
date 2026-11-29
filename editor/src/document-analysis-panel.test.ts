@@ -274,7 +274,41 @@ describe("侧栏真实交互", () => {
     expect(toggle.textContent).toContain("2 行"); expect(line.getAttribute("aria-checked")).toBe("true"); expect(line.getAttribute("role")).toBe("menuitemradio"); expect(toggle.getAttribute("aria-expanded")).toBe("false");
     toggle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); expect(document.activeElement).toBe(line);
     panel.update(documentState("# 新\n\n乙")); expect(document.activeElement).toBe(line); expect(toggle.textContent).toContain("3 行");
+    expect(line.getAttribute("aria-label")).toBe("行数 3 行");
     line.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); expect((document.activeElement as HTMLElement).dataset.stat).toBe("words");
     document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); expect(document.activeElement).toBe(toggle); expect(toggle.getAttribute("aria-expanded")).toBe("false"); panel.destroy();
+  });
+  it("右上角使用内联矢量图标与常驻微显样式，点击外部安全收起统计浮层且不伤选区", () => {
+    const { parent } = stubDom();
+    const toolbar = document.createElement("div");
+    toolbar.className = "editor-corner-tools";
+    parent.append(toolbar);
+    const editor = document.createElement("textarea");
+    editor.value = "正文内容";
+    parent.append(editor);
+    editor.focus();
+    editor.setSelectionRange(1, 3);
+
+    const panel = new DocumentAnalysisPanel(parent, undefined, undefined, toolbar);
+    panel.update(documentState("# 标题\n\n正文\n"));
+    expect(toolbar.querySelector(".corner-icon-sidebar svg rect")?.getAttribute("rx")).toBe("2.5");
+    expect(toolbar.querySelector(".analysis-stats-chevron svg path")).not.toBeNull();
+    expect(toolbar.querySelector(".sidebar-stat-check svg path")).not.toBeNull();
+
+    const statsToggle = toolbar.querySelector<HTMLButtonElement>(".analysis-stats-toggle")!;
+    const popover = toolbar.querySelector<HTMLElement>(".analysis-stats-popover")!;
+    statsToggle.click();
+    expect(popover.hidden).toBe(false);
+
+    editor.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    expect(popover.hidden).toBe(true);
+    expect(statsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(editor);
+    expect([editor.selectionStart, editor.selectionEnd]).toEqual([1, 3]);
+
+    const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\[data-tools-visible="false"\]\s*>\s*button\s*\{\s*opacity:\s*0\.68;\s*\}/);
+    expect(css).not.toMatch(/\[data-tools-visible="false"\]\s*>\s*button\s*\{[^}]*pointer-events:\s*none/s);
+    panel.destroy();
   });
 });

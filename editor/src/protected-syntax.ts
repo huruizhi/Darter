@@ -220,7 +220,7 @@ export function installProtectedSyntax(markdown: MarkdownIt): void {
   }, { alt: ["paragraph", "reference", "blockquote", "list"] });
   markdown.block.ruler.before('blockquote', 'inkora_math_block', (state, start, end, silent) => {
     const from = state.bMarks[start] + state.tShift[start];
-    if (state.src.slice(from, state.eMarks[start]) !== '$$') return false;
+    if (state.env.pendingMathFenceLine === start || state.src.slice(from, state.eMarks[start]) !== '$$') return false;
     if (silent) return true;
     let next = start + 1;
     for (; next < end; next++) {

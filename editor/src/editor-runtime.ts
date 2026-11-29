@@ -1,9 +1,9 @@
 import { openTableSizeDialog } from "./table-size-dialog";
-import { EditorView } from "prosemirror-view";
+import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
-import { TextSelection, type Selection, type EditorState } from "prosemirror-state";
+import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -30,6 +30,7 @@ import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
 import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-editor";
+import { mountBlockMathEditor, type BlockMathSource } from "./block-math-editor";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -155,7 +156,7 @@ export type RuntimeChangeListener = (
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
   private view: EditorView | undefined;
-  private blockSource: ReturnType<typeof mountBlockSourceEditor> | undefined;
+  private blockSource: ReturnType<typeof mountBlockSourceEditor> | ReturnType<typeof mountBlockMathEditor> | undefined;
   private sourcePreview: ReturnType<typeof mountSourceSplitPreview> | undefined;
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
   private readonly sourceDraftFuture: SourceDraftSnapshot[] = [];
@@ -304,7 +305,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   snapshotText(): SourceNavigationResult<string> {
-    if (!this.session.saveEligible) {
+    if (this.composing || !this.session.saveEligible) {
       const reason = this.session.draftDirty
         ? "源码草稿尚未提交"
         : this.session.issues[0]?.message ??
@@ -420,11 +421,67 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private closeBlockSource(): void {
-    this.blockSource?.destroy();
+  private openBlockMath(range: BlockMathSource): boolean {
+    const view = this.view;
+    if (!view || this.auxiliaryInputFocused || this.composing || view.composing ||
+        this.tableDialog || this.session.issues.length) return false;
+    const raw = this.session.currentRaw;
+    const version = this.session.version;
+    if (!this.session.beginSource()) return false;
+    const owner = {};
+    const selection = { ...this.session.rawSelection };
+    this.blockSource = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
+      draft: candidate => {
+        this.session.updateDraft(candidate, selection);
+        this.onChange(this.status, "status");
+      },
+      apply: (candidate, focusEditor) => {
+        if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
+            this.session.version !== version) return false;
+        const changed = candidate !== raw;
+        const parsed = parseCanonicalSource(candidate);
+        const end = range.end + candidate.length - raw.length;
+        const match = parsed.ranges.find(item => item.start === range.start && item.end === end);
+        if (parsed.issues.length || match?.kind !== "protected_block" ||
+            parsed.doc.nodeAt(match.pos)?.attrs.kind !== "math") return false;
+        const caret = { anchor: end, head: end, affinity: "right" as const };
+        const accepted = changed
+          ? this.session.updateDraft(candidate, caret) && this.session.applySource()
+          : this.session.cancelSource();
+        if (!accepted) return false;
+        const state = this.session.state;
+        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true);
+        if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
+        else this.session.selectBlockMath(match.pos);
+        this.closeBlockSource(focusEditor);
+        this.notifyChange(changed ? "document" : "status");
+        return true;
+      },
+      cancel: () => { this.cancelSourceDraft(); },
+      composition: active => this.setQueryComposition(owner, active),
+    });
+    view.updateState(this.session.state);
+    this.blockSource.focus();
+    this.onChange(this.status, "status");
+    return true;
+  }
+
+  private blockMathDecorations(): Decoration[] {
+    const source = this.blockSource;
+    if (!source || !("range" in source)) return [];
+    const { pos, size } = source.range;
+    return [
+      Decoration.node(pos, pos + size, { class: "block-math-source-hidden" }),
+      Decoration.widget(pos + size, source.element, { side: -1, stopEvent: () => true }),
+    ];
+  }
+
+  private closeBlockSource(focusEditor = true): void {
+    const source = this.blockSource;
     this.blockSource = undefined;
+    source?.destroy();
     this.view?.updateState(this.session.state);
-    this.view?.focus();
+    if (focusEditor) this.view?.focus();
   }
 
   enterSourceMode(): boolean {
@@ -844,7 +901,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     view = new EditorView(this.parent, {
       state: this.session.state,
       decorations: state => codeDecorations(state).add(state.doc, [
-        ...contextToolDecorations(state), ...this.headingEntry.decorations(state),
+        ...contextToolDecorations(state), ...this.headingEntry.decorations(state), ...this.blockMathDecorations(),
       ]),
       nodeViews: {
         code_block: codeBlockNodeView,
@@ -887,6 +944,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           return false;
         },
         keydown: (activeView, event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.altKey && !event.ctrlKey &&
+              !event.isComposing && event.keyCode !== 229 && !this.composing && !activeView.composing) {
+            const entry = this.session.captureBlockMathEntry();
+            if (entry && this.openBlockMath(entry)) {
+              event.preventDefault();
+              return true;
+            }
+            const raw = this.session.currentRaw;
+            if (!this.blockSourceOpen && this.session.enterAfterTerminalMath()) {
+              activeView.updateState(this.session.state);
+              this.notifyChange(raw === this.session.currentRaw ? "status" : "document");
+              event.preventDefault();
+              return true;
+            }
+          }
           if (!this.blockSourceOpen && !this.composing && !activeView.composing &&
               eligiblePairKey(event) && this.handleVisualPair(activeView,
                 event.shiftKey && event.key === "Tab" ? "Shift+Tab" : event.key)) {
@@ -958,7 +1030,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
             (continuesOwner || (compositionID !== undefined && compositionID === this.compositionID))) {
           this.scheduleCompositionSettlement();
         }
-        if (!accepted || before === this.session.currentRaw || this.session.composing) return;
+        if (!accepted || this.session.composing) return;
+        if (before === this.session.currentRaw) {
+          if (beforeState.doc !== this.session.state.doc) this.onChange(this.status, "status");
+          return;
+        }
         if (this.session.status.revision > this.publishedLogicalRevision) {
           this.publishedLogicalRevision = this.session.status.revision;
           this.onChange(this.status, "document");
@@ -1114,9 +1190,20 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       } else if (reference) dom.append(reference);
       else dom.textContent = node.attrs.raw;
     } else {
-      dom = protectedPreview(node.attrs.raw, node.attrs.kind,
-        this.session.captureMathContent(getPos(), node.attrs.raw),
-        ["math", "footnote"].includes(node.attrs.kind) ? { edit, navigate } : undefined);
+      const mathContent = this.session.captureMathContent(getPos(), node.attrs.raw);
+      const pos = getPos();
+      const topLevelMath = !this.session.issues.length && mathContent !== undefined && pos !== undefined &&
+        this.session.state.doc.resolve(pos).depth === 0 && /^[ \t]*\$\$\r?\n/.test(node.attrs.raw);
+      const editMath = topLevelMath ? () => {
+        if (!current()) return;
+        const currentPos = getPos()!;
+        const range = this.technicalRange(currentPos, node)!;
+        this.openBlockMath({
+          start: range.sourceStart, end: range.sourceEnd, pos: currentPos, size: node.nodeSize,
+        });
+      } : undefined;
+      dom = protectedPreview(node.attrs.raw, node.attrs.kind, mathContent,
+        ["math", "footnote"].includes(node.attrs.kind) ? { edit, editMath, navigate } : undefined);
     }
     return { dom, ignoreMutation: (mutation: { type: string }) => mutation.type !== "selection",
       stopEvent: (event: Event) => !!(event.target as Element | null)?.closest?.("button") };

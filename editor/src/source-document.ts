@@ -19,10 +19,14 @@ installContainerProvenance(tokenizer);
 installInlineProvenance(tokenizer);
 installGfmAutolinks(tokenizer);
 configureProjectionTokens(tokenizer);
-export function parse(source: string) {
+export function parse(source: string, pendingMathFence?: number) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
   const blockEnv: Record<string, unknown> = { source: source.replace(/^\uFEFF/, '') };
+  if (pendingMathFence !== undefined) {
+    const physicalStart = pendingMathFence === 1 && source.startsWith('\uFEFF') ? 0 : pendingMathFence;
+    blockEnv.pendingMathFenceLine = starts.indexOf(physicalStart);
+  }
   const blockTokens = tokenizer.parse(source.replace(/^\uFEFF/, ''), blockEnv);
   bindOpaqueInlineSource(source, blockTokens);
   const ranges: Range[] = [], nodes: PMNode[] = [], issues: Issue[] = [];

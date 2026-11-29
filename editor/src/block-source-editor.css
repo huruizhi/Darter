@@ -1,4 +1,5 @@
 .block-source-editor {
+  box-sizing: border-box;
   width: min(42rem, calc(100% - 3rem));
   max-height: calc(100% - 3rem);
   padding: 1rem;
@@ -13,6 +14,7 @@
 }
 
 .block-source-editor textarea {
+  box-sizing: border-box;
   display: block;
   width: 100%;
   min-height: 7rem;
@@ -48,4 +50,92 @@
   flex: 1;
   margin: 0;
   font-size: 0.85rem;
+}
+
+.block-source-editor--formula {
+  width: min(30rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 1.125rem;
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 20%);
+}
+
+.block-source-editor--formula h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.block-source-editor--formula textarea {
+  min-height: 0;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  color: inherit;
+  background: color-mix(in srgb, CanvasText 3%, Canvas);
+  border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas);
+  border-radius: 7px;
+}
+
+.block-source-editor--formula textarea:focus {
+  border-color: AccentColor;
+  outline: 2px solid color-mix(in srgb, AccentColor 32%, transparent);
+  outline-offset: 1px;
+}
+
+.block-source-editor--formula .block-source-preview {
+  box-sizing: border-box;
+  min-height: 3.25rem;
+  margin: 0.65rem 0 0.85rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid color-mix(in srgb, CanvasText 12%, Canvas);
+  border-radius: 7px;
+  background: color-mix(in srgb, CanvasText 3%, Canvas);
+}
+
+.block-source-editor--formula .block-source-actions button {
+  padding: 0.35rem 0.65rem;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.block-source-editor--formula .block-source-actions button:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: 2px;
+}
+
+.block-source-editor--formula .block-source-actions button:disabled {
+  opacity: 0.5;
+}
+
+.block-source-editor--formula .block-source-actions button:last-child {
+  border-color: AccentColor;
+  background: AccentColor;
+  color: AccentColorText;
+}
+
+.block-source-editor--formula button.block-source-delete {
+  margin-inline-end: auto;
+  border-color: transparent;
+  color: #b52d36;
+}
+
+@media (prefers-color-scheme: dark) {
+  .block-source-editor--formula button.block-source-delete {
+    color: #ff9299;
+  }
+}
+
+.block-source-editor--formula .block-source-status {
+  order: -1;
+  flex-basis: 100%;
+  color: color-mix(in srgb, CanvasText 78%, Canvas);
+  font-size: 0.75rem;
+}
+
+.block-source-editor--formula .block-source-status:empty {
+  display: none;
 }
