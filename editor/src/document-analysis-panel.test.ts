@@ -311,4 +311,13 @@ describe("侧栏真实交互", () => {
     expect(css).not.toMatch(/\[data-tools-visible="false"\]\s*>\s*button\s*\{[^}]*pointer-events:\s*none/s);
     panel.destroy();
   });
+  it("未注入文件夹动作回调时默认提示在Darter应用中打开侧栏文件夹", () => {
+    const { parent } = stubDom();
+    const panel = new DocumentAnalysisPanel(parent);
+    panel.setCollapsed(false);
+    panel.element.querySelector<HTMLButtonElement>(".sidebar-view-toggle")!.click();
+    panel.element.querySelector<HTMLButtonElement>(".sidebar-folder-button")!.click();
+    expect(panel.element.textContent).toContain("请在Darter应用中打开侧栏文件夹。");
+    panel.destroy();
+  });
 });

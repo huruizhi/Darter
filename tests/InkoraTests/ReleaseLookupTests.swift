@@ -40,10 +40,26 @@ final class ReleaseLookupTests: XCTestCase {
       contentsOf: FileManager.default.fileExists(atPath: local.path) ? local : repository)
   }
 
+  private func historicalBeta2() throws -> Data {
+    let local = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/beta2-public-provenance.json")
+    let repository = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      .appendingPathComponent("tests/InkoraTests/Fixtures/beta2-public-provenance.json")
+    return try Data(
+      contentsOf: FileManager.default.fileExists(atPath: local.path) ? local : repository)
+  }
+
   private var historicalURLs: Set<String> {
     Set(
       ["zip", "dmg"].map {
         "https://github.com/huruizhi/Inkora/releases/download/v0.1.0-beta.1/Inkora-0.1.0-beta.1-unsigned-universal.\($0)"
+      })
+  }
+
+  private var historicalBeta2URLs: Set<String> {
+    Set(
+      ["zip", "dmg"].map {
+        "https://github.com/huruizhi/Inkora/releases/download/v0.1.0-beta.2/Inkora-0.1.0-beta.2-unsigned-universal.\($0)"
       })
   }
 
@@ -70,12 +86,12 @@ final class ReleaseLookupTests: XCTestCase {
   }
 
   func testNewBuildThenActualHistoricalBeta1ThroughPublicLookup() async throws {
-    let tag = "v0.1.0-beta.2"
+    let tag = "v0.1.0-beta.3"
     let base = "https://github.com/huruizhi/Inkora/releases/download/"
     let zip = base + tag + "/Darter.zip"
     let manifest: [String: Any] = [
       "schema": "darter.release.v1", "bundleIdentifier": "com.huruizhi.Darter",
-      "buildVersion": "5", "marketingVersion": "0.1.0", "channel": "beta", "tag": tag,
+      "buildVersion": "18", "marketingVersion": "0.1.0", "channel": "beta", "tag": tag,
       "sourceCommit": String(repeating: "a", count: 40),
       "assets": [
         [
@@ -84,27 +100,62 @@ final class ReleaseLookupTests: XCTestCase {
         ]
       ],
     ]
-    let releases: [[String: Any]] = [tag, "v0.1.0-beta.1"].map { name in
-      let urls = name == tag ? Set([zip]) : historicalURLs
-      return [
-        "tag_name": name, "draft": false, "prerelease": true,
-        "html_url": "https://github.com/huruizhi/Inkora/releases/tag/" + name,
-        "assets": (urls.union([base + name + "/PROVENANCE.json"])).map {
-          ["name": URL(string: $0)!.lastPathComponent, "browser_download_url": $0]
-        },
-      ]
+    let urlsByTag: [String: Set<String>] = [
+      tag: [zip],
+      "v0.1.0-beta.2": historicalBeta2URLs,
+      "v0.1.0-beta.1": historicalURLs,
+    ]
+    let makeFeed: ([String]) -> [[String: Any]] = { names in
+      names.map { name in
+        let urls = urlsByTag[name]!
+        return [
+          "tag_name": name, "draft": false, "prerelease": true,
+          "html_url": "https://github.com/huruizhi/Inkora/releases/tag/" + name,
+          "assets": (urls.union([base + name + "/PROVENANCE.json"])).map {
+            ["name": URL(string: $0)!.lastPathComponent, "browser_download_url": $0]
+          },
+        ]
+      }
     }
-    ReleaseURLProtocol.configure([
-      ReleaseLookup.endpoint.absoluteString: try JSONSerialization.data(withJSONObject: releases),
-      base + tag + "/PROVENANCE.json": try JSONSerialization.data(withJSONObject: manifest),
-      base + "v0.1.0-beta.1/PROVENANCE.json": try historicalBeta1(),
-    ])
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [ReleaseURLProtocol.self]
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
+
+    // Live GitHub state right after rebrand (only beta.2 and beta.1 exist publicly).
+    ReleaseURLProtocol.configure([
+      ReleaseLookup.endpoint.absoluteString: try JSONSerialization.data(
+        withJSONObject: makeFeed(["v0.1.0-beta.2", "v0.1.0-beta.1"])),
+      base + "v0.1.0-beta.2/PROVENANCE.json": try historicalBeta2(),
+      base + "v0.1.0-beta.1/PROVENANCE.json": try historicalBeta1(),
+    ])
+    let liveOnly = try await ReleaseLookup(session: session).latest(channel: .beta)
+    XCTAssertEqual(liveOnly?.build, 5)
+
+    // Coexistence once a Darter release is published alongside historical Inkora betas.
+    ReleaseURLProtocol.configure([
+      ReleaseLookup.endpoint.absoluteString: try JSONSerialization.data(
+        withJSONObject: makeFeed([tag, "v0.1.0-beta.2", "v0.1.0-beta.1"])),
+      base + tag + "/PROVENANCE.json": try JSONSerialization.data(withJSONObject: manifest),
+      base + "v0.1.0-beta.2/PROVENANCE.json": try historicalBeta2(),
+      base + "v0.1.0-beta.1/PROVENANCE.json": try historicalBeta1(),
+    ])
     let result = try await ReleaseLookup(session: session).latest(channel: .beta)
-    XCTAssertEqual(result?.build, 5)
+    XCTAssertEqual(result?.build, 18)
+
+    // Cross-matched schema and bundleIdentifier pairs must still fail closed.
+    for (badSchema, badBundle) in [
+      ("darter.release.v1", "com.huruizhi.Inkora"),
+      ("inkora.release.v1", "com.huruizhi.Darter"),
+    ] {
+      var mismatched = manifest
+      mismatched["schema"] = badSchema
+      mismatched["bundleIdentifier"] = badBundle
+      XCTAssertThrowsError(
+        try ReleaseLookup.build(
+          metadata: JSONSerialization.data(withJSONObject: mismatched),
+          tag: tag, prerelease: true, assetURLs: [zip]))
+    }
   }
 
   private func metadata(build: String = "3") throws -> Data {

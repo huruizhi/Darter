@@ -71,12 +71,14 @@ struct ReleaseLookup: Sendable {
     let value: String
     if info.keys.contains("schema") {
       guard let schema = info["schema"] as? String,
+        let bundleIdentifier = info["bundleIdentifier"] as? String,
         Set(info.keys) == [
           "schema", "bundleIdentifier", "buildVersion", "marketingVersion", "channel", "tag",
           "sourceCommit", "assets",
         ],
-        schema == "darter.release.v1", info["tag"] as? String == tag,
-        info["bundleIdentifier"] as? String == "com.huruizhi.Darter",
+        (schema == "darter.release.v1" && bundleIdentifier == "com.huruizhi.Darter")
+          || (schema == "inkora.release.v1" && bundleIdentifier == "com.huruizhi.Inkora"),
+        info["tag"] as? String == tag,
         info["channel"] as? String == (prerelease ? "beta" : "stable"),
         let version = info["buildVersion"] as? String
       else { throw ReleaseLookupError.unverifiable }

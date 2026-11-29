@@ -75,4 +75,22 @@ describe("Native取消传输", () => {
     s.connection.perform({ type: "cancelSearch" }); expect(s.sent).toHaveLength(afterLoad);
     s.changeDocument(); s.connection.perform({ type: "cancelSearch" }); expect(s.sent).toHaveLength(afterLoad);
   });
+  it("原生通道不可用时显示Darter侧栏提示", () => {
+    const errors: string[] = [];
+    let online = true;
+    const sent: Record<string, unknown>[] = [];
+    const offline = new SidebarConnection({
+      binding: () => ({ documentID: "doc", revision: 1 }),
+      send: value => { if (!online) return false; sent.push(JSON.parse(value)); return true; },
+      catalog: () => {},
+      result: () => {},
+      error: value => errors.push(value),
+      reset: () => {},
+    });
+    offline.connect();
+    offline.receive(JSON.stringify({ kind: "ready", requestID: sent[0].requestID, documentID: "doc", contextID: "ctx" }));
+    online = false;
+    offline.perform({ type: "chooseFolder" });
+    expect(errors).toEqual(["请在Darter应用中使用文件夹侧栏。"]);
+  });
 });

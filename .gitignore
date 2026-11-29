@@ -2,7 +2,7 @@
 # Xcode
 build/
 artifacts/
-.tools/
+.tools
 DerivedData/
 Inkora.xcodeproj/
 *.xcuserstate
@@ -11,7 +11,7 @@ xcuserdata/
 # Node
 editor/public/vendor/
 editor/public/RENDERER_NOTICES.txt
-node_modules/
+node_modules
 dist/
 .pnpm-store/
 # Env & secrets
