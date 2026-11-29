@@ -419,71 +419,105 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   right: 14px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: color-mix(in srgb, CanvasText 58%, Canvas);
+  gap: 3px;
+  color: color-mix(in srgb, CanvasText 54%, Canvas);
 }
 .editor-workspace:has(.search-panel:not([hidden])) .editor-corner-tools {
   opacity: 0;
   pointer-events: none;
 }
-.editor-corner-tools button {
+.editor-corner-tools > button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
   min-width: 28px;
   min-height: 28px;
-  padding: 3px 5px;
+  padding: 0 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
-  color: inherit;
+  color: color-mix(in srgb, CanvasText 56%, Canvas);
   font: inherit;
+  cursor: pointer;
+  transition: opacity 160ms ease, color 140ms ease, background-color 140ms ease;
 }
-.editor-corner-tools button:hover {
-  background: color-mix(in srgb, CanvasText 6%, Canvas);
+.editor-corner-tools > button:hover {
+  opacity: 1;
+  color: color-mix(in srgb, CanvasText 90%, Canvas);
+  background: color-mix(in srgb, CanvasText 7%, transparent);
 }
-.editor-corner-tools button:focus-visible {
+.editor-corner-tools > button:active {
+  background: color-mix(in srgb, CanvasText 11%, transparent);
+}
+.editor-corner-tools > button[aria-expanded="true"] {
+  opacity: 1;
+  color: color-mix(in srgb, CanvasText 88%, Canvas);
+  background: color-mix(in srgb, CanvasText 6.5%, transparent);
+}
+.editor-corner-tools > button:focus-visible {
   outline: 2px solid AccentColor;
   outline-offset: 1px;
 }
-.editor-corner-tools button:disabled { opacity: 0.38; }
-.analysis-stats-toggle { order: 1; display: inline-flex; align-items: center; gap: 5px; }
-.analysis-panel-toggle { order: 2; }
+.editor-corner-tools > button:disabled { opacity: 0.36; cursor: default; }
+.analysis-stats-toggle {
+  order: 1;
+  gap: 4px;
+  padding: 0 7px 0 8px;
+}
+.analysis-panel-toggle {
+  order: 2;
+  width: 28px;
+  padding: 0;
+}
 .analysis-stats-summary {
-  min-width: 3.4em;
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 450;
+  letter-spacing: 0.01em;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  text-align: right;
   white-space: nowrap;
 }
 .analysis-stats-chevron {
-  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 9px;
-  height: 14px;
+  height: 9px;
+  opacity: 0.5;
+  transition: opacity 140ms ease, transform 160ms ease;
 }
-.analysis-stats-chevron::before,
-.analysis-stats-chevron::after {
-  position: absolute;
-  left: 2px;
-  width: 5px;
-  height: 5px;
-  border-left: 1.5px solid currentColor;
-  border-top: 1.5px solid currentColor;
-  content: "";
+.analysis-stats-chevron svg {
+  display: block;
 }
-.analysis-stats-chevron::before { top: 1px; transform: rotate(45deg); }
-.analysis-stats-chevron::after { bottom: 1px; transform: rotate(225deg); }
+.analysis-stats-toggle:hover .analysis-stats-chevron,
+.analysis-stats-toggle[aria-expanded="true"] .analysis-stats-chevron {
+  opacity: 0.88;
+}
+.analysis-stats-toggle[aria-expanded="true"] .analysis-stats-chevron {
+  transform: rotate(180deg);
+}
 .corner-icon {
-  position: relative;
-  display: inline-block;
-  width: 17px;
-  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 14px;
   color: currentColor;
 }
-.corner-icon-sidebar {
-  box-sizing: border-box;
-  border: 2px solid currentColor;
-  background: linear-gradient(to right, currentColor 32%, transparent 32%);
+.corner-icon svg {
+  display: block;
 }
-.analysis-panel-toggle {
-  cursor: pointer;
+.corner-icon-sidebar-pane {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.corner-icon-sidebar-line {
+  opacity: 0.72;
+}
+.analysis-panel-toggle[aria-expanded="true"] .corner-icon-sidebar-pane {
+  opacity: 0.16;
 }
 
 .analysis-panel-body {
@@ -498,18 +532,32 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 .analysis-stats-popover {
   position: absolute;
   z-index: 6;
-  top: 34px;
-  right: 64px;
-  min-width: 128px;
+  top: calc(100% + 6px);
+  right: 31px;
+  min-width: 168px;
   box-sizing: border-box;
-  padding: 12px 18px;
-  background: Canvas;
-  border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
-  border-radius: 14px;
-  box-shadow: 0 10px 28px #0002;
+  padding: 5px;
+  background: color-mix(in srgb, Canvas 95%, CanvasText 2%);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
   color: CanvasText;
 }
+@media (prefers-color-scheme: dark) {
+  .analysis-stats-popover {
+    background: color-mix(in srgb, Canvas 92%, CanvasText 6%);
+    border-color: color-mix(in srgb, CanvasText 16%, transparent);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.28);
+  }
+}
 .analysis-stats-popover[hidden] { display: none; }
+.analysis-stats-popover > .analysis-panel-note {
+  margin: 0;
+  padding: 7px 10px;
+  white-space: nowrap;
+}
 .analysis-stats-popover .analysis-panel-section { margin: 0; }
 .analysis-stats-popover .analysis-panel-section > h2,
 .analysis-stats-popover .analysis-panel-count-rules { display: none; }
@@ -632,8 +680,8 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   }
   #app:has(.analysis-panel:not(.analysis-panel-collapsed)) .editor-topbar { padding-left: 76px; }
   #editor { padding: 48px 24px 64px; }
-  .editor-corner-tools { right: 8px; gap: 3px; }
-  .analysis-stats-popover { right: 54px; }
+  .editor-corner-tools { right: 8px; gap: 2px; }
+  .analysis-stats-popover { right: 0; min-width: 156px; }
 }
 
 /* 查找结果占据工具区布局空间，不能覆盖已定位到的正文。 */
@@ -839,26 +887,85 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex: 0 0 28px;
-  min-height: 28px;
-  padding: 0 14px 0 90px;
+  flex: 0 0 38px;
+  min-height: 38px;
+  padding: 6px 14px 4px 92px;
   box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
 }
-.editor-document-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.editor-document-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: max(0px, calc(100% - 236px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, CanvasText 52%, Canvas);
+  pointer-events: none;
+}
 .editor-titlebar .editor-corner-tools { position: relative; top: auto; right: auto; margin-left: auto; min-height: 28px; }
-[data-tools-visible="false"] > button,
-[data-tools-visible="false"] > .analysis-stats-popover { opacity: 0; }
-[data-tools-visible="false"] > button { pointer-events: none; }
+[data-tools-visible="false"] > button { opacity: 0.68; }
+[data-tools-visible="false"] > button[aria-expanded="true"],
 [data-tools-visible="true"] > button { opacity: 1; }
+[data-tools-visible="true"] > button:not(:hover):not([aria-expanded="true"]) {
+  color: color-mix(in srgb, CanvasText 74%, Canvas);
+}
 .sidebar-file-extension { font-weight: 400; opacity: .5; }
 .sidebar-current-state { color: AccentColor; font-size: 11px; }
 .sidebar-file-card[aria-current] { background: color-mix(in srgb, AccentColor 8%, Canvas); }
 .sidebar-search-group h3 { margin: 12px 0 4px; font-size: 12px; overflow-wrap: anywhere; }
-.sidebar-stat-choices { display: flex; flex-direction: column; gap: 2px; }
-.sidebar-stat-choices button { text-align: left; white-space: nowrap; }
-.sidebar-stat-choices [aria-checked="true"]::before { content: "✓ "; }
-.sidebar-stat-choices [aria-checked="false"]::before { content: "　"; }
+.sidebar-stat-choices { display: flex; flex-direction: column; gap: 1px; }
+.sidebar-stat-choices button {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 13px minmax(56px, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, CanvasText 86%, Canvas);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sidebar-stat-choices button:hover {
+  background: color-mix(in srgb, AccentColor 12%, transparent);
+  color: CanvasText;
+}
+.sidebar-stat-choices button:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: -2px;
+  background: color-mix(in srgb, AccentColor 10%, transparent);
+}
+.sidebar-stat-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: AccentColor;
+  opacity: 0;
+}
+.sidebar-stat-check svg { display: block; }
+.sidebar-stat-choices [aria-checked="true"] .sidebar-stat-check { opacity: 1; }
+.sidebar-stat-label { font-weight: 450; }
+.sidebar-stat-choices [aria-checked="true"] .sidebar-stat-label { font-weight: 550; color: CanvasText; }
+.sidebar-stat-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: color-mix(in srgb, CanvasText 52%, Canvas);
+}
 /* Preserve the original detailed count definition for assistive technology. */
 .analysis-stats-popover .analysis-panel-section { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .analysis-panel { overflow: hidden; transition: flex-basis 220ms ease, padding 220ms ease; }
@@ -870,6 +977,7 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 .analysis-panel[data-sidebar-phase="closed"] > * { opacity: 0; pointer-events: none; }
 .analysis-panel[data-sidebar-phase="open"] > * { opacity: 1; }
 @media (max-width: 640px) {
+  .editor-titlebar { padding-right: 10px; }
   #app:has(.analysis-panel:not(.analysis-panel-collapsed)) .editor-workspace { margin-left: var(--sidebar-width); }
   /* Stable resize updates both edges together; only explicit toggles animate. */
   #app:has(.analysis-panel:is([data-sidebar-phase="reserving"], [data-sidebar-phase="closing"])) .editor-workspace { transition: margin-left 220ms ease; }
@@ -877,9 +985,10 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   .analysis-panel:is([data-sidebar-phase="open"], [data-sidebar-phase="closed"]) { transition: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .analysis-panel, .analysis-panel > *, .editor-workspace { transition: none !important; }
+  .analysis-panel, .analysis-panel > *, .editor-workspace,
+  .editor-corner-tools > button, .analysis-stats-chevron, .corner-icon-sidebar-pane { transition: none !important; }
 }
-@media (hover: none) { [data-tools-visible="false"] > button { opacity: 1; pointer-events: auto; } }
+@media (hover: none) { [data-tools-visible="false"] > button { opacity: 0.85; } }
 /* Keep sidebar controls below the shared window title row / traffic lights. */
 .analysis-panel:not(.analysis-panel-collapsed) { padding-top: 40px; }
 .analysis-panel[data-sidebar-phase="reserving"] { background: transparent; border-right-color: transparent; }

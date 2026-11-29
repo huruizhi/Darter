@@ -39,6 +39,7 @@ export class DocumentAnalysisPanel {
   private readonly toolbarElements: readonly HTMLElement[];
   private readonly chrome?: SidebarChrome;
   private readonly layout: SidebarLayout;
+  private readonly docAbort: AbortController;
   private selectedStat = "time";
   private statValues: Record<string, string> = { time: "0 分钟" };
   private destroyed = false;
@@ -121,6 +122,7 @@ export class DocumentAnalysisPanel {
     const statsChevron = document.createElement("span");
     statsChevron.className = "analysis-stats-chevron";
     statsChevron.setAttribute("aria-hidden", "true");
+    statsChevron.append(createStatsChevronSvg(parent.ownerDocument));
     statsToggle.append(statsSummary, statsChevron);
     statsToggle.addEventListener("pointerdown", event => event.preventDefault());
     statsToggle.addEventListener("click", () => {
@@ -137,6 +139,7 @@ export class DocumentAnalysisPanel {
     const outlineIcon = document.createElement("span");
     outlineIcon.className = "corner-icon corner-icon-sidebar";
     outlineIcon.setAttribute("aria-hidden", "true");
+    outlineIcon.append(createSidebarSvg(parent.ownerDocument));
     toggle.append(outlineIcon);
     toggle.addEventListener("pointerdown", event => event.preventDefault());
     toggle.addEventListener("click", () => {
@@ -160,6 +163,14 @@ export class DocumentAnalysisPanel {
     toolbar.append(statsToggle, toggle, this.stats);
     this.root = root;
     this.layout = new SidebarLayout(root);
+    const Abort = parent.ownerDocument.defaultView?.AbortController;
+    this.docAbort = Abort ? new Abort() : new AbortController();
+    parent.ownerDocument.addEventListener("pointerdown", event => {
+      if (!this.statsExpanded || this.destroyed || this.isInputComposing) return;
+      const target = event.target as Node | null;
+      if (target && (this.stats.contains(target) || this.statsToggle.contains(target))) return;
+      this.setStatsExpanded(false);
+    }, { signal: this.docAbort.signal });
     if (toolbarParent) this.chrome = new SidebarChrome(toolbarParent);
     this.toggleButton = toggle;
     this.statsToggle = statsToggle;
@@ -261,6 +272,7 @@ export class DocumentAnalysisPanel {
 
   destroy(): void {
     this.destroyed = true;
+    this.docAbort.abort();
     this.chrome?.destroy();
     this.layout.destroy();
     this.library.destroy();
@@ -335,23 +347,42 @@ export class DocumentAnalysisPanel {
     this.statValues = { time: `${readingMinutes(analysis.content.writingUnits)} 分钟`, lines: `${lineCount(raw)} 行`, words: `${analysis.content.writingUnits} 词`, characters: `${analysis.content.characters} 字符` };
     this.statsSummary.textContent = this.statValues[this.selectedStat];
     this.statsToggle.setAttribute("aria-haspopup", "menu");
+    const labels: Record<string, string> = { time: "阅读时间", lines: "行数", words: "词数", characters: "字符数" };
     const existing = this.stats.querySelector<HTMLElement>(".sidebar-stat-choices");
     if (existing) {
-      const labels: Record<string, string> = { time: "阅读时间", lines: "行数", words: "词数", characters: "字符数" };
-      for (const button of existing.querySelectorAll<HTMLButtonElement>("button")) button.textContent = `${labels[button.dataset.stat!]} ${this.statValues[button.dataset.stat!]}`;
+      for (const button of existing.querySelectorAll<HTMLButtonElement>("button")) {
+        const key = button.dataset.stat!;
+        const value = this.statValues[key];
+        button.setAttribute("aria-label", `${labels[key]} ${value}`);
+        const valueNode = button.querySelector<HTMLElement>(".sidebar-stat-value");
+        if (valueNode) valueNode.textContent = ` ${value}`;
+      }
       return;
     }
-    const menu = document.createElement("div");
+    const doc = this.stats.ownerDocument;
+    const menu = doc.createElement("div");
     menu.className = "sidebar-stat-choices";
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "选择统计口径");
     for (const [key, label] of [["time", "阅读时间"], ["lines", "行数"], ["words", "词数"], ["characters", "字符数"]]) {
-      const button = document.createElement("button");
+      const button = doc.createElement("button");
       button.type = "button";
       button.setAttribute("role", "menuitemradio");
       button.dataset.stat = key;
-      button.textContent = `${label} ${this.statValues[key]}`;
+      const value = this.statValues[key];
+      button.setAttribute("aria-label", `${label} ${value}`);
       button.setAttribute("aria-checked", String(key === this.selectedStat));
+      const check = doc.createElement("span");
+      check.className = "sidebar-stat-check";
+      check.setAttribute("aria-hidden", "true");
+      check.append(createMenuCheckSvg(doc));
+      const labelNode = doc.createElement("span");
+      labelNode.className = "sidebar-stat-label";
+      labelNode.textContent = label;
+      const valueNode = doc.createElement("span");
+      valueNode.className = "sidebar-stat-value";
+      valueNode.textContent = ` ${value}`;
+      button.append(check, labelNode, valueNode);
       button.addEventListener("pointerdown", event => event.preventDefault());
       button.addEventListener("click", () => {
         if (!button.isConnected || this.destroyed || this.isInputComposing || !this.canToggle()) return;
@@ -441,4 +472,86 @@ function lineCount(raw: string): number {
 function readingMinutes(writingUnits: number): number {
   if (writingUnits === 0) return 0;
   return Math.max(1, Math.ceil(writingUnits / 500));
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createStatsChevronSvg(doc: Document): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 10 10");
+  svg.setAttribute("width", "9");
+  svg.setAttribute("height", "9");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M2.25 3.75L5 6.5L7.75 3.75");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.35");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
+}
+
+function createSidebarSvg(doc: Document): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 14");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  const activePane = doc.createElementNS(SVG_NS, "path");
+  activePane.setAttribute("class", "corner-icon-sidebar-pane");
+  activePane.setAttribute("d", "M3.2 2H5.75V12H3.2C2.32 12 1.6 11.28 1.6 10.4V3.6C1.6 2.72 2.32 2 3.2 2Z");
+  activePane.setAttribute("fill", "currentColor");
+
+  const frame = doc.createElementNS(SVG_NS, "rect");
+  frame.setAttribute("x", "1");
+  frame.setAttribute("y", "1.5");
+  frame.setAttribute("width", "14");
+  frame.setAttribute("height", "11");
+  frame.setAttribute("rx", "2.5");
+  frame.setAttribute("stroke", "currentColor");
+  frame.setAttribute("stroke-width", "1.25");
+
+  const divider = doc.createElementNS(SVG_NS, "line");
+  divider.setAttribute("x1", "6");
+  divider.setAttribute("y1", "2");
+  divider.setAttribute("x2", "6");
+  divider.setAttribute("y2", "12");
+  divider.setAttribute("stroke", "currentColor");
+  divider.setAttribute("stroke-width", "1.15");
+
+  svg.append(activePane, frame, divider);
+  for (const [y, x2] of [[4.5, 4.4], [7, 4.4], [9.5, 3.9]] as const) {
+    const row = doc.createElementNS(SVG_NS, "line");
+    row.setAttribute("class", "corner-icon-sidebar-line");
+    row.setAttribute("x1", "2.85");
+    row.setAttribute("y1", String(y));
+    row.setAttribute("x2", String(x2));
+    row.setAttribute("y2", String(y));
+    row.setAttribute("stroke", "currentColor");
+    row.setAttribute("stroke-width", "1.1");
+    row.setAttribute("stroke-linecap", "round");
+    svg.append(row);
+  }
+  return svg;
+}
+
+function createMenuCheckSvg(doc: Document): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("width", "11");
+  svg.setAttribute("height", "11");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M2.25 6.35L4.75 8.85L9.75 3.35");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.55");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
 }

@@ -43,7 +43,7 @@ final class WindowTitlebarDragSurface: NSView {
       abs(layout.viewportWidth - bounds.width) <= 1,
       abs(layout.viewportHeight - bounds.height) <= 1,
       layout.left >= 90, layout.right <= bounds.width,
-      layout.right > layout.left, layout.top >= 0, layout.bottom <= 28,
+      layout.right > layout.left, layout.top >= 0, layout.bottom <= 40,
       layout.bottom > layout.top
     else { return }
     dragRect = NSRect(
@@ -117,7 +117,7 @@ final class WindowTitlebarDragSurface: NSView {
           protocolVersion: 1, type: 'titlebarLayout',
           viewportWidth: innerWidth, viewportHeight: innerHeight,
           left: Math.max(90, t.left), right: Math.min(t.right, c.left),
-          top: Math.max(0, t.top), bottom: Math.min(28, t.bottom)
+          top: Math.max(0, t.top), bottom: Math.min(40, t.bottom)
         }));
       };
       const schedule = () => {
