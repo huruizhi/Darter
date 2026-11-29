@@ -123,7 +123,7 @@ cd artifacts/release/developer-id
 shasum -a 256 Darter.dmg Darter.zip
 shasum -a 256 -c SHA256SUMS
 # 将标签与 commit 改为已验证的候选版本；beta-notes.md 由发布者准备。
-gh release create v0.1.0-beta.3 --target '<verified-commit>' \
+gh release create v0.1.0-beta.3 --repo huruizhi/Darter --target '<verified-commit>' \
   --draft --prerelease --title 'Darter 0.1.0 Beta 3' \
   --notes-file /path/to/beta-notes.md Darter.dmg Darter.zip SHA256SUMS
 ```

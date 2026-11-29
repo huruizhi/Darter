@@ -42,7 +42,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/huruizhi/Inkora/main/updates/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/huruizhi/Darter/main/updates/appcast.xml</string>
 	<key>SUEnableInstallerLauncherService</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>

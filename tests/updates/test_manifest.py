@@ -50,6 +50,8 @@ class ManifestTests(unittest.TestCase):
     def test_roundtrip_actual_zip_and_assets(self):
         manifest = self.invoke()
         self.assertEqual(manifest['buildVersion'], '10')
+        self.assertEqual(manifest['assets'][0]['url'],
+                         'https://github.com/huruizhi/Darter/releases/download/v0.1.0-beta.3/Darter.zip')
         self.assertEqual(manifest['assets'][0]['byteLength'], self.archive.stat().st_size)
         self.input.write_text(json.dumps(manifest))
         self.invoke(action='verify', extra=['--manifest', str(self.input)])
@@ -93,7 +95,8 @@ class ManifestTests(unittest.TestCase):
         for replacement in [url.replace('https:', 'http:'), url + '#fragment', url + '?query',
                             url.replace('github.com', 'user:secret@github.com'),
                             url.replace('github.com', 'github.com:443'),
-                            url.replace('huruizhi/Inkora', 'other/Inkora'),
+                            url.replace('huruizhi/Darter', 'other/Darter'),
+                            url.replace('huruizhi/Darter', 'huruizhi/Inkora'),
                             url.replace('beta.3', 'beta.4'), url.replace('Darter.zip', 'Other.zip')]:
             with self.subTest(url=replacement):
                 modified = copy.deepcopy(manifest)
@@ -135,14 +138,14 @@ class ManifestTests(unittest.TestCase):
         manifest = self.invoke()
         asset = manifest['assets'][0]
         metadata = {'tag_name': manifest['tag'], 'draft': False, 'prerelease': True,
-                    'html_url': 'https://github.com/huruizhi/Inkora/releases/tag/' + manifest['tag'],
+                    'html_url': 'https://github.com/huruizhi/Darter/releases/tag/' + manifest['tag'],
                     'assets': [{'name': asset['name'], 'browser_download_url': asset['url'],
                                 'size': asset['byteLength'], 'digest': 'sha256:' + asset['sha256']}]}
         release = self.root / 'release.json'
         release.write_text(json.dumps(metadata))
         self.invoke(extra=['--release-metadata', str(release)])
         for field, value in [('tag_name', 'other'), ('draft', True), ('prerelease', False),
-                             ('html_url', 'https://github.com/other/Inkora')]:
+                             ('html_url', 'https://github.com/other/Darter')]:
             modified = copy.deepcopy(metadata)
             modified[field] = value
             release.write_text(json.dumps(modified))
