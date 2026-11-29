@@ -1,5 +1,7 @@
 # 检查更新与自动更新（INK-UPD-155 / #31）
 
+本页记录 INK-UPD-155 的原始设计。现行仓库地址和清单格式见 [Darter 检查更新与自动更新](../updates.md)。
+
 用户2026-11-11明确要求 Inkora 具备检查更新与自动更新。固定产品起点 `cf889ab1f9671bd90fb2820883c907edc3fa92fa`，来源 [Issue31](https://github.com/huruizhi/Inkora/issues/31)：可信签名、Stable/Beta、失败不破坏安装、凭据隔离的发布流程。此前“自动更新后置”由本次要求取代；Beta2发布许可与桌面验收是独立事项，不自动扩张。
 
 ## 选型与原文保护
