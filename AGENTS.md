@@ -8,3 +8,17 @@
 - 编辑器核心原则：Markdown 文件保真优先；不得破坏中文输入法 composition、光标、选区、撤销重做。
 - 平台：macOS 14+，App Sandbox；不访问网络（AI 模块除外，且须与编辑器解耦）。
 - 统一入口：`make setup` / `make lint` / `make test` / `make run`。
+
+## Agent skills
+
+### Issue tracker
+
+读取任务、整理规格或创建 issue 时，使用 [GitHub Issues 工作流](docs/agents/issue-tracker.md)。
+
+### Triage labels
+
+分诊时按[标签映射](docs/agents/triage-labels.md)处理 issue。
+
+### Domain docs
+
+梳理需求或核对设计时，按[领域文档指引](docs/agents/domain.md)阅读单一领域的词汇表与 ADR。
