@@ -58,6 +58,7 @@ import {
   ImageResourceRegistry,
   type ImageResourceDescriptor,
 } from "./image-view";
+import { withFormatProof, type FormatProof } from "./format-proof";
 
 const visualFormats: Record<VisualFormatCommand, Command> = {
   formatBold: toggleStrong,
@@ -149,7 +150,7 @@ export interface EditorRuntime {
   toggleSourcePreview(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
-  availableVisualFormats(): VisualFormatCommand[];
+  availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   insertImage(value: ManagedImageInsertion): boolean;
@@ -221,6 +222,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.searchIdentity = captureSearchIdentity(options.searchIdentity);
     this.session = new SourceAuthoritySession(text, {
       requestLink: (state) => this.requestLink(state),
+      proveFormat: this.proveFormat,
     });
     this.renderVisual();
   }
@@ -673,16 +675,28 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         view.posAtDOM(live.focusNode, live.focusOffset) === head && this.session.saveEligible) return view;
   }
 
-  availableVisualFormats(): VisualFormatCommand[] {
+  private readonly proveFormat: FormatProof = transaction =>
+    !this.composing && !this.view?.composing && this.session.canApplyFormat(transaction);
+  private provenFormats?: { state: EditorState; commands: VisualFormatCommand[] };
+
+  availableVisualFormats(verifySource = true): VisualFormatCommand[] {
     const view = this.focusedVisualView;
-    return view ? VISUAL_FORMAT_COMMANDS.filter(command => visualFormats[command](view.state)) : [];
+    if (!view) return [];
+    const { state } = view;
+    if (this.provenFormats?.state === state) return this.provenFormats.commands;
+    if (!verifySource) return VISUAL_FORMAT_COMMANDS.filter(command => visualFormats[command](state));
+    const commands = VISUAL_FORMAT_COMMANDS.filter(command =>
+      withFormatProof(visualFormats[command], this.proveFormat)(state, undefined, view));
+    this.provenFormats = { state, commands };
+    return commands;
   }
 
   applyVisualFormat(command: VisualFormatCommand): boolean {
     const view = this.focusedVisualView;
     if (!view) return false;
     const before = view.state;
-    return visualFormats[command](before, view.dispatch, view) && view.state !== before;
+    return withFormatProof(visualFormats[command], this.proveFormat)(before, view.dispatch, view) &&
+      view.state !== before;
   }
 
   private tableDialog?: () => void;

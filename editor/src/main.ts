@@ -327,7 +327,7 @@ function updateModeControls(): void {
       : mode === "source" ? "源码模式" : "";
 }
 
-function availableEditorCommands(): EditorCommand[] {
+function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   const current = runtime;
   if (!current || current.composing || searchPanel.isInputComposing || panel.isInputComposing ||
       (activeLinkEditor && composingLinkEditors.has(activeLinkEditor))) return [];
@@ -349,7 +349,7 @@ function availableEditorCommands(): EditorCommand[] {
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
-  commands.push(...current.availableVisualFormats());
+  commands.push(...current.availableVisualFormats(verifyFormats));
   return commands;
 }
 
@@ -790,9 +790,10 @@ function scheduleSearch(documentID: string, revision: number): void {
   }, 0);
 }
 
-function postToNative(message: Parameters<typeof encodeEditorMessage>[0]): void {
+function postToNative(message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false): void {
   if (message.type === "stateChanged") {
-    const availableCommands = availableEditorCommands();
+    // 键入时广播可离线计算的状态，原生菜单主动查询时才验证格式的原文补丁。
+    const availableCommands = availableEditorCommands(verifyFormats);
     message = { ...message, state: { ...message.state, availableCommands, readingWidth } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision,
       availableCommands, readingWidth]);
@@ -1019,7 +1020,7 @@ window.darter = {
           postToNative(session.queryState(
             command,
             runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
-          ));
+          ), true);
           break;
         case "applyImageImport":
           executingCommand = true;

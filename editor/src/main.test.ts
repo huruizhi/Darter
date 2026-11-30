@@ -352,11 +352,11 @@ async function bootFormatRegression(raw: string) {
   };
   receive("loadDocument", { text: raw });
   const state = () => receive("queryState")!.state!;
-  const select = (selector: string, anchor: number, head: number) => {
+  const select = (selector: string, anchor: number, head: number, headSelector = selector) => {
     const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
     view.focus();
     const text = view.querySelector(selector)!.firstChild!;
-    h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, text, head);
+    h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, view.querySelector(headSelector)!.firstChild!, head);
     h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
   };
   const execute = (command: string) => {
@@ -369,9 +369,83 @@ async function bootFormatRegression(raw: string) {
       key, metaKey: true, altKey, shiftKey, bubbles: true, cancelable: true,
     }));
   };
+  const replaceSelectedText = async (value: string) => {
+    const selection = h.dom.window.getSelection()!;
+    const range = selection.getRangeAt(0);
+    expect(range.startContainer).toBe(range.endContainer);
+    const text = range.startContainer as Text;
+    const offset = range.startOffset;
+    text.replaceData(offset, range.endOffset - offset, value);
+    selection.collapse(text, offset + value.length);
+    h.editorHost().querySelector("#editor")!.dispatchEvent(new h.dom.window.InputEvent("input", {
+      inputType: "insertText", data: value, bubbles: true,
+    }));
+    await settle();
+  };
   const snapshot = () => receive("createSnapshot");
-  return { state, select, execute, format, snapshot };
+  return { state, select, execute, format, replaceSelectedText, snapshot };
 }
+
+describe.each(["菜单桥接", "快捷键"])("%s 按原文补丁能力校验格式", via => {
+  it.each([
+    { raw: "## 标题\r\n\r\n正文\r\n", anchorBlock: "p", headBlock: "h2", level: 2, offsets: [10, 4] },
+    { raw: "标题\r\n----\r\n", anchorBlock: "h2", headBlock: "h2", level: 3, offsets: [1, 1] },
+  ])("不可提交的标题转换保留原文与历史 $raw", async ({ raw, anchorBlock, headBlock, level, offsets }) => {
+    const h = await bootFormatRegression(raw);
+    h.select(anchorBlock, 1, 1, headBlock);
+    const unchanged = {
+      revision: 0, selectionAnchor: offsets[0], selectionHead: offsets[1],
+      canUndo: false, canRedo: false, unresolved: false, saveEligible: true, dirty: false,
+    };
+    expect(h.state()).toMatchObject(unchanged);
+    const command = "formatHeading" + level;
+    expect(h.state()).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
+    const result = h.format(via, command, String(level), true);
+    if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+  });
+
+  it.each(["\n", "\r\n"])("软换行 %j 拒绝行内代码并可在原选区继续输入", async eol => {
+    const raw = "a" + eol + "b" + eol;
+    const h = await bootFormatRegression(raw);
+    h.select("p", 2, 1);
+    const unchanged = {
+      revision: 0, selectionAnchor: 1 + eol.length, selectionHead: 1,
+      canUndo: false, canRedo: false, unresolved: false, saveEligible: true, dirty: false,
+    };
+    expect(h.state()).toMatchObject({ ...unchanged, availableCommands: expect.not.arrayContaining(["formatInlineCode"]) });
+    const result = h.format(via, "formatInlineCode", "e");
+    if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+    await h.replaceSelectedText("中");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a中b" + eol, revision: 1 });
+    h.execute("undo");
+    expect(h.state()).toMatchObject({ ...unchanged, revision: 2, canRedo: true });
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+    h.execute("redo");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a中b" + eol, revision: 3 });
+  });
+
+  it.each([0x2028, 0x2029, 0xFEFF])("可提交的 Unicode 标记 %i 保留保存、选区和历史", async codepoint => {
+    const character = String.fromCodePoint(codepoint);
+    const raw = "a" + character + "b\n";
+    const marked = "a**" + character + "**b\n";
+    const h = await bootFormatRegression(raw);
+    h.select("p", 2, 1);
+    expect(h.state()).toMatchObject({ selectionAnchor: 2, selectionHead: 1, saveEligible: true });
+    expect(h.state()).toMatchObject({ availableCommands: expect.arrayContaining(["formatBold"]) });
+    h.format(via, "formatBold", "b");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: marked, revision: 1 });
+    expect(h.state()).toMatchObject({ canUndo: true, canRedo: false, unresolved: false, saveEligible: true });
+    h.execute("undo");
+    expect(h.state()).toMatchObject({ revision: 2, canUndo: false, canRedo: true, selectionAnchor: 2, selectionHead: 1 });
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+    h.execute("redo");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: marked, revision: 3 });
+  });
+});
 
 it.each(["菜单桥接", "快捷键"])("%s 拒绝纯空格格式后保持有向选区和保存资格", async via => {
   const raw = "a   b\n";

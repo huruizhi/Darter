@@ -30,6 +30,7 @@ import {
 import { Plugin, TextSelection, type Transaction, type Command } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
+import { withFormatProof, type FormatProof } from "./format-proof";
 import { inkoraSchema } from "./schema";
 
 export function setHeading(level: number): Command {
@@ -200,6 +201,19 @@ export const listBoundaryBackspace: Command = (state, dispatch, view) => {
   } : undefined, view);
 };
 
+const blockFormatBindings: Record<string, Command> = {
+  "Mod-Alt-0": setParagraph,
+  "Mod-Alt-1": setHeading(1),
+  "Mod-Alt-2": setHeading(2),
+  "Mod-Alt-3": setHeading(3),
+  "Mod-Alt-4": setHeading(4),
+  "Mod-Alt-5": setHeading(5),
+  "Mod-Alt-6": setHeading(6),
+  "Mod-Shift-7": wrapOrderedList,
+  "Mod-Shift-8": wrapBulletList,
+  "Mod-Shift-.": wrapBlockquote,
+};
+
 export const blockKeyBindings: Record<string, Command> = {
   Enter: chainCommands(
     newlineInCode,
@@ -217,21 +231,16 @@ export const blockKeyBindings: Record<string, Command> = {
     sinkListItem(inkoraSchema.nodes.list_item),
   ),
   "Shift-Tab": liftListItem(inkoraSchema.nodes.list_item),
-  "Mod-Alt-0": setParagraph,
-  "Mod-Alt-1": setHeading(1),
-  "Mod-Alt-2": setHeading(2),
-  "Mod-Alt-3": setHeading(3),
-  "Mod-Alt-4": setHeading(4),
-  "Mod-Alt-5": setHeading(5),
-  "Mod-Alt-6": setHeading(6),
-  "Mod-Shift-7": wrapOrderedList,
-  "Mod-Shift-8": wrapBulletList,
-  "Mod-Shift-.": wrapBlockquote,
+  ...blockFormatBindings,
   "Mod-Alt-c": setCodeBlock(),
 };
 
-export function createBlockKeymap(): Plugin {
-  const bindings = keymap(blockKeyBindings);
+export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
+  const commands = { ...blockKeyBindings };
+  for (const [shortcut, command] of Object.entries(blockFormatBindings)) {
+    commands[shortcut] = withFormatProof(command, proveFormat);
+  }
+  const bindings = keymap(commands);
   const reset = (view: EditorView) => { listEnterSequences.delete(view); return false; };
   return new Plugin({
     ...bindings.spec,

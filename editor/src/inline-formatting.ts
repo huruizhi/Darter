@@ -3,6 +3,7 @@ import { InputRule, inputRules, undoInputRule } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
 import type { Attrs, MarkType } from "prosemirror-model";
 import type { Command, EditorState, Plugin, Transaction } from "prosemirror-state";
+import { withFormatProof, type FormatProof } from "./format-proof";
 import { inkoraSchema } from "./schema";
 
 export { undoInputRule };
@@ -14,23 +15,10 @@ export interface LinkAttrs {
 
 export type LinkRequest = (state: EditorState) => LinkAttrs | boolean | null;
 
-function toggleSourceMark(mark: MarkType, content = /\S/): Command {
-  const toggle = toggleMark(mark);
-  return (state, dispatch, view) => {
-    const { selection, doc } = state;
-    // 纯空白可能无法建立可保存的原文位置依据，仍允许移除标记或在光标处设置待输入标记。
-    if (!selection.empty && !selection.ranges.some(({ $from, $to }) =>
-      content.test(doc.textBetween($from.pos, $to.pos, "", "\uFFFC")) ||
-      doc.rangeHasMark($from.pos, $to.pos, mark))) return false;
-    return toggle(state, dispatch, view);
-  };
-}
-
-export const toggleStrong: Command = toggleSourceMark(inkoraSchema.marks.strong);
-export const toggleEm: Command = toggleSourceMark(inkoraSchema.marks.em);
-export const toggleStrike: Command = toggleSourceMark(inkoraSchema.marks.strike);
-// 纯 ASCII 空格的代码标记缺少可审计的位置依据，制表符等有效空白仍可保留。
-export const toggleCode: Command = toggleSourceMark(inkoraSchema.marks.code, /[^ ]/);
+export const toggleStrong: Command = toggleMark(inkoraSchema.marks.strong);
+export const toggleEm: Command = toggleMark(inkoraSchema.marks.em);
+export const toggleStrike: Command = toggleMark(inkoraSchema.marks.strike);
+export const toggleCode: Command = toggleMark(inkoraSchema.marks.code);
 
 export function normalizedLinkAttrs(attrs: LinkAttrs): Attrs {
   if (typeof attrs.href !== "string" || attrs.href.length === 0 ||
@@ -79,12 +67,12 @@ export function isMarkActive(state: EditorState, markType: MarkType): boolean {
   return state.doc.rangeHasMark(from, to, markType);
 }
 
-export function inlineKeyBindings(requestLink?: LinkRequest): Record<string, Command> {
+export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: FormatProof): Record<string, Command> {
   return {
-    "Mod-b": toggleStrong,
-    "Mod-i": toggleEm,
-    "Mod-Shift-x": toggleStrike,
-    "Mod-e": toggleCode,
+    "Mod-b": withFormatProof(toggleStrong, proveFormat),
+    "Mod-i": withFormatProof(toggleEm, proveFormat),
+    "Mod-Shift-x": withFormatProof(toggleStrike, proveFormat),
+    "Mod-e": withFormatProof(toggleCode, proveFormat),
     "Mod-k": (state, dispatch) => {
       const result = requestLink?.(state);
       if (result === true) return true;
@@ -95,8 +83,8 @@ export function inlineKeyBindings(requestLink?: LinkRequest): Record<string, Com
   };
 }
 
-export function createInlineKeymap(requestLink?: LinkRequest): Plugin {
-  return keymap(inlineKeyBindings(requestLink));
+export function createInlineKeymap(requestLink?: LinkRequest, proveFormat?: FormatProof): Plugin {
+  return keymap(inlineKeyBindings(requestLink, proveFormat));
 }
 
 function markInputRule(
