@@ -730,12 +730,16 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       return
     }
     let requestRevision = event.requestID.flatMap { snapshotRequests[$0]?.minimumRevision }
+    let trace = message.range(of: " [INK-KEYBOARD-TRACE] ")
+    let category =
+      ProcessInfo.processInfo.environment["INKORA_KEYBOARD_TRACE"] == "1" && trace != nil
+      ? code.rawValue + String(message[trace!.lowerBound...]) : code.rawValue
     diagnostics.record(
       BridgeDiagnosticEvent(
         name: .remoteError,
         requestID: event.requestID,
         revision: requestRevision ?? revisionTracker.latestRevision,
-        category: code.rawValue
+        category: category
       )
     )
 

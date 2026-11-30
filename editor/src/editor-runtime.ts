@@ -867,6 +867,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.parent.replaceChildren();
     let view: EditorView;
     let lastDispatchAccepted: boolean | undefined;
+    const traceFixture = this.session.currentRaw === "# Acceptance\n\n中文 Markdown\n\n- First item\n- Second item\n";
+    const keyboardTrace: unknown[] = [];
+    const nodeShape = (node: any): unknown => [
+      node.type, node.text?.length, node.marks?.map((mark: any) => mark.type), node.content?.map(nodeShape),
+    ];
     const codeBlockNodeView = createCodeBlockNodeViews({
       isComposing: () => this.composing || view?.composing === true,
       onQueryComposition: (owner, active) => this.setQueryComposition(owner, active),
@@ -1022,7 +1027,28 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         const beforeState = this.session.state;
         const updateHeadingEntry = this.headingEntry.capture(beforeState, before,
           this.session.rawSelection.anchor, transaction);
+        const trace = traceFixture && transaction.docChanged ? {
+          before: beforeState.selection.toJSON(), after: transaction.selection.toJSON(),
+          beforeSize: beforeState.doc.content.size, afterSize: transaction.doc.content.size,
+          steps: transaction.steps.map(step => {
+            const { stepType, from, to, gapFrom, gapTo, insert, structure, slice } = step.toJSON();
+            return { stepType, from, to, gapFrom, gapTo, insert, structure,
+              openStart: slice?.openStart, openEnd: slice?.openEnd, nodes: slice?.content?.map(nodeShape) };
+          }),
+          pending: pending ? [pending.composition, pending.data?.length] : null,
+          compositionID, phase: this.compositionPhase, wkComposing: view.composing,
+          uiEvent: transaction.getMeta('uiEvent'), target: nodeShape(transaction.doc.toJSON()),
+        } : undefined;
         const accepted = this.session.dispatch(transaction);
+        if (trace) {
+          keyboardTrace.push({ ...trace, accepted,
+            failure: this.session.diagnostic.includes('尚未支持') ? 'unsupported' : this.session.diagnostic.length ? 'rejected' : null });
+          if (!accepted && this.session.unresolvedIntent) {
+            const sample = keyboardTrace.length > 5
+              ? [...keyboardTrace.slice(0, 3), ...keyboardTrace.slice(-2)] : keyboardTrace;
+            this.session.unresolvedIntent.description += ` [INK-KEYBOARD-TRACE] ${JSON.stringify(sample)}`;
+          }
+        }
         if (accepted) updateHeadingEntry?.(this.session.state, this.session.currentRaw, this.session.composing);
         lastDispatchAccepted = accepted;
         view.updateState(this.session.state);

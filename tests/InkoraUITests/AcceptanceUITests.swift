@@ -11,6 +11,7 @@ final class AcceptanceUITests: AcceptanceTestCase {
     let url = directory.appendingPathComponent("Keyboard Acceptance.md")
     try Data("# Acceptance\n\n中文 Markdown\n\n- First item\n- Second item\n".utf8).write(to: url)
     let app = diagnosticApplication(fixedPresentation: true)
+    app.launchEnvironment["INKORA_KEYBOARD_TRACE"] = "1"
     app.launch()
     defer { app.terminate() }
     app.typeKey("o", modifierFlags: .command)
@@ -32,6 +33,17 @@ final class AcceptanceUITests: AcceptanceTestCase {
     app.typeText("keyboard saved")
     app.typeKey("s", modifierFlags: .command)
     let saved = await waitForDisk(url, text: "keyboard saved")
+    if !saved {
+      let sheet = window.sheets.firstMatch
+      if sheet.exists {
+        let message = sheet.staticTexts.allElementsBoundByIndex.compactMap { $0.value as? String }
+          .joined(separator: "\n")
+        let attachment = XCTAttachment(string: message)
+        attachment.name = "keyboard-native-alert-text"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+      }
+    }
     XCTAssertTrue(saved)
     app.typeText(" unsaved")
     app.typeKey("w", modifierFlags: .command)
