@@ -170,7 +170,19 @@ function replaceAllSelectedTextPlan(source: string, state: EditorState, tr: Tran
   try {
     const parsed = parse(candidate);
     if (!parsed.issues.length && parsed.doc.eq(tr.doc)) {
-      return { patches, candidate, kind: 'text', sourceCaret: from + opening.length + text.length };
+      const { doc, selection: caret } = tr;
+      const sourceCaret = from + opening.length + text.length;
+      return {
+        patches, candidate, kind: 'text',
+        resolvePlacement(target) {
+          if (target.doc !== doc || !target.selection.eq(caret)) {
+            throw Error('全选替换的落点与已验证的目标不符');
+          }
+          // The fitted gap can map the old selection end onto this same PM
+          // caret, but its raw patch endpoint follows the preserved closer.
+          return { sourceCaret, sourceBoundary: { pmPos: caret.head, sourceOffset: sourceCaret } };
+        },
+      };
     }
   } catch {
     // Keep the candidate for repair even when its projection cannot be built.
