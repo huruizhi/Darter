@@ -361,6 +361,106 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeInsertMenuEditsImageLinkAndReopensExactMarkdown() async throws {
+    let type = "net.daringfireball.markdown"
+    let suffix = "\r\n\r\n~~~~~swift\r\nlet x = 1\r\n~~~~~\r\n\r\n__保留__  \n"
+    let raw = "[![pic](./picture.png)](./old)" + suffix
+    let expected = "[![pic](./picture.png)](./new)" + suffix
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let url = scratch.appendingPathComponent("image-link.md")
+    try (bom + Data(raw.utf8)).write(to: url)
+    var snapshotController: EditorViewController?
+    let document = InkoraDocument(snapshotRequester: { completion in
+      snapshotController!.requestSnapshot(completion: completion)
+    })
+    document.configureRecovery(
+      store: RecoveryStore(directory: scratch.appendingPathComponent("Recovery")))
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    snapshotController = controller
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    let initial = try await waitForSnapshot(from: controller)
+
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let link = try XCTUnwrap(insert.item(withTitle: "链接…"))
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        const paragraph = editor.querySelector('p');
+        editor.focus();
+        getSelection().setBaseAndExtent(paragraph, 1, paragraph, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    let linkFocused =
+      "document.activeElement?.matches('.link-editor-href') && document.activeElement.value === './old'"
+    try await waitForEditorCommand(.insertLink, enabled: true, in: controller)
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel').click()")
+    let restored = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        const selection = getSelection();
+        const direction = document.createRange();
+        direction.setStart(selection.anchorNode, selection.anchorOffset);
+        direction.setEnd(selection.focusNode, selection.focusOffset);
+        return document.activeElement === editor && direction.collapsed &&
+          !!selection.getRangeAt(0).cloneContents().querySelector('.image-node');
+      })()
+      """)
+    XCTAssertEqual(restored as? Bool, true)
+    let cancelled = try await requestSnapshot(from: controller)
+    XCTAssertEqual(cancelled.text, raw)
+    XCTAssertEqual(cancelled.revision, initial.revision)
+
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.link-editor-href').value = './new';
+      document.querySelector('.link-editor-save').click();
+      """)
+    let edited = try await requestSnapshot(from: controller)
+    XCTAssertEqual(edited.text, expected)
+    XCTAssertEqual(edited.revision, initial.revision + 1)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.text, raw)
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, expected)
+
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let saved = try Data(contentsOf: url)
+    XCTAssertEqual(saved, bom + Data(expected.utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), saved)
+    reopened.close()
+  }
+
+  @MainActor
   func testNativeFormatMenuPreservesReverseSelectionHistoryAndSavedBytes() async throws {
     let type = "net.daringfireball.markdown"
     let suffix = "\r\n__保留__  \n"

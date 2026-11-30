@@ -70,10 +70,23 @@ export function setHeading(level: number): Command {
 export const setParagraph: Command = setBlockType(inkoraSchema.nodes.paragraph);
 
 export function setCodeBlock(language: string | null = null): Command {
-  return setBlockType(inkoraSchema.nodes.code_block, language === null ? null : { language });
+  return setBlockType(inkoraSchema.nodes.code_block, { language });
 }
 
-export const insertCodeBlock = setCodeBlock();
+const setPlainCodeBlock = setCodeBlock();
+
+export const insertCodeBlock: Command = (state, dispatch, view) => {
+  const overlapsCodeBlock = state.selection.ranges.some(({ $from, $to }) => {
+    let found = false;
+    state.doc.nodesBetween($from.pos, $to.pos, node => {
+      if (node.type === inkoraSchema.nodes.code_block) found = true;
+      return !found;
+    });
+    return found;
+  });
+  // The generic converter would reset an existing fence's attributes.
+  return !overlapsCodeBlock && setPlainCodeBlock(state, dispatch, view);
+};
 
 export const wrapBlockquote: Command = wrapIn(inkoraSchema.nodes.blockquote);
 export const liftBlock: Command = lift;

@@ -705,7 +705,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
-    if (this.canInsertLink(view.state)) commands.push("insertLink");
+    if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
     return commands;
   }
@@ -714,7 +714,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const view = this.focusedVisualView;
     if (!view) return false;
     const before = view.state;
-    if (command === "insertLink") return this.canInsertLink(before) && this.requestLink(before);
+    if (command === "insertLink") return this.requestLink(before);
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }
 
@@ -903,9 +903,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
   }
 
-  private canInsertLink(state: EditorState): boolean {
+  private canCreateLink(state: EditorState): boolean {
     const { selection, storedMarks, schema } = state;
-    if (!this.options.onLinkRequest || !(selection instanceof TextSelection)) return false;
+    if (!(selection instanceof TextSelection)) return false;
     const link = schema.marks.link;
     if (selection.empty) {
       return selection.$from.parent.type.allowsMarkType(link) &&
@@ -920,10 +920,17 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return applicable;
   }
 
+  private linkEditTarget(state: EditorState): SourceLinkOwner | null | undefined {
+    if (this.composing || this.mode !== "visual" || state !== this.session.state ||
+        !this.session.saveEligible) return undefined;
+    // An existing source owner can wrap an image without containing text.
+    return this.session.linkOwnerAtSelection() ?? (this.canCreateLink(state) ? null : undefined);
+  }
+
   private requestLink(state: EditorState): boolean {
-    if (!this.options.onLinkRequest || this.composing || this.mode !== "visual" ||
-        state !== this.session.state) return false;
-    const target = this.session.linkOwnerAtSelection();
+    if (!this.options.onLinkRequest) return false;
+    const target = this.linkEditTarget(state);
+    if (target === undefined) return false;
     this.options.onLinkRequest(Object.freeze({
       raw: this.session.currentRaw,
       revision: this.session.version,
