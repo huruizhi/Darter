@@ -2,6 +2,8 @@ import AppKit
 
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
+  private weak var formatMenu: NSMenu?
+
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
     addEditorAction("查找…", .find, to: editMenu, key: "f")
@@ -66,6 +68,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction("引用", .formatQuote, to: menu, key: ">", modifiers: [.command, .shift])
     let item = NSMenuItem(title: "格式", action: nil, keyEquivalent: "")
     item.submenu = menu
+    formatMenu = menu
     menu.delegate = self
     mainMenu.addItem(item)
   }
@@ -87,7 +90,16 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       let controller = NSApplication.shared.target(
         forAction: #selector(EditorViewController.inkoraEditorAction(_:))) as? EditorViewController
     else { return }
-    controller.refreshEditorCommands { [weak menu] in menu?.update() }
+    refreshCommands(in: menu, using: controller)
+  }
+
+  func refreshCommands(
+    in menu: NSMenu, using controller: EditorViewController, completion: @escaping () -> Void = {}
+  ) {
+    controller.refreshEditorCommands(verifyFormats: menu === formatMenu) { [weak menu] in
+      menu?.update()
+      completion()
+    }
   }
 
 }

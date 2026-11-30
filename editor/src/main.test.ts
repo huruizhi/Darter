@@ -308,7 +308,7 @@ it.each([
   };
   h.receive({ type: "loadDocument", requestID: "native-format-load", documentID: "native-format", revision: 0, text: raw });
   select();
-  h.receive({ type: "queryState", requestID: "native-format-target" });
+  h.receive({ type: "queryState", requestID: "native-format-target", verifyFormats: true });
   const target = h.sent.at(-1)!.state!;
   expect(target).toMatchObject({ selectionAnchor: prefix.length + 2, selectionHead: prefix.length,
     availableCommands: expect.arrayContaining([command]) });
@@ -351,7 +351,7 @@ async function bootFormatRegression(raw: string) {
     return h.sent.find(message => message.requestID === requestID);
   };
   receive("loadDocument", { text: raw });
-  const state = () => receive("queryState")!.state!;
+  const state = () => receive("queryState", { verifyFormats: true })!.state!;
   const select = (selector: string, anchor: number, head: number, headSelector = selector) => {
     const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
     view.focus();
@@ -529,6 +529,61 @@ it.each(["菜单桥接", "快捷键"])("%s 的同级标题保留 Setext 拼写�
   expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
 });
 
+it("通用查询和选区广播跳过格式证明，打开格式菜单才核验当前选区", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "canApplyFormat");
+  try {
+    h.receive({ type: "loadDocument", requestID: "load-format-availability", documentID: "format-availability", revision: 0,
+      text: "a\nb\n" });
+    const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    const text = editor.querySelector("p")!.firstChild!;
+    const select = (anchor: number, head: number) => {
+      editor.focus();
+      h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, text, head);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    select(1, 0);
+    h.receive({ type: "queryState", requestID: "state-without-formats", observeCommands: true });
+    expect(prove).not.toHaveBeenCalled();
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.arrayContaining(["find", "insertTable"]),
+    });
+    h.receive({ type: "queryState", requestID: "format-menu", verifyFormats: true });
+    expect(prove).toHaveBeenCalled();
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.arrayContaining(["formatBold", "formatInlineCode"]),
+    });
+    prove.mockClear();
+    select(2, 1);
+    await settle();
+    const moved = h.sent.filter(message => message.type === "commandsChanged").at(-1);
+    expect(moved).toMatchObject({ documentID: "format-availability", revision: 0,
+      availableCommands: expect.arrayContaining(["find", "insertTable"]) });
+    expect(moved!.availableCommands).not.toContain("formatInlineCode");
+    expect(prove).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "ordinary-moved-query" });
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      selectionAnchor: 2, selectionHead: 1,
+      availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+    });
+    expect(prove).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "lf-format-menu", verifyFormats: true });
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+    });
+    prove.mockClear();
+    select(3, 2);
+    h.receive({ type: "executeCommand", requestID: "single-format", documentID: "format-availability", revision: 0,
+      command: "formatBold", selectionAnchor: 3, selectionHead: 2 });
+    expect(prove).toHaveBeenCalledTimes(1);
+    expect(h.sent.find(message => message.requestID === "single-format")).toMatchObject({ type: "stateChanged",
+      state: { revision: 1, canUndo: true } });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
 it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async () => {
   const h = await bootMain();
   const raw = "中文正文\r\n";
@@ -550,7 +605,7 @@ it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async (
   const selection = h.dom.window.getSelection()!;
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
-  h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true });
+  h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true });
   expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining(["formatBold"]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });

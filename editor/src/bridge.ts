@@ -120,6 +120,7 @@ export type NativeCommand = PresentationCommand
       type: "queryState";
       requestID: string;
       observeCommands?: boolean;
+      verifyFormats?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -275,11 +276,15 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.observeCommands !== undefined && typeof value.observeCommands !== "boolean") {
         throw new Error("Invalid observeCommands");
       }
+      if (value.verifyFormats !== undefined && typeof value.verifyFormats !== "boolean") {
+        throw new Error("Invalid verifyFormats");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
         requestID,
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
+        ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
       };
     case "applyImageImport":
       return {

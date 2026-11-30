@@ -323,6 +323,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   func requestState(
+    verifyFormats: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -331,7 +332,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
     let requestID = UUID().uuidString
     stateRequests[requestID] = completion
-    sendImmediately(.queryState(requestID: requestID, observeCommands: true)) { [weak self] error in
+    sendImmediately(
+      .queryState(requestID: requestID, observeCommands: true, verifyFormats: verifyFormats)
+    ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
       else { return }
       callback(.failure(error))

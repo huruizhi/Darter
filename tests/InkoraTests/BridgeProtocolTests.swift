@@ -1,6 +1,18 @@
 import XCTest
 
 final class BridgeProtocolTests: XCTestCase {
+  func testOnlyExplicitStateQueriesRequestFormatProofs() throws {
+    let plain = BridgeNativeCommand.queryState(requestID: "plain", observeCommands: true)
+    let format = BridgeNativeCommand.queryState(requestID: "format", verifyFormats: true)
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    XCTAssertNil(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(plain)).verifyFormats)
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(format)).verifyFormats, true
+    )
+  }
+
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",

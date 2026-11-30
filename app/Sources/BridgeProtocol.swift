@@ -166,6 +166,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let rewrites: [BridgeImageRewrite]?
   let loadRequestID: String?
   let observeCommands: Bool?
+  let verifyFormats: Bool?
 
   init(
     protocolVersion: Int,
@@ -186,7 +187,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     imageOwnership: BridgeImageOwnershipProof? = nil,
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
-    observeCommands: Bool? = nil, loadRequestID: String? = nil
+    observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -208,6 +209,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.rewrites = rewrites
     self.observeCommands = observeCommands
     self.loadRequestID = loadRequestID
+    self.verifyFormats = verifyFormats
   }
 
   static func loadDocument(
@@ -307,7 +309,9 @@ struct BridgeNativeCommand: Codable, Equatable {
     )
   }
 
-  static func queryState(requestID: String, observeCommands: Bool = false) -> Self {
+  static func queryState(
+    requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false
+  ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
       type: .queryState,
@@ -324,7 +328,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: nil,
       descriptors: nil,
       rewrites: nil,
-      observeCommands: observeCommands ? true : nil
+      observeCommands: observeCommands ? true : nil,
+      verifyFormats: verifyFormats ? true : nil
     )
   }
 

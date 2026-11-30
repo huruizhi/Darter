@@ -101,6 +101,8 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 可选`observeCommands: true`由已安装新菜单的Native显式订阅。Web收到后才收起旧顶栏入口，并在资格变化时发送`commandsChanged`；未订阅的旧Native/Web组合继续保留原按钮，不广播新事件。Native ready后立即订阅，菜单展开及动作前仍重新采样。
 
+「格式」菜单展开时发送可选的 `verifyFormats: true`，为当前文档和有向选区验证格式项。普通查询和能力广播只携带当前编辑状态已有的格式证明。选区、原文或焦点使证明失效时，相关格式项禁用到下一次核验。执行格式动作时普通查询仍提供文档、修订和有向选区，Web 仅验证实际请求的格式操作。
+
 ### 图片命令
 
 `applyImageImport` 携带 document/revision、`documentEpoch`、asset UUID、已确定 URI、alt、可空 title、导入意图采样的 `selectionAnchor/selectionHead` 与单个 `darter-asset://resource/<uuid>` capability。selection 使用当前原文的 directed offsets；执行时 selection、document、revision 或 epoch 任一不匹配都拒绝，不迁移到当前光标。成功是一次正文/history/revision 事务；composition、源码 dirty draft、过期 revision 或无法证明 owner 时拒绝。

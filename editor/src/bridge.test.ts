@@ -9,6 +9,14 @@ import {
 } from "./bridge";
 
 describe("Bridge protocol v1 contracts", () => {
+  it("accepts an optional boolean for format-menu verification", () => {
+    const query = { protocolVersion: 1, type: "queryState", requestID: "format-menu" };
+    expect(decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: true })))
+      .toEqual({ ...query, verifyFormats: true });
+    expect(() => decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: "true" })))
+      .toThrow("Invalid verifyFormats");
+  });
+
   it("decodes loadDocument without changing Markdown bytes", () => {
     const markdown = "# 标题\r\n\r\nemoji: 🖋️";
 

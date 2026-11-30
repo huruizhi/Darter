@@ -684,7 +684,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view) return [];
     const { state } = view;
     if (this.provenFormats?.state === state) return this.provenFormats.commands;
-    if (!verifySource) return VISUAL_FORMAT_COMMANDS.filter(command => visualFormats[command](state));
+    if (!verifySource) return [];
     const commands = VISUAL_FORMAT_COMMANDS.filter(command =>
       withFormatProof(visualFormats[command], this.proveFormat)(state, undefined, view));
     this.provenFormats = { state, commands };

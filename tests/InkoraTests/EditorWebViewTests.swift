@@ -243,7 +243,7 @@ final class EditorWebViewTests: XCTestCase {
         document.dispatchEvent(new Event('selectionchange'));
       })()
       """)
-    try await waitForEditorCommand(.formatBold, enabled: true, in: controller)
+    await refreshMenu(format, using: menus, in: controller)
     XCTAssertTrue(controller.validateUserInterfaceItem(bold))
     controller.inkoraEditorAction(bold)
     _ = try await waitForJavaScriptValue(
@@ -292,7 +292,8 @@ final class EditorWebViewTests: XCTestCase {
     _ = try await waitForJavaScriptValue(
       in: webView, script: "document.querySelector('#editor p')?.textContent === '中文新正文'"
     ) { $0 as? Bool == true }
-    try await waitForEditorCommand(.formatHeading2, enabled: true, in: controller)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(heading))
     controller.inkoraEditorAction(heading)
     _ = try await waitForJavaScriptValue(
       in: webView, script: "document.querySelector('#editor h2')?.textContent === '中文新正文'"
@@ -318,6 +319,121 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), saved)
     reopened.close()
+  }
+
+  @MainActor
+  func testFormatMenuClearsProofAfterMovingToAnUnsupportedSelection() async throws {
+    let (document, controller, webView) = try await loadedEditor(initialText: "a\nb\n")
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let code = try XCTUnwrap(format.item(withTitle: "行内代码"))
+
+    try await selectFirstParagraph(in: webView, anchor: 1, head: 0)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(code))
+    try await selectFirstParagraph(in: webView, anchor: 2, head: 1)
+    try await waitForEditorCommand(.formatInlineCode, enabled: false, in: controller)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(code))
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, document.text)
+  }
+
+  @MainActor
+  func testScopedMenuQueriesAndActionsOnLargeChineseDocuments() async throws {
+    let mainMenu = NSMenu()
+    let edit = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: edit)
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let find = try XCTUnwrap(edit.item(withTitle: "查找…"))
+    let table = try XCTUnwrap(insert.item(withTitle: "表格"))
+    let bold = try XCTUnwrap(format.item(withTitle: "粗体"))
+    for bytes in [251_600, 370_000] {
+      let paragraph = String(repeating: "中文原文编辑格式", count: 4) + "\r\n\r\n"
+      let raw = String(repeating: paragraph, count: bytes / 100)
+      XCTAssertEqual(raw.utf8.count, bytes)
+      let (document, controller, webView) = try await loadedEditor(initialText: raw)
+      XCTAssertNil(webView.window)
+      let revision = document.bridgeRevision
+
+      @MainActor
+      func timed(_ name: String, _ action: () async throws -> Void) async rethrows {
+        let start = ContinuousClock.now
+        try await action()
+        let elapsed = start.duration(to: .now)
+        print("Format query \(bytes) B \(name) \(elapsed)")
+        XCTAssertLessThan(elapsed, .seconds(5), "\(name) \(bytes) B")
+      }
+
+      try await selectFirstParagraph(in: webView, anchor: 6, head: 2)
+      try await timed("find") {
+        await refreshMenu(edit, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(find))
+        XCTAssertFalse(controller.validateUserInterfaceItem(bold))
+        controller.inkoraEditorAction(find)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "document.activeElement.matches('.search-panel-query')"
+        ) { $0 as? Bool == true }
+      }
+      _ = try await webView.evaluateJavaScript(
+        "document.querySelector('.search-panel-close').click()")
+
+      try await selectFirstParagraph(in: webView, anchor: 9, head: 5)
+      try await timed("insert table dialog") {
+        await refreshMenu(insert, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(table))
+        XCTAssertFalse(controller.validateUserInterfaceItem(bold))
+        controller.inkoraEditorAction(table)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "!!document.querySelector('.inkora-table-size-dialog')"
+        ) { $0 as? Bool == true }
+      }
+      _ = try await webView.evaluateJavaScript(
+        "document.querySelector('.inkora-table-size-dialog').dispatchEvent(new Event('cancel', {cancelable: true}))"
+      )
+      XCTAssertEqual(document.bridgeRevision, revision)
+
+      try await selectFirstParagraph(in: webView, anchor: 6, head: 2)
+      await timed("format menu") {
+        await refreshMenu(format, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(bold))
+      }
+      try await timed("bold") {
+        controller.inkoraEditorAction(bold)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "document.querySelector('#editor strong')?.textContent === '原文编辑'"
+        ) { $0 as? Bool == true }
+      }
+      let committed = try await requestSnapshot(from: controller)
+      XCTAssertEqual(committed.revision, revision + 1)
+      XCTAssertEqual(committed.text, String(raw.prefix(2)) + "**原文编辑**" + String(raw.dropFirst(6)))
+    }
+  }
+
+  @MainActor
+  private func refreshMenu(
+    _ menu: NSMenu, using menus: EditorCommandMenus, in controller: EditorViewController
+  ) async {
+    await withCheckedContinuation { continuation in
+      menus.refreshCommands(in: menu, using: controller) { continuation.resume() }
+    }
+  }
+
+  @MainActor
+  private func selectFirstParagraph(in webView: WKWebView, anchor: Int, head: Int) async throws {
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const view = document.querySelector('#editor'); view.focus();
+        const text = view.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, \(anchor), text, \(head));
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
   }
 
   @MainActor

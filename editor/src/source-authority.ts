@@ -1629,6 +1629,10 @@ export class SourceAuthoritySession {
     trial.version = this.version;
     trial.preferredEol = this.preferredEol;
     trial.parsedSourceCache = this.parsedSourceCache;
+    const context = this.projectionContextCache;
+    if (context?.projection === this.projection) {
+      trial.projectionContextCache = { ...context, projection: trial.projection };
+    }
     return trial.dispatchTransaction(transaction) &&
       trial.currentRaw !== this.currentRaw && trial.saveEligible;
   }
@@ -1718,7 +1722,8 @@ export class SourceAuthoritySession {
             throw Error(`事务 PM ${position}/${side} 映射失败：${error instanceof Error ? error.message : String(error)}`);
           }
         }, this.preferredEol, context.ledger,
-        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined);
+        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined,
+        this.pendingMathFence === undefined ? raw => this.parseSource(raw) : undefined);
       attemptedRaw = plan.candidate;
       const target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);

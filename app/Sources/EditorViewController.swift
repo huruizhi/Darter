@@ -423,8 +423,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return responder.isDescendant(of: webView)
   }
 
-  func refreshEditorCommands(completion: @escaping () -> Void = {}) {
-    bridge?.requestState { _ in completion() }
+  func refreshEditorCommands(verifyFormats: Bool = false, completion: @escaping () -> Void = {}) {
+    bridge?.requestState(verifyFormats: verifyFormats) { _ in completion() }
   }
 
   func performEditorCommand(_ command: BridgeEditorCommand) {
@@ -433,14 +433,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command)
       return
     }
+    if command.isVisualFormat, !ownsEditorCommandFocus { return }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState { [weak self] result in
       guard let self, self.documentEpoch == epoch,
         case .success(let state) = result,
-        state.availableCommands?.contains(command) == true,
-        self.canPerformEditorCommand(command)
+        command.isVisualFormat
+          ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
+          : state.availableCommands?.contains(command) == true
+            && self.canPerformEditorCommand(command)
       else { return }
       if command == .insertImage {
         self.chooseImage(nil)
