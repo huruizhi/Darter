@@ -114,6 +114,46 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testViewMenuDisablesCommandsForADocumentWithoutAKeyWindow() async throws {
+    let document = InkoraDocument()
+    let type = "net.daringfireball.markdown"
+    let raw = "# 文档\r\n\r\n正文  \n"
+    try document.read(from: Data(raw.utf8), ofType: type)
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    let window = NSWindow(contentViewController: controller)
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    XCTAssertTrue(controller.view.window === window)
+    XCTAssertFalse(window.isVisible)
+    XCTAssertNil(NSApplication.shared.keyWindow)
+    _ = try await waitForSnapshot(from: controller)
+    controller.performEditorCommand(.splitMode)
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+    controller.performEditorCommand(.readingWidth760)
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        "document.querySelector('.editor-workspace').style.getPropertyValue('--writing-width')"
+    ) { $0 as? String == "760px" }
+
+    let menu = NSMenu()
+    let edit = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: menu, editMenu: edit)
+    let view = try XCTUnwrap(menu.item(withTitle: "显示")?.submenu)
+    for name in ["visualMode", "sourceMode", "splitMode", "readingWidth760", "readingWidth900"] {
+      let item = try XCTUnwrap(view.items.first { $0.representedObject as? String == name })
+      XCTAssertNil(item.target)
+      item.state = .on
+      XCTAssertFalse(controller.validateUserInterfaceItem(item), name)
+      XCTAssertEqual(item.state, .off, name)
+    }
+    let find = try XCTUnwrap(edit.items.first { $0.representedObject as? String == "find" })
+    XCTAssertTrue(controller.validateUserInterfaceItem(find))
+    XCTAssertEqual(try document.data(ofType: type), Data(raw.utf8))
+  }
+
+  @MainActor
   func testSplitPreviewPairsAndCompositionKeepTheNativeRevisionStableUntilApply() async throws {
     let raw = "# 原题\r\n\r\n公式 $x^2$\n"
     let document = InkoraDocument()
@@ -960,6 +1000,45 @@ final class EditorWebViewTests: XCTestCase {
       $0 as? String == "after"
     }
     try await waitForEditorCommand(.undo, enabled: true, in: controller)
+  }
+
+  @MainActor
+  func testQueuedViewCommandIsDiscardedAfterLosingWindowOwnership() throws {
+    var commands: [BridgeNativeCommand] = []
+    let delegate = RecordingBridgeDelegate()
+    let bridge = EditorBridge(
+      delegate: delegate,
+      evaluator: { script, completion in
+        if let command = try? decodeBridgeCommand(from: script), command.type == .executeCommand {
+          commands.append(command)
+        }
+        completion(nil)
+      })
+    bridge.loadDocument(documentID: "view", revision: 0, text: "正文")
+    bridge.receiveEditorEvent(readyEvent())
+    bridge.receiveEditorEvent(
+      stateEvent(documentID: "view", revision: 0, canUndo: false, canRedo: false))
+    var windowIsCurrent = true
+    var staleCommandCompleted = false
+    bridge.executeEditorCommand(.readingWidth760)
+    bridge.executeEditorCommand(
+      .sourceMode,
+      completion: { error in
+        guard case .staleRevision? = error as? EditorBridgeError else {
+          XCTFail("Expected the stale display command to be discarded")
+          return
+        }
+        staleCommandCompleted = true
+      }, isCurrent: { windowIsCurrent })
+    bridge.executeEditorCommand(.find)
+    XCTAssertEqual(commands.map(\.command), [.readingWidth760])
+    windowIsCurrent = false
+    let requestID = try XCTUnwrap(commands.first?.requestID)
+    bridge.receiveEditorEvent(
+      stateEvent(
+        requestID: requestID, documentID: "view", revision: 0, canUndo: false, canRedo: false))
+    XCTAssertTrue(staleCommandCompleted)
+    XCTAssertEqual(commands.map(\.command), [.readingWidth760, .find])
   }
 
   @MainActor

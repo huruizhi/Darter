@@ -413,10 +413,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     bridge?.requestState { _ in completion() }
   }
 
-  func performEditorCommand(_ command: BridgeEditorCommand) {
+  var isViewMenuTarget: Bool {
+    guard document != nil, isViewLoaded else { return false }
+    // A detached editor remains usable in hostless tests when there is no key window.
+    return view.window === NSApplication.shared.keyWindow
+  }
+
+  func performEditorCommand(_ command: BridgeEditorCommand, isCurrent: (() -> Bool)? = nil) {
+    guard isCurrent?() != false else { return }
     if command.isHistory {
       guard canPerformEditorCommand(command) else { return }
-      bridge?.executeEditorCommand(command)
+      bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
     // Cached menu validation is advisory. Revalidate on the same loaded document
@@ -424,6 +431,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let epoch = documentEpoch
     bridge?.requestState { [weak self] result in
       guard let self, self.documentEpoch == epoch,
+        isCurrent?() != false,
         case .success(let state) = result,
         state.availableCommands?.contains(command) == true,
         self.canPerformEditorCommand(command)
@@ -433,7 +441,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       } else {
         self.bridge?.executeEditorCommand(
           command,
-          selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead)
+          selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead,
+          isCurrent: isCurrent)
       }
     }
   }
@@ -445,7 +454,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let name = sender.representedObject as? String,
       let command = BridgeEditorCommand(rawValue: name)
     else { return }
-    performEditorCommand(command)
+    guard sender.menu is EditorViewMenu else {
+      performEditorCommand(command)
+      return
+    }
+    guard isViewMenuTarget else { return }
+    let window = view.window
+    performEditorCommand(
+      command,
+      isCurrent: { [weak self] in
+        guard let self, self.isViewMenuTarget else { return false }
+        return self.view.window === window
+      })
   }
 
   func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -457,6 +477,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         let name = menuItem.representedObject as? String,
         let command = BridgeEditorCommand(rawValue: name)
       else { return false }
+      if menuItem.menu is EditorViewMenu, !isViewMenuTarget {
+        menuItem.state = .off
+        return false
+      }
       let state = editorState.flatMap { $0.documentID == document?.bridgeDocumentID ? $0 : nil }
       let checked: Bool? =
         switch command {

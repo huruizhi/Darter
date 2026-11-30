@@ -130,6 +130,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let payload: MutationPayload
     let binding: (documentID: String, revision: Int)?
     let attempt: Int
+    let isCurrent: (() -> Bool)?
     let completion: (Error?) -> Void
   }
 
@@ -407,7 +408,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   func executeEditorCommand(
     _ command: BridgeEditorCommand,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
-    completion: @escaping (Error?) -> Void = { _ in }
+    completion: @escaping (Error?) -> Void = { _ in },
+    isCurrent: (() -> Bool)? = nil
   ) {
     if command == .insertTable {
       guard let selectionAnchor, let selectionHead else {
@@ -415,9 +417,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         return
       }
       enqueueMutation(
-        .tableInsertion(anchor: selectionAnchor, head: selectionHead), completion: completion)
+        .tableInsertion(anchor: selectionAnchor, head: selectionHead), isCurrent: isCurrent,
+        completion: completion)
     } else {
-      enqueueMutation(.editorCommand(command), completion: completion)
+      enqueueMutation(.editorCommand(command), isCurrent: isCurrent, completion: completion)
     }
   }
 
@@ -491,6 +494,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private func enqueueMutation(
     _ payload: MutationPayload,
     requiredBinding: (documentID: String, revision: Int)? = nil,
+    isCurrent: (() -> Bool)? = nil,
     completion: @escaping (Error?) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -517,6 +521,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         payload: payload,
         binding: requiredBinding ?? (payload.requiresStrictBinding ? (documentID, revision) : nil),
         attempt: 1,
+        isCurrent: isCurrent,
         completion: completion)
     )
     processNextEditorCommand()
@@ -763,6 +768,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             payload: activeEditorCommand.request.payload,
             binding: activeEditorCommand.request.binding,
             attempt: activeEditorCommand.request.attempt + 1,
+            isCurrent: activeEditorCommand.request.isCurrent,
             completion: activeEditorCommand.request.completion
           ),
           at: 0
@@ -826,6 +832,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
 
     let request = editorCommandQueue.removeFirst()
+    guard request.isCurrent?() != false else {
+      request.completion(EditorBridgeError.staleRevision)
+      processNextEditorCommand()
+      return
+    }
     let commandDocumentID = request.binding?.documentID ?? documentID
     let commandRevision = request.binding?.revision ?? revision
     let requestID = UUID().uuidString
