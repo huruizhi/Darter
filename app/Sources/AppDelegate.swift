@@ -10,9 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     application.run()
   }
 
+  private let applicationMenu = NSMenu()
   private var updateMenu: UpdateMenuController?
 
-  private func configureUpdates() {
+  private func makeUpdateMenu() -> UpdateMenuController {
     let preferences = UpdatePreferences(defaults: UserDefaults.standard)
     #if DEBUG
       let isDebug = true
@@ -38,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     configuration.httpCookieStorage = nil
     configuration.urlCredentialStorage = nil
     configuration.timeoutIntervalForResource = 30
-    updateMenu = UpdateMenuController(
+    return UpdateMenuController(
       service: UpdateService(preferences: preferences, driver: driver, unavailableReason: reason),
       releaseLookup: permitted && driver == nil
         ? ReleaseLookup(
@@ -66,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   )
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    // AppKit uses the first document controller created during launch as its shared instance.
+    _ = InkoraDocumentController()
     DocumentOpenHistory.shared.configure(
       defaults: LaunchDefaultsResolver.defaults(arguments: ProcessInfo.processInfo.arguments)
     )
@@ -74,8 +77,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    configureUpdates()
-    NSApplication.shared.mainMenu = makeMainMenu()
+    let updateMenu = makeUpdateMenu()
+    self.updateMenu = updateMenu
+    // Keep the installed menu tree: the Open Recent item already belongs to it.
+    let quitIndex =
+      applicationMenu.items.firstIndex {
+        $0.action == #selector(NSApplication.terminate(_:))
+      } ?? applicationMenu.numberOfItems
+    applicationMenu.insertItem(updateMenu.checkItem, at: quitIndex)
+    applicationMenu.insertItem(updateMenu.settingsItem, at: quitIndex + 1)
+    applicationMenu.insertItem(.separator(), at: quitIndex + 2)
     DispatchQueue.main.async { RecoveryCoordinator.shared.reviewDrafts() }
   }
 
@@ -122,17 +133,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     let applicationItem = NSMenuItem(title: "Darter", action: nil, keyEquivalent: "")
     mainMenu.addItem(applicationItem)
-    let applicationMenu = NSMenu()
     applicationMenu.addItem(
       withTitle: "About Darter",
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       keyEquivalent: ""
     )
-    applicationMenu.addItem(.separator())
-    if let updateMenu {
-      applicationMenu.addItem(updateMenu.checkItem)
-      applicationMenu.addItem(updateMenu.settingsItem)
-    }
     applicationMenu.addItem(.separator())
     applicationMenu.addItem(
       withTitle: "Quit Darter",
