@@ -36,7 +36,34 @@ export function setHeading(level: number): Command {
   if (!Number.isInteger(level) || level < 1 || level > 6) {
     throw new RangeError("Heading level must be an integer from 1 through 6");
   }
-  return setBlockType(inkoraSchema.nodes.heading, { level });
+  const heading = inkoraSchema.nodes.heading;
+  const attrs = { level, style: "atx" };
+  const hasLevel = (node: PMNode) => node.type === heading && node.attrs.level === level;
+  return (state, dispatch) => {
+    const { ranges } = state.selection;
+    if (!dispatch) {
+      return ranges.some(({ $from, $to }) => {
+        let applicable = false;
+        state.doc.nodesBetween($from.pos, $to.pos, (node, _pos, parent, index) => {
+          if (applicable) return false;
+          if (!node.isTextblock) return;
+          applicable = !hasLevel(node) &&
+            (node.type === heading || parent?.canReplaceWith(index, index + 1, heading) === true);
+          return false;
+        });
+        return applicable;
+      });
+    }
+    const tr = state.tr;
+    for (const { $from, $to } of ranges) {
+      // 同级标题沿用自己的属性，避免改写既有原文或生成空的历史项。
+      tr.setBlockType(tr.mapping.map($from.pos), tr.mapping.map($to.pos), heading,
+        node => hasLevel(node) ? node.attrs : attrs);
+    }
+    if (!tr.docChanged) return false;
+    dispatch(tr.scrollIntoView());
+    return true;
+  };
 }
 
 export const setParagraph: Command = setBlockType(inkoraSchema.nodes.paragraph);
