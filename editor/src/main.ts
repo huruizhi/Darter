@@ -1,8 +1,10 @@
 import {
   BRIDGE_PROTOCOL_VERSION,
+  commandBindsSelection,
   decodeNativeCommand,
   EditorProtocolSession,
   encodeEditorMessage,
+  isVisualFormatCommand,
   recoveryActionFor,
   type EditorMessage,
   type EditorCommand,
@@ -329,23 +331,25 @@ function availableEditorCommands(): EditorCommand[] {
   const current = runtime;
   if (!current || current.composing || searchPanel.isInputComposing || panel.isInputComposing ||
       (activeLinkEditor && composingLinkEditors.has(activeLinkEditor))) return [];
+  const status = current.status;
   if (current.blockSourceOpen) {
-    return current.status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
+    return status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
   }
   const commands: EditorCommand[] = ["find", "toggleOutline", "readingWidth760", "readingWidth900"];
   if (current.mode === "visual") commands.push("sourceMode");
   if (current.mode === "source") {
     commands.push("cancelSource");
-    if (!current.status.draftDirty) commands.push("visualMode");
-    if (current.status.draftDirty || (current.status.unresolved && !current.status.saveEligible)) {
+    if (!status.draftDirty) commands.push("visualMode");
+    if (status.draftDirty || (status.unresolved && !status.saveEligible)) {
       commands.push("applySource");
     }
   }
   if (current.auxiliaryInputFocused || searchPanel.ownsFocus || panel.ownsInputFocus || activeLinkEditor?.contains(document.activeElement)) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
-  if (current.status.canUndo) commands.push("undo");
-  if (current.status.canRedo) commands.push("redo");
+  if (status.canUndo) commands.push("undo");
+  if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
+  commands.push(...current.availableVisualFormats());
   return commands;
 }
 
@@ -364,9 +368,11 @@ function publishCommandAvailability(): void {
 for (const event of ["focusin", "focusout", "compositionstart", "compositionend"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
 }
+document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability));
 
 function performEditorAction(command: EditorCommand): boolean {
   if (!availableEditorCommands().includes(command)) return false;
+  if (isVisualFormatCommand(command)) return runtime?.applyVisualFormat(command) ?? false;
   let applied: boolean;
   switch (command) {
     case "sourceMode": closeLinkEditor(); applied = runtime!.enterSourceMode(); break;
@@ -989,7 +995,7 @@ window.darter = {
                 activeLinkEditor.contains(document.activeElement));
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
-                if (command.command === "insertTable" && (
+                if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
                   command.selectionHead !== runtime?.directedSelection.selectionHead
                 )) return false;
@@ -1002,6 +1008,7 @@ window.darter = {
           } finally {
             executingCommand = false;
             updateModeControls();
+            publishCommandAvailability();
           }
           break;
         case "queryState":
