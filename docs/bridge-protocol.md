@@ -1,11 +1,11 @@
 # Editor Bridge Protocol v1
 
-Inkora 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器。原生层拥有文件、窗口、保存和关闭决策；编辑器拥有文档模型、selection、history 与 composition。Bridge 不访问网络。
+Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器。原生层拥有文件、窗口、保存和关闭决策；编辑器拥有文档模型、selection、history 与 composition。Bridge 不访问网络。
 
 ## 传输与公共字段
 
-- Swift 通过 `window.inkora.receive(serializedJSON)` 发送命令。
-- 编辑器通过 `window.webkit.messageHandlers.inkora.postMessage(serializedJSON)` 发送事件。
+- Swift 通过 `window.darter.receive(serializedJSON)` 发送命令。
+- 编辑器通过 `window.webkit.messageHandlers.darter.postMessage(serializedJSON)` 发送事件。
 - 所有消息均为 UTF-8 JSON 字符串，且必须包含 `protocolVersion: 1` 和 `type`。
 - 每个 Native → Editor 命令必须带非空 `requestID`；同一编辑器会话内不得复用。
 - 文档相关命令携带非空 `documentID` 和非负、JavaScript safe integer `revision`。
@@ -103,7 +103,7 @@ Inkora 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 ### 图片命令
 
-`applyImageImport` 携带 document/revision、`documentEpoch`、asset UUID、已确定 URI、alt、可空 title、导入意图采样的 `selectionAnchor/selectionHead` 与单个 `inkora-asset://resource/<uuid>` capability。selection 使用当前原文的 directed offsets；执行时 selection、document、revision 或 epoch 任一不匹配都拒绝，不迁移到当前光标。成功是一次正文/history/revision 事务；composition、源码 dirty draft、过期 revision 或无法证明 owner 时拒绝。
+`applyImageImport` 携带 document/revision、`documentEpoch`、asset UUID、已确定 URI、alt、可空 title、导入意图采样的 `selectionAnchor/selectionHead` 与单个 `darter-asset://resource/<uuid>` capability。selection 使用当前原文的 directed offsets；执行时 selection、document、revision 或 epoch 任一不匹配都拒绝，不迁移到当前光标。成功是一次正文/history/revision 事务；composition、源码 dirty draft、过期 revision 或无法证明 owner 时拒绝。
 
 `setImageDescriptors` 携带同一 document epoch 的 descriptor 数组和完整 `imageOwnership` proof。状态限定为 `ready/missing/denied/unsupported/error/pending`；只有 ready 必须且只能带 capability URL。Native 在读取或注册前重新捕获当前 proof，且只生成 proof owner 中的 descriptor；命令固定到 proof 的 document/revision/raw/有序 URI。Web 在 ack 前再次核对当前 accepted raw、完整 owner 数组和 composition 状态，缺 proof 或任一不一致均拒绝。ready capability 先以不可读取的 provisional 状态注册，Web ack 入队后才提交为 live；拒绝、超时、跨 load/epoch 或迟到 ack 全部回滚。descriptor ack 先于 NodeView 副作用；命令不改变正文、dirty、revision、selection 或 history。
 
@@ -226,7 +226,7 @@ v1 不兼容 v0。映射如下：
 
 ## 标题元数据与范围定位（additive v1）
 
-`setDocumentTitle` 与 `revealRange` 均通过既有 `window.inkora.receive` 入口，
+`setDocumentTitle` 与 `revealRange` 均通过既有 `window.darter.receive` 入口，
 包含 `protocolVersion: 1`、唯一非空 `requestID`、当前 `documentID/revision`，以及
 `loadRequestID`：Web 最近一次**接受**的 `loadDocument.requestID`。同一文档以相同
 revision 重载后，旧 load 身份仍失效。Native 仅在该 load 的 `stateChanged` 确认后发起。
@@ -248,7 +248,7 @@ Web 先消费 requestID，校验 doc/revision/load/range/composition/草稿/未�
 
 ## 文件夹 UI 通道的限定例外
 
-`inkoraSidebar` 是目录 capability 与索引展示的专用 UI 通道，唯一允许的动作为
+`darterSidebar` 是目录 capability 与索引展示的专用 UI 通道，唯一允许的动作为
 ready/chooseFolder/refresh/search/open/cancelSearch，及其 ready/catalog/search/invalidated/error/cancelled 回复。
 它不承载**当前文档全文、正文事务或保存真值**，不得用于替代 Editor Bridge。
 目录摘要和搜索命中片段来自显式授权目录，不能当作当前已接受原文或保存依据。
@@ -268,7 +268,7 @@ context、catalog 与不透明 file/hit 身份；Web 按当前 document/context/
 
 ## 标题栏拖动布局事件（INK-FIX-164）
 
-`titlebarLayout` 沿用 `inkora` JSON 字符串通道与主框架、本地 origin 校验，
+`titlebarLayout` 沿用 `darter` JSON 字符串通道与主框架、本地 origin 校验，
 仅传递 UI 几何，不进入文档 revision、保存、selection 或历史协议。
 发送方是原生安装的离线 `WKUserScript`，在标题行/工具尺寸、窗口尺寸及侧栏阶段变化时更新。
 字段为 `protocolVersion:1`、`type:"titlebarLayout"`，以及 CSS viewport 点数

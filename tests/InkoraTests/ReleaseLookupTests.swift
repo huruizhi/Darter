@@ -337,6 +337,23 @@ final class ReleaseLookupTests: XCTestCase {
     let valid = try JSONSerialization.data(withJSONObject: info)
     XCTAssertEqual(
       try ReleaseLookup.build(metadata: valid, tag: tag, prerelease: true, assetURLs: [url]), 10)
+    for (schema, bundleIdentifier) in [
+      ("darter.release.v1", "com.huruizhi.Inkora"),
+      ("inkora.release.v1", "com.huruizhi.Darter"),
+    ] {
+      var mismatched = info
+      mismatched["schema"] = schema
+      mismatched["bundleIdentifier"] = bundleIdentifier
+      let metadata = try JSONSerialization.data(withJSONObject: mismatched)
+      XCTAssertThrowsError(
+        try ReleaseLookup.build(metadata: metadata, tag: tag, prerelease: true, assetURLs: [url]),
+        "\(schema) must reject \(bundleIdentifier)"
+      ) { error in
+        guard case ReleaseLookupError.unverifiable = error else {
+          return XCTFail("Expected unverifiable, got \(error)")
+        }
+      }
+    }
     XCTAssertThrowsError(
       try ReleaseLookup.build(metadata: valid, tag: tag, prerelease: true, assetURLs: []))
     let obsoleteURL = "https://github.com/huruizhi/Inkora/releases/download/\(tag)/Darter.zip"
