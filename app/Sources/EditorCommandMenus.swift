@@ -54,6 +54,15 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     // A nil target follows the active document window's responder chain.
   }
 
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    let action = #selector(EditorViewController.inkoraEditorAction(_:))
+    // Without a document responder, AppKit disables the items without validating their marks.
+    guard !(NSApplication.shared.target(forAction: action) is EditorViewController) else { return }
+    for item in menu.items where item.action == action && item.state != .off {
+      item.state = .off
+    }
+  }
+
   func menuWillOpen(_ menu: NSMenu) {
     guard
       let controller = NSApplication.shared.target(

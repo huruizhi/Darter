@@ -5,6 +5,7 @@ export const EDITOR_COMMANDS = [
   "insertTable", "insertImage", "find", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
+export type EditorViewMode = "visual" | "source" | "split";
 export type EditorErrorCode =
   | "invalid_message"
   | "unsupported_version"
@@ -25,6 +26,7 @@ export interface EditorState {
   selectionHead?: number;
   availableCommands?: EditorCommand[];
   readingWidth?: 760 | 900;
+  viewMode?: EditorViewMode;
 }
 
 export interface EditableState {
@@ -144,7 +146,7 @@ export type EditorMessage =
   | { protocolVersion: 1; type: "presentationApplied"; requestID: string;
       documentID: string; revision: number; loadRequestID: string; outcome: "applied" | "sourceChoice" }
   | { protocolVersion: 1; type: "commandsChanged"; documentID: string; revision: number;
-      availableCommands: EditorCommand[]; readingWidth: 760 | 900 }
+      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode }
   | { protocolVersion: 1; type: "ready" }
   | {
       protocolVersion: 1;

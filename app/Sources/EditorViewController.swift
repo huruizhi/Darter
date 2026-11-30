@@ -457,24 +457,32 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         let name = menuItem.representedObject as? String,
         let command = BridgeEditorCommand(rawValue: name)
       else { return false }
-      if command == .readingWidth760 || command == .readingWidth900 {
-        let width = command == .readingWidth760 ? 760 : 900
-        menuItem.state = editorState?.readingWidth == width ? .on : .off
-      }
+      let state = editorState.flatMap { $0.documentID == document?.bridgeDocumentID ? $0 : nil }
+      let checked: Bool? =
+        switch command {
+        case .visualMode: state?.viewMode == .visual
+        case .sourceMode: state?.viewMode == .source
+        case .splitMode: state?.viewMode == .split
+        case .readingWidth760: state?.readingWidth == 760
+        case .readingWidth900: state?.readingWidth == 900
+        default: nil
+        }
+      if let checked { menuItem.state = checked ? .on : .off }
       return canPerformEditorCommand(command)
     default: return true
     }
   }
 
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?
   ) {
     guard let state = editorState else { return }
     editorState = BridgeEditorState(
       documentID: state.documentID, revision: state.revision,
       dirty: state.dirty, canUndo: state.canUndo, canRedo: state.canRedo,
       selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead,
-      availableCommands: commands, readingWidth: readingWidth)
+      availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode)
     NSApplication.shared.mainMenu?.update()
   }
 

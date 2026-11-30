@@ -37,6 +37,10 @@ enum BridgeEditorCommand: String, Codable {
   var isHistory: Bool { self == .undo || self == .redo }
 }
 
+enum BridgeEditorViewMode: String, Codable {
+  case visual, source, split
+}
+
 enum BridgeImageStatus: String, Codable {
   case ready
   case missing
@@ -112,11 +116,13 @@ struct BridgeEditorState: Codable, Equatable {
   let selectionHead: Int?
   let availableCommands: [BridgeEditorCommand]?
   let readingWidth: Int?
+  let viewMode: BridgeEditorViewMode?
 
   init(
     documentID: String, revision: Int, dirty: Bool, canUndo: Bool, canRedo: Bool,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
-    availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil
+    availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
+    viewMode: BridgeEditorViewMode? = nil
   ) {
     self.documentID = documentID
     self.revision = revision
@@ -127,6 +133,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.selectionHead = selectionHead
     self.availableCommands = availableCommands
     self.readingWidth = readingWidth
+    self.viewMode = viewMode
   }
 }
 
@@ -559,6 +566,7 @@ struct BridgeEditorEvent: Codable, Equatable {
   let imageOwnership: BridgeImageOwnershipProof?
   let availableCommands: [BridgeEditorCommand]?
   let readingWidth: Int?
+  let viewMode: BridgeEditorViewMode?
   let loadRequestID: String?
   let outcome: String?
 
@@ -576,6 +584,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     href: String? = nil,
     imageOwnership: BridgeImageOwnershipProof? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
+    viewMode: BridgeEditorViewMode? = nil,
     loadRequestID: String? = nil, outcome: String? = nil
   ) {
     self.protocolVersion = protocolVersion
@@ -592,6 +601,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     self.imageOwnership = imageOwnership
     self.availableCommands = availableCommands
     self.readingWidth = readingWidth
+    self.viewMode = viewMode
     self.loadRequestID = loadRequestID
     self.outcome = outcome
   }

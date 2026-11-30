@@ -4,7 +4,8 @@ import WebKit
 @MainActor
 protocol EditorBridgeDelegate: AnyObject {
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int)
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?)
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge)
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error)
@@ -18,7 +19,8 @@ protocol EditorBridgeDelegate: AnyObject {
 
 extension EditorBridgeDelegate {
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?
   ) {}
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
@@ -577,7 +579,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         editorEvent.revision == revisionTracker.latestRevision,
         let commands = editorEvent.availableCommands, let width = editorEvent.readingWidth
       else { return }
-      delegate?.editorBridge(self, didChangeCommands: commands, readingWidth: width)
+      delegate?.editorBridge(
+        self, didChangeCommands: commands, readingWidth: width, viewMode: editorEvent.viewMode)
     case .ready:
       completeReadyHandshake()
     case .stateChanged:
