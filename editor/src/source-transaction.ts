@@ -8,7 +8,7 @@ import { parse } from './source-document';
 import { buildSourceLedger, type SourceLedger } from './source-ledger';
 import { listGapProjection, sameListContent } from './list-gap-projection';
 
-import { applyNativePatches, eolForLine, type NativeRange, type NativePatch, type NativePlan, type LegacyNativePlan, type NativeAnchor, type SourcePosition } from './native-source-edit';
+import { applyNativePatches, eolForLine, RejectedNativeEdit, type NativeRange, type NativePatch, type NativePlan, type LegacyNativePlan, type NativeAnchor, type SourcePosition } from './native-source-edit';
 export { applyNativePatches } from './native-source-edit';
 export type { NativeRange, NativePatch, NativePlan, NativeAnchor } from './native-source-edit';
 
@@ -131,21 +131,46 @@ function replaceAllSelectedTextPlan(source: string, state: EditorState, tr: Tran
       !replacement.firstChild?.isText || !tr.selection.empty ||
       tr.selection.head !== 1 + replacement.content.size) return null;
 
-  const from = position(step.from, 'from');
-  const firstTextEnd = position(first.size - 1, 'to');
   const to = last.end;
-  if (from < first.start || firstTextEnd < from || firstTextEnd > first.end || first.end > to) return null;
+  const block = ledger.blocks[0];
+  if (!block || block.range.start !== first.start || block.range.end !== first.end || first.end > to) return null;
+  const text = replacement.textContent;
+  const code = original.type.name === 'code_block';
+  const prefix = block.spans.find(span => span.role === 'block-prefix' && span.sourceStart === first.start);
+  const from = code || original.content.size === 0 ? position(step.from, 'from') : prefix?.sourceEnd ?? first.start;
+  const blockSuffix = block.spans.find(span => span.role === 'block-suffix' && span.sourceEnd === first.end);
+  const setextSuffix = original.attrs.style === 'setext'
+    ? /[\t ]*(?:\r\n|\n) {0,3}(?:=+|-+)[\t ]*$/.exec(source.slice(first.start, first.end))?.[0] : undefined;
+  const suffixStart = code ? position(first.size - 1, 'to') : blockSuffix?.sourceStart ?? first.end;
+  if (from < first.start || suffixStart < from || suffixStart > first.end) return null;
+  const suffix = setextSuffix ?? source.slice(suffixStart, first.end);
+
+  // A visual Select All includes the old inline delimiters. Keep only block
+  // syntax, and encode the marks that WebKit actually carried to the new text.
+  let marks: Array<{ open: string; close: string }>;
+  try {
+    marks = replacement.firstChild.marks.map(mark => markDelimiters(mark.toJSON(), text));
+  } catch (error) {
+    const candidate = applyNativePatches(source, [{ from, to, insert: text + suffix }]);
+    throw new RejectedNativeEdit(error instanceof Error ? error.message : String(error), candidate);
+  }
+  const opening = marks.map(mark => mark.open).join('');
+  const closing = marks.reverse().map(mark => mark.close).join('');
+  const patches = [{ from, to, insert: opening + text + closing + suffix }];
+  const candidate = applyNativePatches(source, patches);
   if (ledger.spans.some(span => span.syntax.startsWith('definition-') &&
       span.sourceStart < to && span.sourceEnd > from)) {
-    throw Error('选区跨越不可见的引用定义；请在源码中显式改写');
+    throw new RejectedNativeEdit('选区跨越不可见的引用定义；请在源码中显式改写', candidate);
   }
-  const text = replacement.textContent;
-  // Keep the first block's surviving syntax and the final owner's untouched EOL.
-  const patches = [{ from, to, insert: text + source.slice(firstTextEnd, first.end) }];
-  const candidate = applyNativePatches(source, patches);
-  const parsed = parse(candidate);
-  if (parsed.issues.length || !parsed.doc.eq(tr.doc)) return null;
-  return { patches, candidate, kind: 'text', sourceCaret: from + text.length };
+  try {
+    const parsed = parse(candidate);
+    if (!parsed.issues.length && parsed.doc.eq(tr.doc)) {
+      return { patches, candidate, kind: 'text', sourceCaret: from + opening.length + text.length };
+    }
+  } catch {
+    // Keep the candidate for repair even when its projection cannot be built.
+  }
+  throw new RejectedNativeEdit('全选替换的候选无法精确重解析；请在源码中修复', candidate);
 }
 
 function onlyEmptyParagraph(state: EditorState): boolean {

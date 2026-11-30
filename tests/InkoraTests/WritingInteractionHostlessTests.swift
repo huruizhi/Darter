@@ -30,6 +30,19 @@ final class WritingInteractionHostlessTests: XCTestCase {
       try keys(Array("eyboard saved").map(String.init), in: web)
       XCTAssertEqual(try snapshot(controller), "# keyboard saved ###\r\n")
     }
+
+    for (original, expected) in [
+      ("# Start **tail** ###\n\n- First item\n- Second item\n", "# k ###\n"),
+      ("# **Acceptance** tail ###\n\n- First item\n- Second item\n", "# k ###\n"),
+    ] {
+      try withEditor(original) { controller, web in
+        XCTAssertTrue(try XCTUnwrap(web.window).makeFirstResponder(web))
+        try focus("#editor h1", atStart: true, in: web)
+        XCTAssertEqual(try js("document.execCommand('selectAll')", in: web) as? Bool, true)
+        try keys(["k"], in: web)
+        XCTAssertEqual(try snapshot(controller), expected)
+      }
+    }
   }
 
   @MainActor
