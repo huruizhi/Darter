@@ -1,5 +1,6 @@
 import { JSDOM } from "jsdom";
-import { NodeSelection, TextSelection } from "prosemirror-state";
+import { Fragment, Slice } from "prosemirror-model";
+import { NodeSelection, Selection, TextSelection } from "prosemirror-state";
 import { splitBlock } from "prosemirror-commands";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -61,6 +62,26 @@ function createRuntime(raw: string, options: EditorRuntimeOptions = {}): {
 }
 
 describe("production source authority runtime", () => {
+  it.each([
+    ["# **Acceptance** tail ###\n\n- First\n- Second\n", "k", true, true, "# **k** ###\n"],
+    ["# Acceptance\n\n[ref]: /url\n\n- First\n- Second\n", "k", false, false, "# k\n"],
+    ["# Acceptance\n\n- First\n- Second\n", " ", false, false, "#  \n"],
+  ])("keeps the accepted source and native select-all input auditable (%j)", (raw, typed, bold, accepted, candidate) => {
+    const session = new SourceAuthoritySession(raw);
+    const { doc } = session.state;
+    const selected = TextSelection.create(doc, 1, Selection.atEnd(doc).to);
+    expect(session.dispatch(session.state.tr.setSelection(selected))).toBe(true);
+    const marks = bold ? [doc.type.schema.marks.strong.create()] : [];
+    const first = doc.firstChild!.copy(Fragment.from(doc.type.schema.text(typed, marks)));
+    const transaction = session.state.tr.replace(1, doc.content.size, new Slice(Fragment.from(first), 1, 0));
+    transaction.setSelection(TextSelection.create(transaction.doc, 1 + typed.length));
+
+    expect(session.dispatch(transaction)).toBe(accepted);
+    expect(session.currentRaw).toBe(accepted ? candidate : raw);
+    expect(session.saveEligible).toBe(accepted);
+    expect(session.unresolvedIntent?.raw).toBe(accepted ? undefined : candidate);
+  });
+
   it("captures canonical image owners from the accepted semantic projection", () => {
     const protectedRaw = [
       "    ![code](Old.assets/missing-code.png)",

@@ -11,7 +11,7 @@ import {
   type SourceRange,
 } from "./source-ledger";
 import { applyNativePatches, planNativeTransaction, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
-import type { NativePlacement } from './native-source-edit';
+import { RejectedNativeEdit, type NativePlacement } from './native-source-edit';
 import { createInkoraProjectionState, type EditorStateOptions } from "./editor-session";
 import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
@@ -1785,7 +1785,8 @@ export class SourceAuthoritySession {
     } catch (error) {
       this.restore(before);
       this.diagnostic = error instanceof Error ? error.message : String(error);
-      this.unresolvedIntent = { description: this.diagnostic, raw: attemptedRaw };
+      this.unresolvedIntent = { description: this.diagnostic,
+        raw: error instanceof RejectedNativeEdit ? error.candidate : attemptedRaw };
       if (compositionId !== undefined) this.compactComposition();
       return false;
     }

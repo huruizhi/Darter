@@ -32,6 +32,12 @@ export type LegacyNativePlan = NativePlan & { resolvePlacement?: never };
 
 export type SourcePosition = (position: number, side?: 'from' | 'to' | 'any') => number;
 
+export class RejectedNativeEdit extends Error {
+  constructor(message: string, readonly candidate: string) {
+    super(message);
+  }
+}
+
 export function applyNativePatches(source: string, patches: readonly NativePatch[]): string {
   let candidate = source;
   for (const patch of [...patches].sort((a, b) => b.from - a.from)) {
