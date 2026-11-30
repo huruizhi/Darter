@@ -386,6 +386,34 @@ async function bootFormatRegression(raw: string) {
   return { state, select, execute, format, replaceSelectedText, snapshot };
 }
 
+it("长文换到含链接和标记的段落后重新验证格式", async () => {
+  const prefix = "中文正文\r\n\r\n".repeat(180);
+  const tail = "[链接](https://example.com)与 __标记__\r\n续行\n\na\nb\n";
+  const raw = prefix + tail;
+  const h = await bootFormatRegression(raw);
+  h.select("p", 4, 0);
+  expect(h.state()).toMatchObject({ availableCommands: expect.arrayContaining(["formatBold", "formatInlineCode"]) });
+  h.select("p:nth-last-child(2) strong", 2, 0);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: raw.indexOf("标记") + 2,
+    selectionHead: raw.indexOf("标记"),
+    availableCommands: expect.arrayContaining(["formatBold"]),
+  });
+  expect(h.execute("formatBold")).toMatchObject({ type: "stateChanged", state: { revision: 1, canUndo: true } });
+  const changed = prefix + tail.replace("__标记__", "标记");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw });
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
+  h.select("p:last-child", 2, 1);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: changed.lastIndexOf("b\n"),
+    selectionHead: changed.lastIndexOf("a\nb\n") + 1,
+    availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+  });
+});
+
 describe.each(["菜单桥接", "快捷键"])("%s 按原文补丁能力校验格式", via => {
   it.each([
     { raw: "## 标题\r\n\r\n正文\r\n", anchorBlock: "p", headBlock: "h2", level: 2, offsets: [10, 4] },
@@ -582,34 +610,6 @@ it("通用查询和选区广播跳过格式证明，打开格式菜单才核验�
   } finally {
     prove.mockRestore();
   }
-});
-
-it("长文换到含链接和标记的段落后重新验证格式", async () => {
-  const prefix = "中文正文\r\n\r\n".repeat(180);
-  const tail = "[链接](https://example.com)与 __标记__\r\n续行\n\na\nb\n";
-  const raw = prefix + tail;
-  const h = await bootFormatRegression(raw);
-  h.select("p", 4, 0);
-  expect(h.state()).toMatchObject({ availableCommands: expect.arrayContaining(["formatBold", "formatInlineCode"]) });
-  h.select("p:nth-last-child(2) strong", 2, 0);
-  expect(h.state()).toMatchObject({
-    selectionAnchor: raw.indexOf("标记") + 2,
-    selectionHead: raw.indexOf("标记"),
-    availableCommands: expect.arrayContaining(["formatBold"]),
-  });
-  expect(h.execute("formatBold")).toMatchObject({ type: "stateChanged", state: { revision: 1, canUndo: true } });
-  const changed = prefix + tail.replace("__标记__", "标记");
-  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
-  h.execute("undo");
-  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw });
-  h.execute("redo");
-  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
-  h.select("p:last-child", 2, 1);
-  expect(h.state()).toMatchObject({
-    selectionAnchor: changed.lastIndexOf("b\n"),
-    selectionHead: changed.lastIndexOf("a\nb\n") + 1,
-    availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
-  });
 });
 
 it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async () => {
