@@ -62,6 +62,20 @@ function createRuntime(raw: string, options: EditorRuntimeOptions = {}): {
 }
 
 describe("production source authority runtime", () => {
+  it("replaces a native full selection ending inside a nested list and keeps undo", () => {
+    const original = "# Acceptance\n\n中文 Markdown\n\n- First item\n- Second item\n";
+    const session = new SourceAuthoritySession(original);
+    const { doc } = session.state;
+    const selected = TextSelection.create(doc, 1, Selection.atEnd(doc).to);
+    expect(session.dispatch(session.state.tr.setSelection(selected))).toBe(true);
+
+    expect(session.nativeType("k")).toBe(true);
+    expect(session.currentRaw).toBe("# k\n");
+    expect(session.saveEligible).toBe(true);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(original);
+  });
+
   it.each([
     ["# **Acceptance** tail ###\n\n- First\n- Second\n", "k", true, true, "# **k** ###\n"],
     ["# Acceptance\n\n[ref]: /url\n\n- First\n- Second\n", "k", false, false, "# k\n"],
