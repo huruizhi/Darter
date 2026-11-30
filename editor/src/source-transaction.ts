@@ -119,9 +119,14 @@ function replaceAllSelectedTextPlan(source: string, state: EditorState, tr: Tran
   const { selection } = state;
   const first = ranges[0], last = ranges.at(-1);
   const original = state.doc.firstChild, replacement = tr.doc.firstChild;
+  // Fitting typed text over a selection ending in a nested block can produce
+  // ReplaceAroundStep with an empty gap at the selection's last text position.
+  const replacesSelection = step?.stepType === 'replace' ||
+    (step?.stepType === 'replaceAround' && step.gapFrom === selection.to &&
+      step.gapTo === selection.to && step.insert === replacement?.content.size);
   // WebKit can keep the first textblock open and replace the rest through
   // the document boundary when typing over its native Select All range.
-  if (!ledger || !first || !last || tr.steps.length !== 1 || step?.stepType !== 'replace' ||
+  if (!ledger || !first || !last || tr.steps.length !== 1 || !replacesSelection ||
       step.structure || step.slice?.openStart !== 1 || step.slice.openEnd ||
       first === last || first.pos !== 0 || last.pos + last.size !== state.doc.content.size ||
       selection.empty || selection.from !== 1 || selection.to !== Selection.atEnd(state.doc).to ||
