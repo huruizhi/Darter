@@ -11,6 +11,31 @@ function setup() {
   return { connection, receive, sent, catalogs, results, errors, resets: () => resets, changeDocument: () => { binding = { documentID: "other", revision: 0 }; } };
 }
 describe("侧栏请求代际", () => {
+  it("原生通道断开时提示在 Darter 应用中使用文件夹侧栏", () => {
+    const errors: string[] = [];
+    let readyRequestID: string | undefined;
+    const connection = new SidebarConnection({
+      binding: () => ({ documentID: "doc", revision: 1 }),
+      send: serialized => {
+        const request = JSON.parse(serialized);
+        if (request.action !== "ready") return false;
+        readyRequestID = request.requestID;
+        return true;
+      },
+      catalog: () => {},
+      result: () => {},
+      error: message => errors.push(message),
+    });
+
+    connection.connect();
+    connection.receive(JSON.stringify({
+      kind: "ready", documentID: "doc", contextID: "ctx", requestID: readyRequestID,
+    }));
+    connection.perform({ type: "chooseFolder" });
+
+    expect(errors).toEqual(["请在Darter应用中使用文件夹侧栏。"]);
+  });
+
   it("只接受最新query/选项响应；错误请求和旧catalog不可触发打开", () => {
     const s = setup(); s.connection.perform({ type: "search", catalogID: "cat", query: "a", options }); const old = s.sent.at(-1)!;
     s.connection.perform({ type: "search", catalogID: "cat", query: "a", options: { ...options, regularExpression: true } }); const current = s.sent.at(-1)!;

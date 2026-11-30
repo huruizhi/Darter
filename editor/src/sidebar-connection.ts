@@ -105,7 +105,7 @@ export class SidebarConnection {
     const binding = this.options.binding();
     if (!binding) return;
     if (!this.options.send(JSON.stringify({ ...binding, ...value })) && value.action !== "ready") {
-      this.options.error("请在Inkora应用中使用文件夹侧栏。");
+      this.options.error("请在Darter应用中使用文件夹侧栏。");
     }
   }
 }

@@ -55,7 +55,7 @@ export class DocumentAnalysisPanel {
     private readonly canToggle: () => boolean = () => true,
     toolbarParent?: HTMLElement,
     onLibraryAction: (action: SidebarLibraryAction) => void = () => {
-      this.library.showError("请在Inkora应用中打开侧栏文件夹。");
+      this.library.showError("请在Darter应用中打开侧栏文件夹。");
     },
   ) {
     const root = document.createElement("aside");

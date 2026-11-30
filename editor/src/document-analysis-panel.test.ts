@@ -225,6 +225,21 @@ describe("DocumentAnalysisPanel：真实分析 + 真实 DOM", () => {
 });
 
 describe("侧栏真实交互", () => {
+  it("没有原生宿主时提示在 Darter 应用中打开侧栏文件夹", () => {
+    const { parent } = stubDom();
+    const panel = new DocumentAnalysisPanel(parent);
+    try {
+      panel.setCollapsed(false);
+      panel.element.querySelector<HTMLButtonElement>(".sidebar-view-toggle")!.click();
+      panel.element.querySelector<HTMLButtonElement>('[aria-label="打开侧栏文件夹"]')!.click();
+
+      expect(panel.element.querySelector('[role="status"]')?.textContent)
+        .toBe("请在Darter应用中打开侧栏文件夹。");
+    } finally {
+      panel.destroy();
+    }
+  });
+
   it("整个侧栏开关在大纲、文档列表和文件搜索中使用当前上下文文案", () => {
     const { parent } = stubDom();
     const panel = new DocumentAnalysisPanel(parent);
