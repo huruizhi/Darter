@@ -704,18 +704,22 @@ function parseDefinitions(source: string, accepted: readonly ReferenceLineRange[
   return definitions;
 }
 
-function projectionUnitsFor(doc: PMNode, range: Range): ProjectionUnit[] {
-  const leaves: ProjectionUnit[] = [];
-  doc.nodesBetween(range.pos, range.pos + range.size, (node, pos) => {
-    if (node.isText && node.text) leaves.push({ start: pos, end: pos + node.text.length, text: node.text, marks: node.marks as TextLeaf['marks'] });
-    else if (node.isAtom && !node.isText) leaves.push({
-      start: pos,
-      end: pos + node.nodeSize,
-      atom: node.type.name,
-      attrs: node.attrs,
-      marks: node.marks as TextLeaf['marks'],
-    });
+type VisitRange = (visitor: (node: PMNode, pos: number) => void) => void;
+
+function appendProjectionUnit(leaves: ProjectionUnit[], node: PMNode, pos: number): void {
+  if (node.isText && node.text) leaves.push({ start: pos, end: pos + node.text.length, text: node.text, marks: node.marks as TextLeaf['marks'] });
+  else if (node.isAtom && !node.isText) leaves.push({
+    start: pos,
+    end: pos + node.nodeSize,
+    atom: node.type.name,
+    attrs: node.attrs,
+    marks: node.marks as TextLeaf['marks'],
   });
+}
+
+function projectionUnitsFor(visit: VisitRange): ProjectionUnit[] {
+  const leaves: ProjectionUnit[] = [];
+  visit((node, pos) => appendProjectionUnit(leaves, node, pos));
   return leaves;
 }
 
@@ -794,7 +798,6 @@ function mapTableNode(
   physical: ReturnType<typeof lineTable>,
   table: PMNode,
   tablePos: number,
-  pmDoc: PMNode,
   state: ScanState,
 ): void {
   if (table.type.name !== "table") throw Error("table 范围未对应 table 节点");
@@ -804,9 +807,9 @@ function mapTableNode(
   if (physical.length < 2) throw Error("table 缺少分隔行");
   const sourceRows = [physical[0], ...physical.slice(2)];
   const modelCells: Array<{ pos: number; node: PMNode }> = [];
-  pmDoc.nodesBetween(tablePos, tablePos + table.nodeSize, (node, pos) => {
+  table.descendants((node, pos) => {
     if (node.type.name === "table_header" || node.type.name === "table_cell") {
-      modelCells.push({ pos: pos + 1, node });
+      modelCells.push({ pos: tablePos + pos + 2, node });
     }
   });
   const expectedCells = sourceRows.length * columns;
@@ -870,6 +873,8 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
       expectation: LinkExpectation;
       blockSource: SourceRange;
     }> = [];
+    const rootNodes = new Map<number, PMNode>();
+    pmDoc.forEach((node, pos) => rootNodes.set(pos, node));
     let ownerSerial = 0;
     for (const [rangeIndex, range] of ranges.entries()) {
       if (range.kind === 'protected_block') {
@@ -877,6 +882,14 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
         allSpans.push(...blocks[blocks.length - 1].spans);
         continue;
       }
+      const root = rootNodes.get(range.pos);
+      // Fragment.nodesBetween starts scanning from the first child every time.
+      const visit: VisitRange = root && range.size === root.nodeSize
+        ? visitor => {
+            visitor(root, range.pos);
+            root.descendants((node, pos) => visitor(node, range.pos + 1 + pos));
+          }
+        : visitor => pmDoc.nodesBetween(range.pos, range.pos + range.size, visitor);
       const state: ScanState = { spans: [], atoms: [], expectations: [], references, ownerSerial, opaque, delimiters };
       if (range.kind === 'horizontal_rule') {
         const token = indexedTokensByRange[rangeIndex].find(item => item.token.type === 'hr');
@@ -886,21 +899,21 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
           role: 'delimiter', syntax: 'horizontal-rule', visible: true, text: '',
           projection: 'atom', expectedNode: { type: 'horizontal_rule', attrs: {} },
         };
-        const error = assignVisualPositions([atom], projectionUnitsFor(pmDoc, range), []);
+        const error = assignVisualPositions([atom], projectionUnitsFor(visit), []);
         if (error) throw Error(`水平线投影不一致：${error}`);
         blocks.push({ range, spans: [atom], visualText: '', inlineCount: 0 });
         allSpans.push(atom);
         continue;
       }
       if (range.kind === 'table') {
-        const table = pmDoc.nodeAt(range.pos);
+        const table = root ?? pmDoc.nodeAt(range.pos);
         // The token index uses overlap, so a BOF table whose model range starts
         // after the BOM still owns the physical token beginning at zero.
         const tableToken = indexedTokensByRange[rangeIndex]
           .find(({ token }) => token.type === 'table_open')?.token;
         if (!table || !tableToken?.map) throw Error('顶层 table 缺少 source token 或 PM 节点');
-        mapTableNode(source, lines.slice(tableToken.map[0], tableToken.map[1]), table, range.pos, pmDoc, state);
-        const projectionError = assignVisualPositions(state.atoms, projectionUnitsFor(pmDoc, range), state.expectations);
+        mapTableNode(source, lines.slice(tableToken.map[0], tableToken.map[1]), table, range.pos, state);
+        const projectionError = assignVisualPositions(state.atoms, projectionUnitsFor(visit), state.expectations);
         if (projectionError) throw Error(`范围 ${range.start}..${range.end}：${projectionError}`);
         const visualText = state.atoms.map(atom => atom.text).join('');
         const block = { range: range as Range, spans: state.spans, visualText, inlineCount: state.atoms.length };
@@ -918,7 +931,7 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
           .find(({ token }) => token.type === 'fence' || token.type === 'code_block')?.token;
         if (!codeToken) throw Error(`范围 ${range.start}..${range.end} 的 code_block 没有可审计块 token`);
         mapCodeToken(lines, codeToken, range, state);
-        const projectionError = assignVisualPositions(state.atoms, projectionUnitsFor(pmDoc, range), state.expectations);
+        const projectionError = assignVisualPositions(state.atoms, projectionUnitsFor(visit), state.expectations);
         if (projectionError) throw Error(`范围 ${range.start}..${range.end}：${projectionError}`);
         const visualText = state.atoms.map(atom => atom.text).join('');
         const block = { range: range as Range, spans: state.spans, visualText, inlineCount: 0 };
@@ -940,9 +953,15 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
       const codeTokens = rangeTokens.filter(({ token }) => token.type === 'fence' || token.type === 'code_block');
       const nestedTables: Array<{ node: PMNode; pos: number }> = [];
       const nestedCodes: Array<{ node: PMNode; pos: number }> = [];
-      pmDoc.nodesBetween(range.pos, range.pos + range.size, (node, pos) => {
+      const emptyTextblocks: number[] = [];
+      const modelItems: Array<{ node: PMNode; pos: number }> = [];
+      const projectionUnits: ProjectionUnit[] = [];
+      visit((node, pos) => {
         if (node.type.name === 'table') nestedTables.push({ node, pos });
         if (node.type.name === 'code_block') nestedCodes.push({ node, pos });
+        if (node.type.name === 'list_item') modelItems.push({ node, pos });
+        if (node.isTextblock && node.childCount === 0) emptyTextblocks.push(pos + 1);
+        appendProjectionUnit(projectionUnits, node, pos);
       });
       let tableIndex = 0;
       let codeIndex = 0;
@@ -959,7 +978,7 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
         } else if (token.type === 'table_open') {
           const target = nestedTables[tableIndex++];
           if (!target || !token.map) throw Error('容器 table token 与 PM 节点数量不一致');
-          mapTableNode(source, lines.slice(token.map[0], token.map[1]), target.node, target.pos, pmDoc, state);
+          mapTableNode(source, lines.slice(token.map[0], token.map[1]), target.node, target.pos, state);
         } else if (token.type === 'fence' || token.type === 'code_block') {
           const target = nestedCodes[codeIndex++];
           if (!target || !token.map) throw Error('容器 code token 与 PM 节点数量不一致');
@@ -974,21 +993,12 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
           scanInline(state, input);
         }
       }
-      const projectionUnits = projectionUnitsFor(pmDoc, range);
       const hasAcceptedOpaqueBlock = actions.some(({ token }) => token.type === 'inkora_protected_block');
       if (!inlineTokens.length && !nestedTableTokens.length && !codeTokens.length &&
           !hasAcceptedOpaqueBlock && projectionUnits.length) {
         throw Error(`范围 ${range.start}..${range.end} 有 PM 文本/atom 但没有可审计 inline token`);
       }
-      const emptyTextblocks: number[] = [];
-      pmDoc.nodesBetween(range.pos, range.pos + range.size, (node, pos) => {
-        if (node.isTextblock && node.childCount === 0) emptyTextblocks.push(pos + 1);
-      });
       const itemTokens = rangeTokens.filter(({ token }) => token.type === 'list_item_open');
-      const modelItems: Array<{ node: PMNode; pos: number }> = [];
-      pmDoc.nodesBetween(range.pos, range.pos + range.size, (node, pos) => {
-        if (node.type.name === 'list_item') modelItems.push({ node, pos });
-      });
       if (itemTokens.length !== modelItems.length) throw Error('列表项 token 与 PM 归属数量不一致');
       const ownedEmpty = new Set<number>();
       for (const [index, { token }] of itemTokens.entries()) {

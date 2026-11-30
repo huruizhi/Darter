@@ -1,7 +1,31 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SourceAuthoritySession } from "./source-authority";
+import { parse } from "./source-document";
+import { buildSourceLedger } from "./source-ledger";
 
 describe("container source ownership", () => {
+  it("audits canonical blocks without rescanning the document for each block", () => {
+    const prefix = "中文正文\r\n\r\n".repeat(80);
+    const raw = prefix + "> - **[链接](https://example.com)**\r\n";
+    const { doc, ranges, tokenEvidence } = parse(raw);
+    const scanFromRoot = vi.spyOn(doc, "nodesBetween");
+    try {
+      const result = buildSourceLedger(raw, doc, ranges, tokenEvidence);
+      expect(scanFromRoot).not.toHaveBeenCalled();
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.ledger.blocks).toHaveLength(81);
+      const range = ranges.at(-1)!;
+      expect(result.ledger.links).toEqual([expect.objectContaining({
+        href: "https://example.com",
+        labelSource: { from: prefix.length + 7, to: prefix.length + 9 },
+        visual: { from: range.pos + 4, to: range.pos + 6 },
+      })]);
+    } finally {
+      scanFromRoot.mockRestore();
+    }
+  });
+
   it("does not append reference definitions or synthetic blank lines to an EOF code fence", () => {
     const session = new SourceAuthoritySession("[ref]: real.png\n\n- ~~~md\n  value");
     expect(session.state.doc.textContent).toBe("value");
