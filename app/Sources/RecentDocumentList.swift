@@ -1,5 +1,20 @@
 import AppKit
 
+@MainActor
+final class InkoraDocumentController: NSDocumentController {
+  override func noteNewRecentDocument(_ document: NSDocument) {
+    // AppKit can note a document again as it closes, after it leaves the open
+    // document list. Check the document passed by AppKit at both points.
+    if let document = document as? InkoraDocument, document.encodingError != nil {
+      if let url = document.fileURL {
+        RecentDocumentNoter.shared.withdrawDocumentOpened(url)
+      }
+      return
+    }
+    super.noteNewRecentDocument(document)
+  }
+}
+
 /// Wraps NSDocumentController's recent-document list so menu building,
 /// entry removal, and restore policy stay unit-testable without touching
 /// the process-wide shared file list.

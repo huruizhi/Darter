@@ -93,9 +93,8 @@ final class RecentDocumentNoter {
     list?.noteNewRecentDocumentURL(url)
   }
 
-  /// Withdraws a URL that AppKit auto-noted for an open which landed in the
-  /// read-only encoding-error state (ENC-002): that is not a successfully
-  /// opened document and must not appear in Open Recent.
+  /// Removes an earlier recent entry for a document now known to have a
+  /// read-only encoding error (ENC-002).
   func withdrawDocumentOpened(_ url: URL) {
     guard let list else { return }
     RecentDocumentList.remove(url, from: list)

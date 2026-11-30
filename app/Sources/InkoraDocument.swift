@@ -392,12 +392,6 @@ final class InkoraDocument: NSDocument {
     self.editorViewController = editorViewController
     refreshFileState()
     snapshotRequester = editorViewController.requestSnapshot
-    if encodingError != nil, let url = fileURL {
-      // AppKit notes the URL into Open Recent before makeWindowControllers
-      // runs. A read-only encoding error is not a successfully opened
-      // document, so the entry is withdrawn right away (INK-053 policy).
-      RecentDocumentNoter.shared.withdrawDocumentOpened(url)
-    }
   }
 
   override func read(from data: Data, ofType typeName: String) throws {
