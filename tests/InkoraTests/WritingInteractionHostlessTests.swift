@@ -4,6 +4,35 @@ import XCTest
 
 final class WritingInteractionHostlessTests: XCTestCase {
   @MainActor
+  func testNativeSelectAllTypingReplacesDocumentAndKeepsUndo() throws {
+    let original = "# Acceptance\n\n中文 Markdown\n\n- First item\n- Second item\n"
+    try withEditor(original) { controller, web in
+      XCTAssertTrue(try XCTUnwrap(web.window).makeFirstResponder(web))
+      try focus("#editor h1", atStart: true, in: web)
+      XCTAssertEqual(try js("document.execCommand('selectAll')", in: web) as? Bool, true)
+      try keys(Array("keyboard saved").map(String.init), in: web)
+      XCTAssertEqual(try snapshot(controller), "# keyboard saved\n")
+    }
+
+    let originalCRLF =
+      "# Acceptance ###\r\n\r\n中文 Markdown\r\n\r\n- First item\r\n- Second item\r\n"
+    try withEditor(originalCRLF) { controller, web in
+      XCTAssertTrue(try XCTUnwrap(web.window).makeFirstResponder(web))
+      try focus("#editor h1", atStart: true, in: web)
+      XCTAssertEqual(try js("document.execCommand('selectAll')", in: web) as? Bool, true)
+      try keys(["k"], in: web)
+      let replaced = try snapshot(controller)
+      XCTAssertEqual(replaced, "# k ###\r\n")
+      try history(redo: false, controller: controller)
+      XCTAssertEqual(try snapshot(controller), originalCRLF)
+      try history(redo: true, controller: controller)
+      XCTAssertEqual(try snapshot(controller), replaced)
+      try keys(Array("eyboard saved").map(String.init), in: web)
+      XCTAssertEqual(try snapshot(controller), "# keyboard saved ###\r\n")
+    }
+  }
+
+  @MainActor
   func testEmptyHeadingReservesPrefixBeforeEditableBody() throws {
     for prefix in ["#", "# ", "## "] {
       try withEditor("") { controller, web in

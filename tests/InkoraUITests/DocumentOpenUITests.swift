@@ -71,7 +71,7 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
 
     hoverTitleTools(in: window)
-    let stats = window.buttons["显示文档统计"]
+    let stats = statsMenuButton(in: window, named: "显示文档统计")
     XCTAssertTrue(stats.waitForExistence(timeout: 5))
     XCTAssertTrue(window.buttons["展开大纲"].exists)
     XCTAssertFalse(window.buttons["切换到源码模式"].exists)
@@ -99,7 +99,7 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     hoverTitleTools(in: window)
     stats.click()
     XCTAssertTrue(window.descendants(matching: .any)["文档统计"].waitForExistence(timeout: 5))
-    window.buttons["隐藏文档统计"].click()
+    statsMenuButton(in: window, named: "隐藏文档统计").click()
 
     editor.click()
     app.typeKey("f", modifierFlags: .command)
@@ -132,6 +132,17 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     XCTAssertTrue(reopened.waitForExistence(timeout: 10))
     XCTAssertTrue(waitForValue(reopened, containing: "ATX"))
     XCTAssertEqual(try Data(contentsOf: fileURL), original)
+  }
+
+  @MainActor
+  private func statsMenuButton(in window: XCUIElement, named label: String) -> XCUIElement {
+    // WebKit can expose a button with aria-haspopup="menu" as either AX role.
+    window.descendants(matching: .any).matching(
+      NSPredicate(
+        format: "label == %@ AND elementType IN %@", label,
+        [XCUIElement.ElementType.popUpButton.rawValue, XCUIElement.ElementType.button.rawValue]
+      )
+    ).firstMatch
   }
 
   @MainActor

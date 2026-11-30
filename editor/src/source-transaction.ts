@@ -2,7 +2,7 @@ import { planHeadingStartEdit } from './heading-start-edit';
 import { planEmptyParagraphEdit } from './empty-paragraph-edit';
 import { validTableSize, type TableCommandMeta } from "./table-commands";
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
-import type { EditorState, Transaction } from 'prosemirror-state';
+import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
 import MarkdownIt from 'markdown-it';
 import { parse } from './source-document';
 import { buildSourceLedger, type SourceLedger } from './source-ledger';
@@ -111,6 +111,41 @@ function textSlice(step: Record<string, any>): string | null {
   const content = step.slice?.content ?? [];
   if (content.some((node: { type?: string }) => node.type !== 'text')) return null;
   return content.map((node: { text?: string }) => node.text ?? '').join('');
+}
+
+function replaceAllSelectedTextPlan(source: string, state: EditorState, tr: Transaction,
+  ranges: readonly NativeRange[], position: SourcePosition, ledger?: SourceLedger): NativePlan | null {
+  const step = tr.steps[0]?.toJSON();
+  const { selection } = state;
+  const first = ranges[0], last = ranges.at(-1);
+  const original = state.doc.firstChild, replacement = tr.doc.firstChild;
+  // WebKit can keep the first textblock open and replace the rest through
+  // the document boundary when typing over its native Select All range.
+  if (!ledger || !first || !last || tr.steps.length !== 1 || step?.stepType !== 'replace' ||
+      step.structure || step.slice?.openStart !== 1 || step.slice.openEnd ||
+      first === last || first.pos !== 0 || last.pos + last.size !== state.doc.content.size ||
+      selection.empty || selection.from !== 1 || selection.to !== Selection.atEnd(state.doc).to ||
+      step.from !== selection.from || step.to !== state.doc.content.size ||
+      tr.doc.childCount !== 1 || !original || !replacement?.isTextblock ||
+      !replacement.sameMarkup(original) || replacement.childCount !== 1 ||
+      !replacement.firstChild?.isText || !tr.selection.empty ||
+      tr.selection.head !== 1 + replacement.content.size) return null;
+
+  const from = position(step.from, 'from');
+  const firstTextEnd = position(first.size - 1, 'to');
+  const to = last.end;
+  if (from < first.start || firstTextEnd < from || firstTextEnd > first.end || first.end > to) return null;
+  if (ledger.spans.some(span => span.syntax.startsWith('definition-') &&
+      span.sourceStart < to && span.sourceEnd > from)) {
+    throw Error('选区跨越不可见的引用定义；请在源码中显式改写');
+  }
+  const text = replacement.textContent;
+  // Keep the first block's surviving syntax and the final owner's untouched EOL.
+  const patches = [{ from, to, insert: text + source.slice(firstTextEnd, first.end) }];
+  const candidate = applyNativePatches(source, patches);
+  const parsed = parse(candidate);
+  if (parsed.issues.length || !parsed.doc.eq(tr.doc)) return null;
+  return { patches, candidate, kind: 'text', sourceCaret: from + text.length };
 }
 
 function onlyEmptyParagraph(state: EditorState): boolean {
@@ -350,6 +385,7 @@ function topLevelAt(doc: PMNode, pos: number): PMNode | null {
 }
 
 function attrPlan(source: string, state: EditorState, tr: Transaction, ranges: readonly NativeRange[]): NativePlan | null {
+  if (tr.doc.content.size !== state.doc.content.size) return null;
   for (const range of ranges) {
     const before = topLevelAt(state.doc, range.pos);
     const after = topLevelAt(tr.doc, range.pos);
@@ -1149,6 +1185,8 @@ export function planNativeTransaction(
   if (paste) return paste;
   const inputRule = inputRulePlan(source, tr, position, fallbackEol);
   if (inputRule) return inputRule;
+  const replaceAllSelectedText = replaceAllSelectedTextPlan(source, state, tr, ranges, position, ledger);
+  if (replaceAllSelectedText) return replaceAllSelectedText;
 
   const taskToggle = taskTogglePlan(source, state, tr, position);
   if (taskToggle) return taskToggle;
