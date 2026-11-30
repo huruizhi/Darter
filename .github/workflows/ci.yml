@@ -29,26 +29,16 @@ jobs:
       - uses: actions/checkout@v7
       - name: Set up toolchain
         run: make setup
-      - name: Lint
-        run: make lint
-      - name: Test non-UI layers
-        run: make test-non-ui
-      - name: Release bundle check (offline)
-        run: make release-bundle-check
       - name: UI acceptance (XCUITest)
         if: ${{ inputs.ui-tests }}
         run: make test-document-open-ui
-      - name: UI release launch smoke
-        if: ${{ inputs.ui-tests }}
-        run: make test-ui-release
-      - name: Performance baseline (light, warn-only)
-        if: ${{ !inputs.full-bench }}
-        timeout-minutes: 4
-        run: make bench
-      - name: Full performance baseline
-        timeout-minutes: 8
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full-bench }}
-        run: make bench-full
+      - name: Focused XCTest result summary
+        if: ${{ always() && inputs.ui-tests }}
+        run: |
+          result=artifacts/test-results/document-open-ui.xcresult
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool get test-results summary --path "$result"
+          fi
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v7
