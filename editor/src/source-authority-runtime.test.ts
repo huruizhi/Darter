@@ -76,6 +76,24 @@ describe("production source authority runtime", () => {
     expect(session.currentRaw).toBe(original);
   });
 
+  it("continues typing before the retained heading closer after a fitted replacement and redo", () => {
+    const original = "# Acceptance ###\r\n\r\n- First item\r\n- Second item\r\n";
+    const session = new SourceAuthoritySession(original);
+    const { doc } = session.state;
+    const selected = TextSelection.create(doc, 1, Selection.atEnd(doc).to);
+    expect(session.dispatch(session.state.tr.setSelection(selected))).toBe(true);
+
+    expect(session.nativeType("k")).toBe(true);
+    expect(session.currentRaw).toBe("# k ###\r\n");
+    expect(session.rawSelection.head).toBe(3);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(original);
+    expect(session.redo()).toBe(true);
+    expect(session.nativeType("x")).toBe(true);
+    expect(session.currentRaw).toBe("# kx ###\r\n");
+    expect(session.saveEligible).toBe(true);
+  });
+
   it.each([
     ["# **Acceptance** tail ###\n\n- First\n- Second\n", "k", true, true, "# **k** ###\n"],
     ["# Acceptance\n\n[ref]: /url\n\n- First\n- Second\n", "k", false, false, "# k\n"],
