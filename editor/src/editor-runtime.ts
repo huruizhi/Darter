@@ -920,11 +920,26 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return applicable;
   }
 
+  private failedLinkProjection?: { raw: string; doc: PMNode; projection: SourceAuthoritySession["projection"] };
+
   private linkEditTarget(state: EditorState): SourceLinkOwner | null | undefined {
     if (this.composing || this.mode !== "visual" || state !== this.session.state ||
         !this.session.saveEligible) return undefined;
+
+    const { currentRaw: raw, projection } = this.session;
+    const { doc } = state;
+    const failed = this.failedLinkProjection;
+    if (failed?.raw === raw && failed.doc === doc && failed.projection === projection) return undefined;
+    let owner: SourceLinkOwner | null;
+    try {
+      owner = this.session.linkOwnerAtSelection();
+    } catch {
+      // An explicit source commit can be saved without a proven visual link owner.
+      this.failedLinkProjection = { raw, doc, projection };
+      return undefined;
+    }
     // An existing source owner can wrap an image without containing text.
-    return this.session.linkOwnerAtSelection() ?? (this.canCreateLink(state) ? null : undefined);
+    return owner ?? (this.canCreateLink(state) ? null : undefined);
   }
 
   private requestLink(state: EditorState): boolean {

@@ -18,6 +18,7 @@ interface SentMessage {
     canRedo?: boolean;
     selectionAnchor?: number;
     selectionHead?: number;
+    availableCommands?: string[];
   };
   [key: string]: unknown;
 }
@@ -1008,6 +1009,77 @@ it("显式源码提交保留未知语法诊断并按完整原文快照与撤销�
   h.receive({ type: "createSnapshot", requestID: "explicit-after", documentID: "explicit", revision: h.lastRevision() });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: committed });
   expect(h.stateMessages().at(-1)?.state?.dirty).toBe(false);
+});
+
+it("已提交的行内代码链接无法解析时，链接探测不影响状态、快照和历史", async () => {
+  const h = await bootMain();
+  const documentID = "unresolved-link-owner";
+  const original = "正文\n";
+  const committed = "# 标题\n\n[`symbol`](./old)\n";
+  h.receive({ type: "loadDocument", requestID: "owner-load", documentID, revision: 0, text: original });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.value = committed;
+  area.setSelectionRange(3, 3);
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  h.sourceApply().click();
+  h.visualMode().click();
+
+  const select = (selector: string) => {
+    const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    editor.focus();
+    const text = editor.querySelector(selector)!.firstChild!;
+    h.dom.window.getSelection()!.collapse(text, 1);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    return editor;
+  };
+  const query = (id: string, observeCommands = false) => {
+    h.receive({ type: "queryState", requestID: id, observeCommands });
+    return h.sent.find(message => message.requestID === id);
+  };
+  const snapshot = (id: string, revision: number, text: string) => {
+    h.receive({ type: "createSnapshot", requestID: id, documentID, revision });
+    expect.soft(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "snapshotReady", revision, text });
+  };
+
+  select("h1");
+  const heading = query("owner-heading", true);
+  expect.soft(heading).toMatchObject({ type: "stateChanged", state: { revision: 1, saveEligible: true, canUndo: true,
+    availableCommands: expect.arrayContaining(["undo", "find"]) } });
+  expect(heading?.state?.availableCommands ?? []).not.toContain("insertLink");
+  snapshot("owner-heading-snapshot", 1, committed);
+
+  h.searchButton().click();
+  await settle(1);
+  expect(h.searchBody().hidden).toBe(false);
+  const beforeSelection = h.sent.length;
+  h.searchClose().click();
+  const editor = select("code");
+  await settle(1);
+  expect(h.sent.slice(beforeSelection).find(message => message.type === "commandsChanged"))
+    .toMatchObject({ documentID, revision: 1, availableCommands: expect.arrayContaining(["undo", "find"]) });
+  const link = query("owner-inline-code");
+  expect.soft(link).toMatchObject({ type: "stateChanged", state: { revision: 1, saveEligible: true, canUndo: true } });
+  expect(link?.state?.availableCommands ?? []).not.toContain("insertLink");
+  h.receive({ type: "executeCommand", requestID: "owner-rejected-link", documentID, revision: 1,
+    command: "insertLink", selectionAnchor: link?.state?.selectionAnchor, selectionHead: link?.state?.selectionHead });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  editor.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", {
+    key: "k", metaKey: true, bubbles: true, cancelable: true,
+  }));
+  expect(h.linkEditor()).toBeNull();
+  snapshot("owner-inline-code-snapshot", 1, committed);
+
+  h.receive({ type: "executeCommand", requestID: "owner-undo", documentID, revision: 1, command: "undo" });
+  snapshot("owner-undone", 2, original);
+  expect(query("owner-undone-state")).toMatchObject({ type: "stateChanged", state: {
+    saveEligible: true, canUndo: false, canRedo: true, availableCommands: expect.arrayContaining(["insertLink"]),
+  } });
+  h.receive({ type: "executeCommand", requestID: "owner-redo", documentID, revision: 2, command: "redo" });
+  snapshot("owner-redone", 3, committed);
+  expect(query("owner-redone-state")).toMatchObject({ type: "stateChanged", state: {
+    saveEligible: true, canUndo: true, canRedo: false,
+  } });
 });
 
 it("允许明确提交未改动的未知源码且不制造文档历史", async () => {
