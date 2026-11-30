@@ -77,6 +77,15 @@ private final class AppKitRecoveryReviewPresenter: RecoveryReviewPresenting {
     for (index, button) in alert.buttons.enumerated() {
       button.setAccessibilityIdentifier("RecoveryButton\(index)")
     }
+    NSLog("[DEBUG-226] entering draft modal")
+    let timer = Timer(timeInterval: 0.25, repeats: false) { _ in
+      MainActor.assumeIsolated {
+        NSLog(
+          "[DEBUG-226] modal: \(NSApp.modalWindow?.windowNumber ?? -1), visible: \(alert.window.isVisible), alert number: \(alert.window.windowNumber), ordered window numbers: \(NSApp.orderedWindows.map(\.windowNumber))"
+        )
+      }
+    }
+    RunLoop.main.add(timer, forMode: .modalPanel)
     switch alert.runModal() {
     case .alertFirstButtonReturn: return .recover
     case .alertSecondButtonReturn: return .abandon
@@ -110,6 +119,9 @@ final class RecoveryCoordinator {
   func reviewDrafts() {
     guard let store = storeProvider() else { return }
     let found = store.discover()
+    NSLog(
+      "[DEBUG-226] draft count: \(found.drafts.count), corrupt: \(found.corruptCount), pending images: \(found.pendingImageSessions.count), rejected images: \(found.rejectedImageSessions.count)"
+    )
     if found.corruptCount > 0 || !found.rejectedImageSessions.isEmpty {
       presenter.showCorruptRecoveryWarning()
     }

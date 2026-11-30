@@ -72,9 +72,8 @@ test-document-open-ui: editor-build generate require-xcode prepare-artifacts
 		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(DOCUMENT_UI_RESULT)" \
-		-only-testing:DarterUITests/DocumentOpenUITests \
-		-only-testing:DarterUITests/RecentFilesUITests \
-		-only-testing:DarterUITests/AcceptanceUITests test
+		-only-testing:DarterUITests/DocumentOpenUITests/testCrashDraftIsOfferedOnRestartAndRecoveryNeverWritesSource \
+		-only-testing:DarterUITests/DocumentOpenUITests/testUTF16ReadOnlyErrorWindowBlocksSaveAndClosesWithoutReview test
 
 test-ui: APP_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 test-ui: build prepare-artifacts

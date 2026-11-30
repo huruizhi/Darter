@@ -38,8 +38,12 @@ enum RecentDocumentList {
     // back to exact comparison otherwise.
     let target = canonicalForm(url)
     let urls = list.recentDocumentURLs
+    NSLog(
+      "[DEBUG-226] withdraw saw fixture: \(urls.contains { $0.lastPathComponent == url.lastPathComponent }) canonical match: \(urls.contains { canonicalForm($0) == target })"
+    )
     guard urls.contains(where: { canonicalForm($0) == target }) else { return }
     list.clearRecentDocuments()
+    NSLog("[DEBUG-226] list after clear: \(list.recentDocumentURLs.count)")
     for remaining in urls.filter({ canonicalForm($0) != target }).reversed() {
       list.noteNewRecentDocumentURL(remaining)
     }

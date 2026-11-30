@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   )
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    _ = DiagnosticDocumentController()
     DocumentOpenHistory.shared.configure(
       defaults: LaunchDefaultsResolver.defaults(arguments: ProcessInfo.processInfo.arguments)
     )
@@ -76,10 +77,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func applicationDidFinishLaunching(_ notification: Notification) {
     configureUpdates()
     NSApplication.shared.mainMenu = makeMainMenu()
-    DispatchQueue.main.async { RecoveryCoordinator.shared.reviewDrafts() }
+    NSLog("[DEBUG-226] didFinishLaunching")
+    DispatchQueue.main.async {
+      NSLog("[DEBUG-226] reviewing startup recovery")
+      RecoveryCoordinator.shared.reviewDrafts()
+      NSLog("[DEBUG-226] finished startup recovery")
+    }
   }
 
   func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+    NSLog("[DEBUG-226] shouldOpenUntitledFile")
     if restoreController.restoreLastDocumentIfNeeded() {
       return false
     }
@@ -233,5 +240,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc private func saveCurrentDocumentAs(_ sender: Any?) {
     NSDocumentController.shared.currentDocument?.saveAs(nil)
+  }
+}
+
+@MainActor
+private final class DiagnosticDocumentController: NSDocumentController {
+  override func noteNewRecentDocument(_ document: NSDocument) {
+    NSLog(
+      "[DEBUG-226] note recent document error: \(String(describing: (document as? InkoraDocument)?.encodingError))"
+    )
+    super.noteNewRecentDocument(document)
+  }
+
+  override func noteNewRecentDocumentURL(_ url: URL) {
+    let isFixture = url.lastPathComponent == "UTF16 只读.md"
+    NSLog(
+      "[DEBUG-226] note recent URL UTF-16 fixture: \(isFixture), error: \(String(describing: (document(for: url) as? InkoraDocument)?.encodingError))"
+    )
+    super.noteNewRecentDocumentURL(url)
   }
 }

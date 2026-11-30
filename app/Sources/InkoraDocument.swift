@@ -396,6 +396,7 @@ final class InkoraDocument: NSDocument {
       // AppKit notes the URL into Open Recent before makeWindowControllers
       // runs. A read-only encoding error is not a successfully opened
       // document, so the entry is withdrawn right away (INK-053 policy).
+      NSLog("[DEBUG-226] about to withdraw unsupported encoding")
       RecentDocumentNoter.shared.withdrawDocumentOpened(url)
     }
   }
