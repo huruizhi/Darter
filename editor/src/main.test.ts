@@ -294,6 +294,7 @@ it.each([
   { command: "formatOrderedList", key: "&", keyCode: 55, shiftKey: true, formatted: "1. 中文正文" },
   { command: "formatBulletList", key: "*", keyCode: 56, shiftKey: true, formatted: "- 中文正文" },
   { command: "formatQuote", key: ">", keyCode: 190, shiftKey: true, formatted: "> 中文正文" },
+  { command: "insertCodeBlock", key: "c", altKey: true, formatted: "```\r\n中文正文\r\n```" },
 ])("原生 $command 与既有键位共享有向选区、当前原文和一次撤销", async ({ command, key, keyCode, altKey, shiftKey, prefix = "", formatted }) => {
   const h = await bootMain();
   const suffix = "\r\n\r\n__保留__  \n";
@@ -584,18 +585,18 @@ it("通用查询和选区广播跳过格式证明，打开格式菜单才核验�
   }
 });
 
-it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async () => {
+it.each(["formatBold", "insertLink", "insertCodeBlock"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
   const h = await bootMain();
   const raw = "中文正文\r\n";
   const document = h.dom.window.document;
   const binding = { documentID: "format", revision: 0, selectionAnchor: 2, selectionHead: 0 };
   const attempt = (id: string, expected = "command_rejected", overrides: Record<string, unknown> = {}) => {
-    h.receive({ type: "executeCommand", requestID: id, command: "formatBold", ...binding, ...overrides });
+    h.receive({ type: "executeCommand", requestID: id, command, ...binding, ...overrides });
     expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
   };
   const unavailable = (id: string) => {
     h.receive({ type: "queryState", requestID: id });
-    expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining(["formatBold"]) });
+    expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
   };
   attempt("no-document", "editor_not_ready");
   h.receive({ type: "loadDocument", requestID: "guard-load", documentID: "format", revision: 0, text: raw });
@@ -606,7 +607,7 @@ it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async (
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
   h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true });
-  expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining(["formatBold"]) });
+  expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining([command]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });
   attempt("swapped-direction", "command_rejected", { selectionAnchor: 0, selectionHead: 2 });
@@ -653,6 +654,84 @@ it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async (
   attempt("read-only", "command_rejected", { documentID: "read-only", selectionAnchor: 0 });
   h.receive({ type: "createSnapshot", requestID: "read-only-snapshot", documentID: "read-only", revision: 0 });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: readOnly, revision: 0 });
+});
+
+it("原生插入命令在无可编辑位置禁用", async () => {
+  const h = await bootMain();
+  const text = "```\n中文\n```\n";
+  h.receive({ type: "loadDocument", requestID: "code-load", documentID: "code", revision: 0, text });
+  const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  view.focus();
+  const code = view.querySelector("pre code")!.firstChild!;
+  h.dom.window.getSelection()!.collapse(code, 1);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "code-target" });
+  const state = h.sent.at(-1)!.state!;
+  for (const command of ["insertLink", "insertCodeBlock"]) {
+    expect(state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
+    const { documentID, revision, selectionAnchor, selectionHead } = state;
+    h.receive({ type: "executeCommand", requestID: command, command,
+      documentID, revision, selectionAnchor, selectionHead });
+    expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  }
+  expect(h.linkEditor()).toBeNull();
+  view.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", {
+    key: "c", altKey: true, metaKey: true, bubbles: true, cancelable: true,
+  }));
+  h.receive({ type: "queryState", requestID: "code-history" });
+  expect(h.sent.at(-1)).toMatchObject({ state: { revision: 0, dirty: false, canUndo: false, canRedo: false } });
+  h.receive({ type: "createSnapshot", requestID: "code-unchanged", documentID: "code", revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text });
+});
+
+it("原生链接动作取消后恢复有向选区，从选区创建并从链接光标编辑", async () => {
+  const h = await bootMain();
+  const documentID = "native-link";
+  const suffix = "\r\n\r\n__保留__  \n";
+  const raw = "前😀中文后" + suffix;
+  h.receive({ type: "loadDocument", requestID: "link-load", documentID, revision: 0, text: raw });
+  const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  const text = view.querySelector("p")!.firstChild!;
+  const selection = h.dom.window.getSelection()!;
+  view.focus();
+  selection.setBaseAndExtent(text, 5, text, 3);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  function openLink(id: string): HTMLFormElement {
+    h.receive({ type: "queryState", requestID: `${id}-query` });
+    const state = h.sent.at(-1)!.state!;
+    expect(state).toMatchObject({ availableCommands: expect.arrayContaining(["insertLink"]) });
+    const { revision, selectionAnchor, selectionHead } = state;
+    h.receive({ type: "executeCommand", requestID: id, command: "insertLink",
+      documentID, revision, selectionAnchor, selectionHead });
+    expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", requestID: id, state: { revision: state.revision } });
+    expect(h.dom.window.document.querySelectorAll(".link-editor")).toHaveLength(1);
+    return h.linkEditor()!;
+  }
+  const snapshot = (revision: number, expected: string) => {
+    h.receive({ type: "createSnapshot", requestID: `link-snapshot-${revision}`, documentID, revision });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: expected, revision });
+  };
+  openLink("link-cancel").querySelector<HTMLButtonElement>(".link-editor-cancel")!.click();
+  expect(h.linkEditor()).toBeNull();
+  expect(h.dom.window.document.activeElement).toBe(view);
+  expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([5, 3, "中文"]);
+  h.receive({ type: "queryState", requestID: "link-cancel-history" });
+  expect(h.sent.at(-1)).toMatchObject({ state: { revision: 0, dirty: false, canUndo: false, canRedo: false } });
+  snapshot(0, raw);
+
+  const create = openLink("link-create");
+  create.querySelector<HTMLInputElement>(".link-editor-href")!.value = "./old";
+  create.dispatchEvent(new h.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  snapshot(1, "前😀[中文](./old)后" + suffix);
+  const linkText = view.querySelector("a")!.firstChild!;
+  selection.collapse(linkText, 1);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  const edit = openLink("link-edit");
+  const href = edit.querySelector<HTMLInputElement>(".link-editor-href")!;
+  expect(href.value).toBe("./old");
+  href.value = "./new";
+  edit.dispatchEvent(new h.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  snapshot(2, "前😀[中文](./new)后" + suffix);
 });
 
 it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒绝", async () => {

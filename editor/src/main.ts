@@ -358,7 +358,7 @@ function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
-  commands.push(...current.availableVisualFormats(verifyFormats));
+  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions());
   return commands;
 }
 
@@ -395,6 +395,8 @@ function performEditorAction(command: EditorCommand): boolean {
     case "cancelSource": applied = runtime!.cancelSourceDraft(); break;
     case "applySource": applied = runtime!.applySourceDraft(); break;
     case "insertTable": return runtime!.requestTableInsertion();
+    case "insertLink":
+    case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
     case "find": searchPanel.open(); return true;
     case "toggleOutline": panel.setCollapsed(!panel.isCollapsed); return true;
     case "readingWidth760":

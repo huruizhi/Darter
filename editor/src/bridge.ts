@@ -6,9 +6,12 @@ export const VISUAL_FORMAT_COMMANDS = [
   "formatOrderedList", "formatBulletList", "formatQuote",
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
+const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock"] as const;
+export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
 export const EDITOR_COMMANDS = [
   ...VISUAL_FORMAT_COMMANDS,
+  ...VISUAL_INSERTION_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
   "insertTable", "insertImage", "find", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
@@ -19,7 +22,8 @@ export function isVisualFormatCommand(command: string): command is VisualFormatC
 }
 
 export function commandBindsSelection(command: EditorCommand): boolean {
-  return command === "insertTable" || isVisualFormatCommand(command);
+  return command === "insertTable" || command === "insertLink" || command === "insertCodeBlock" ||
+    isVisualFormatCommand(command);
 }
 
 export type EditorErrorCode =

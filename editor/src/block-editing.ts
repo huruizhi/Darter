@@ -70,8 +70,10 @@ export function setHeading(level: number): Command {
 export const setParagraph: Command = setBlockType(inkoraSchema.nodes.paragraph);
 
 export function setCodeBlock(language: string | null = null): Command {
-  return setBlockType(inkoraSchema.nodes.code_block, { language });
+  return setBlockType(inkoraSchema.nodes.code_block, language === null ? null : { language });
 }
+
+export const insertCodeBlock = setCodeBlock();
 
 export const wrapBlockquote: Command = wrapIn(inkoraSchema.nodes.blockquote);
 export const liftBlock: Command = lift;
@@ -232,7 +234,7 @@ export const blockKeyBindings: Record<string, Command> = {
   ),
   "Shift-Tab": liftListItem(inkoraSchema.nodes.list_item),
   ...blockFormatBindings,
-  "Mod-Alt-c": setCodeBlock(),
+  "Mod-Alt-c": insertCodeBlock,
 };
 
 export function createBlockKeymap(proveFormat?: FormatProof): Plugin {

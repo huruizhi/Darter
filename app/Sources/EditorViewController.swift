@@ -402,7 +402,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
-    if command.isVisualFormat, !ownsEditorCommandFocus { return false }
+    if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
@@ -452,7 +452,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch else { return false }
-            return !command.isVisualFormat || self.ownsEditorCommandFocus
+            return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {
         self.bridge?.executeEditorCommand(command)
