@@ -332,7 +332,7 @@ function availableEditorCommands(): EditorCommand[] {
   if (current.blockSourceOpen) {
     return current.status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
   }
-  const commands: EditorCommand[] = ["find", "toggleOutline", "readingWidth760", "readingWidth900"];
+  const commands: EditorCommand[] = ["find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900"];
   if (current.mode === "visual") commands.push("sourceMode");
   if (current.mode === "source") {
     commands.push("cancelSource");
@@ -377,6 +377,7 @@ function performEditorAction(command: EditorCommand): boolean {
     case "applySource": applied = runtime!.applySourceDraft(); break;
     case "insertTable": return runtime!.requestTableInsertion();
     case "find": searchPanel.open(); return true;
+    case "showReplace": searchPanel.open("replace"); return true;
     case "toggleOutline": panel.setCollapsed(!panel.isCollapsed); return true;
     case "readingWidth760":
     case "readingWidth900":
@@ -522,7 +523,7 @@ function revealRange(command: Extract<NativeCommand, { type: "setDocumentTitle" 
   return "sourceChoice";
 }
 
-// 查找面板：原生菜单的 Cmd-F 打开查找模式，面板内可显式切换到替换模式。
+// 原生菜单和面板内的模式切换共用同一个查找替换面板。
 // 查询、展示与导航不产生 Bridge 正文消息；只有有效替换会进入既有正文事务。
 const searchPanel = new SearchPanel(findBar, {
   onSearchRequest: () => {

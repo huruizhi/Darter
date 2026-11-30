@@ -386,6 +386,44 @@ it("原生模式入口保留未提交草稿，取消后恢复可信正文和futu
   expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false, canUndo: false } });
 });
 
+it.each([
+  { name: "只读文档", raw: "原文\r第二行", draft: undefined },
+  { name: "源码草稿", raw: "原文\r\n", draft: "草稿\n" },
+])("原生替换入口在$name中可查找且保留写入限制", async ({ raw, draft }) => {
+  const h = await bootMain();
+  h.receive({ type: "loadDocument", requestID: "load", documentID: "doc", revision: 4, text: raw });
+  if (draft !== undefined) {
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    area.value = draft;
+    area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  }
+
+  h.receive({ type: "executeCommand", requestID: "replace", documentID: "doc", revision: 4,
+    command: "showReplace" });
+  expect(h.searchBody().hidden).toBe(false);
+  expect(h.dom.window.document.activeElement).toBe(h.searchQuery());
+  expect(h.dom.window.document.querySelector<HTMLSelectElement>(".search-panel-mode")?.value).toBe("replace");
+  h.typeSearchQuery("原文");
+  await settle();
+  expect(h.searchMatches()).toHaveLength(1);
+  const replacement = h.dom.window.document.querySelector<HTMLInputElement>(".search-panel-replacement")!;
+  replacement.value = "改写";
+  replacement.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
+  h.replaceAll().click();
+  expect(h.lastRevision()).toBe(4);
+  if (draft !== undefined) {
+    expect(h.dom.window.document.querySelector(".search-panel-status")?.textContent).toContain("请先提交或取消源码草稿");
+    expect(h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")?.value).toBe(draft);
+    h.searchClose().click();
+    h.sourceCancel().click();
+  } else {
+    expect(h.replaceAll().disabled).toBe(true);
+  }
+  h.receive({ type: "createSnapshot", requestID: "snapshot", documentID: "doc", revision: 4 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 4 });
+});
+
 it("V2：真实DOM邻接输入、可视查找、图片proof和源码往返保持同一原文", async () => {
   const h = await bootMain();
   const raw = '\uFEFFBefore [[![fake](fake.png)]] after.\r\n\r\n![real](real.png)\r\n';
@@ -663,6 +701,10 @@ it("可视替换在 replacement/body composition 期间保留候选且不消费 
   });
   replacement.dispatchEvent(enter);
   replacement.dispatchEvent(escape);
+  h.receive({ type: "executeCommand", requestID: "replace-during-panel-ime", documentID: "visual-ime", revision: 0,
+    command: "showReplace" });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(h.dom.window.document.activeElement).toBe(replacement);
   h.replaceAll().click();
   expect(enter.defaultPrevented).toBe(false);
   expect(escape.defaultPrevented).toBe(false);
@@ -673,6 +715,9 @@ it("可视替换在 replacement/body composition 期间保留候选且不消费 
   replacement.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
   const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
   editor.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  h.receive({ type: "executeCommand", requestID: "replace-during-editor-ime", documentID: "visual-ime", revision: 0,
+    command: "showReplace" });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
   h.replaceAll().click();
   expect(h.stateMessages()).toHaveLength(before);
   editor.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
