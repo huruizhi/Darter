@@ -1197,6 +1197,8 @@ final class EditorWebViewTests: XCTestCase {
   func testNativeMermaidMenuInsertsClosedFenceInEmptyDocument() async throws {
     let (document, controller, web) = try await loadedEditor(initialText: "")
     defer { document.close() }
+    try await blockMermaidTestNetwork(
+      try await mermaidNetworkRules(), in: web, controller: controller)
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
     menus.install(in: mainMenu, editMenu: NSMenu())
@@ -1209,13 +1211,70 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertTrue(controller.validateUserInterfaceItem(item))
     XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
     try await waitForEditorCommand(.undo, enabled: true, in: controller)
-    let snapshot = try await requestSnapshot(from: controller)
-    XCTAssertEqual(snapshot.revision, 1)
-    XCTAssertEqual(snapshot.text, "```mermaid\nflowchart TD\nA --> B\n```")
-    let focused = try await web.evaluateJavaScript(
-      "document.activeElement.id === 'editor' && document.querySelector('.is-mermaid pre code').contains(getSelection().anchorNode)"
-    )
-    XCTAssertEqual(focused as? Bool, true)
+
+    let caretScript = """
+      (() => {
+        const selection = getSelection(), code = document.querySelector('.is-mermaid pre code');
+        if (!code?.contains(selection.anchorNode)) return [document.activeElement.id, false];
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        range.setEnd(selection.anchorNode, selection.anchorOffset);
+        return [document.activeElement.id, true, range.toString().length,
+          selection.isCollapsed, getComputedStyle(code.closest('.inkora-code-body')).display];
+      })()
+      """
+    func caret() async throws -> NSArray {
+      let value = try await web.evaluateJavaScript(caretScript)
+      return try XCTUnwrap(value as? NSArray)
+    }
+    func checkSnapshot(_ suffix: String, revision: Int) async throws {
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.revision, revision)
+      XCTAssertEqual(snapshot.text, "```mermaid\nflowchart TD\nA --> B\(suffix)\n```")
+      XCTAssertTrue(document.isDocumentEdited)
+    }
+
+    try await checkSnapshot("", revision: 1)
+    let insertedCaret = try await caret()
+    XCTAssertEqual(
+      insertedCaret, ["editor", true, "flowchart TD\nA --> B".utf16.count, true, "grid"])
+    try await checkMermaidPreview(in: web, label: "B")
+    try await checkSnapshot("", revision: 1)
+    let previewCaret = try await caret()
+    XCTAssertEqual(previewCaret, insertedCaret)
+    XCTAssertTrue(controller.canPerformEditorCommand(.undo))
+    XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.revision, 2)
+    XCTAssertEqual(undone.text, "")
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let redoneCaret = try await caret()
+    XCTAssertEqual(redoneCaret, insertedCaret)
+    let invalid = try await web.evaluateJavaScript("document.execCommand('insertText', false, '[')")
+    XCTAssertEqual(invalid as? Bool, true)
+    try await checkSnapshot("[", revision: 4)
+    let invalidCaret = try await caret()
+    try await checkVisibleMermaidError(in: web)
+    try await checkSnapshot("[", revision: 4)
+    let errorCaret = try await caret()
+    XCTAssertEqual(errorCaret, invalidCaret)
+
+    let continued = try await web.evaluateJavaScript(
+      "document.execCommand('insertText', false, '续写]')")
+    XCTAssertEqual(continued as? Bool, true)
+    try await checkSnapshot("[续写]", revision: 5)
+    let continuedCaret = try await caret()
+    try await checkMermaidPreview(in: web, label: "续写")
+    try await checkSnapshot("[续写]", revision: 5)
+    let renderedCaret = try await caret()
+    XCTAssertEqual(renderedCaret, continuedCaret)
   }
 
   @MainActor
@@ -1231,12 +1290,7 @@ final class EditorWebViewTests: XCTestCase {
     let url = directory.appendingPathComponent("图表.md")
     try (bom + Data(raw.utf8)).write(to: url)
 
-    let compiledRules = try await WKContentRuleListStore.default().compileContentRuleList(
-      forIdentifier: "darter-test-block-http",
-      encodedContentRuleList: """
-        [{"trigger": {"url-filter": "^https?://"}, "action": {"type": "block"}}]
-        """)
-    let rules = try XCTUnwrap(compiledRules)
+    let rules = try await mermaidNetworkRules()
     var snapshotController: EditorViewController?
     let document = InkoraDocument(snapshotRequester: { completion in
       snapshotController!.requestSnapshot(completion: completion)
@@ -1308,21 +1362,11 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(invalid as? Bool, true)
     _ = try await checkSnapshot("[", revision: 4)
     _ = try await web.evaluateJavaScript(
-      "document.querySelector('.is-mermaid .mermaid-preview button')?.click()")
-    _ = try await web.evaluateJavaScript(
       """
       getSelection().collapse(document.querySelector('#editor p').firstChild, 0);
       document.dispatchEvent(new Event('selectionchange'));
       """)
-    _ = try await waitForJavaScriptValue(
-      in: web,
-      script: """
-        (() => {
-          const preview = document.querySelector('.is-mermaid .mermaid-preview[data-state="error"]');
-          return preview && getComputedStyle(preview).display !== 'none' ? preview.textContent : '';
-        })()
-        """
-    ) { ($0 as? String)?.contains("原文已保留") == true }
+    try await checkVisibleMermaidError(in: web)
     _ = try await checkSnapshot("[", revision: 4)
     _ = try await web.evaluateJavaScript(
       """
@@ -1359,15 +1403,23 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(Data(snapshot.text.utf8), Data(saved.utf8))
     XCTAssertEqual(try reopened.data(ofType: type), bytes)
     try await checkMermaidPreview(in: reopenedWeb, label: "续写")
-    let visible = try await reopenedWeb.evaluateJavaScript(
-      "getComputedStyle(document.querySelector('.is-mermaid .mermaid-preview')).display !== 'none'")
-    XCTAssertEqual(visible as? Bool, true)
+  }
+
+  @MainActor
+  private func mermaidNetworkRules() async throws -> WKContentRuleList {
+    let compiledRules = try await WKContentRuleListStore.default().compileContentRuleList(
+      forIdentifier: "darter-test-block-http",
+      encodedContentRuleList: """
+        [{"trigger": {"url-filter": "^https?://"}, "action": {"type": "block"}}]
+        """)
+    return try XCTUnwrap(compiledRules)
   }
 
   @MainActor
   private func blockMermaidTestNetwork(
     _ rules: WKContentRuleList, in web: WKWebView, controller: EditorViewController
   ) async throws {
+    web.setFrameSize(NSSize(width: 900, height: 850))
     _ = try await waitForSnapshot(from: controller)
     web.configuration.userContentController.add(rules)
     _ = try await web.evaluateJavaScript(
@@ -1390,12 +1442,18 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   private func checkMermaidPreview(in web: WKWebView, label: String) async throws {
-    _ = try await web.evaluateJavaScript(
-      "document.querySelector('.is-mermaid .mermaid-preview button')?.click()")
-    let state = try await waitForJavaScriptValue(
-      in: web, script: "document.querySelector('.is-mermaid .mermaid-preview')?.dataset.state",
-      attempts: 200
-    ) { ["ready", "error"].contains($0 as? String ?? "") }
+    // Let the same IntersectionObserver as the reader start the local preview.
+    // Checking the viewport rectangle also rejects a hidden SVG already in the DOM.
+    let visible = try await waitForJavaScriptValue(
+      in: web,
+      script: """
+        (() => {
+          const svg = document.querySelector('.is-mermaid .mermaid-preview[data-state="ready"] > svg');
+          const rect = svg?.getBoundingClientRect();
+          return !!rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
+        })()
+        """, attempts: 120
+    ) { $0 as? Bool == true }
     let evidence = try await web.evaluateJavaScript(
       """
       (() => {
@@ -1404,15 +1462,33 @@ final class EditorWebViewTests: XCTestCase {
           document.querySelector('script[src$="/vendor/mermaid-11.17.2.min.js"]')?.src || '',
           [...document.scripts].every(script => !script.src || script.src.startsWith('darter-editor://app/')),
           window.mermaidNetworkProbe,
+          preview.dataset.state,
           preview.dataset.failure || ''];
       })()
       """)
     let fields = try XCTUnwrap(evidence as? [Any])
-    XCTAssertEqual(state as? String, "ready", String(describing: fields[4]))
+    _ = try XCTUnwrap(
+      visible as? Bool == true ? visible : nil,
+      "SVG 没有进入视口。预览状态 \(fields[4])，错误 \(fields[5])")
     XCTAssertTrue((fields[0] as? String)?.contains(label) == true)
     XCTAssertEqual(fields[1] as? String, "darter-editor://app/vendor/mermaid-11.17.2.min.js")
     XCTAssertEqual(fields[2] as? Bool, true)
     XCTAssertEqual(fields[3] as? String, "blocked")
+  }
+
+  @MainActor
+  private func checkVisibleMermaidError(in web: WKWebView) async throws {
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script: """
+        (() => {
+          const message = document.querySelector('.mermaid-preview[data-state="error"] .technical-preview-status');
+          const rect = message?.getBoundingClientRect();
+          return rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight
+            ? message.textContent : '';
+        })()
+        """
+    ) { ($0 as? String)?.contains("原文已保留") == true }
   }
 
   @MainActor

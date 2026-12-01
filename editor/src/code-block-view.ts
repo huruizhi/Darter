@@ -199,7 +199,8 @@ export function createCodeBlockNodeViews(context: CodeBlockViewContext) {
     });
     editDiagram.addEventListener("pointerdown", event => event.preventDefault());
     editDiagram.addEventListener("click", enterDiagramCode);
-    dom.append(toolbar, diagram, editDiagram, body);
+    // Keep the live preview below the code so rendering cannot shift the caret.
+    dom.append(toolbar, body, diagram, editDiagram);
 
     const queryOwner = {};
     const picker = mountCodeLanguagePicker({ toolbar, view, node: () => node, getPos,
