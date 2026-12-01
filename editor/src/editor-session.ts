@@ -30,6 +30,7 @@ import {
 } from "./inline-formatting";
 import { parseMarkdown } from "./markdown-codec";
 import { inkoraSchema } from "./schema";
+import type { FormatProof } from "./format-proof";
 
 export interface EditorSessionStatus {
   revision: number;
@@ -52,6 +53,7 @@ export type PastePayload =
 
 export interface EditorStateOptions {
   requestLink?: LinkRequest;
+  proveFormat?: FormatProof;
 }
 
 const historyKeymap = keymap({
@@ -89,8 +91,8 @@ function createEditorState(
       ...(includeHistory ? [history(), historyKeymap] : []),
       createBlockInputRules(),
       createInlineInputRules(),
-      createBlockKeymap(),
-      createInlineKeymap(options.requestLink),
+      createBlockKeymap(options.proveFormat),
+      createInlineKeymap(options.requestLink, options.proveFormat),
       createPastePlugin(),
     ],
   });

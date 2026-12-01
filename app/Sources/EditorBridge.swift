@@ -133,7 +133,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   private enum MutationPayload {
     case editorCommand(BridgeEditorCommand)
-    case tableInsertion(anchor: Int, head: Int)
+    case selectionCommand(BridgeEditorCommand, anchor: Int, head: Int, isCurrent: () -> Bool)
     case imageImport(
       documentEpoch: String, assetID: String, uri: String, alt: String,
       title: String?, displayURL: String, selectionAnchor: Int, selectionHead: Int)
@@ -146,7 +146,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     var requiresStrictBinding: Bool {
       switch self {
-      case .imageImport, .imageDescriptors, .imageSave, .tableInsertion: true
+      case .imageImport, .imageDescriptors, .imageSave, .selectionCommand: true
       case .editorCommand(let command): !command.isHistory
       }
     }
@@ -166,10 +166,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command)
-      case .tableInsertion(let anchor, let head):
+      case .selectionCommand(let command, let anchor, let head, _):
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
-          command: .insertTable, selectionAnchor: anchor, selectionHead: head)
+          command: command, selectionAnchor: anchor, selectionHead: head)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
         let selectionAnchor, let selectionHead):
@@ -323,6 +323,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   func requestState(
+    verifyFormats: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -331,7 +332,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
     let requestID = UUID().uuidString
     stateRequests[requestID] = completion
-    sendImmediately(.queryState(requestID: requestID, observeCommands: true)) { [weak self] error in
+    sendImmediately(
+      .queryState(requestID: requestID, observeCommands: true, verifyFormats: verifyFormats)
+    ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
       else { return }
       callback(.failure(error))
@@ -404,19 +407,30 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   func executeEditorCommand(
     _ command: BridgeEditorCommand,
-    selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     completion: @escaping (Error?) -> Void = { _ in }
   ) {
-    if command == .insertTable {
-      guard let selectionAnchor, let selectionHead else {
-        completion(EditorBridgeError.invalidMessage)
-        return
-      }
-      enqueueMutation(
-        .tableInsertion(anchor: selectionAnchor, head: selectionHead), completion: completion)
-    } else {
-      enqueueMutation(.editorCommand(command), completion: completion)
+    guard !command.bindsSelection else {
+      completion(EditorBridgeError.invalidMessage)
+      return
     }
+    enqueueMutation(.editorCommand(command), completion: completion)
+  }
+
+  func executeSelectionCommand(
+    _ command: BridgeEditorCommand,
+    at state: BridgeEditorState,
+    isCurrent: @escaping () -> Bool,
+    completion: @escaping (Error?) -> Void = { _ in }
+  ) {
+    guard command.bindsSelection, let anchor = state.selectionAnchor, let head = state.selectionHead
+    else {
+      completion(EditorBridgeError.invalidMessage)
+      return
+    }
+    // Keep the queried revision with its endpoints even while another command is in flight.
+    enqueueMutation(
+      .selectionCommand(command, anchor: anchor, head: head, isCurrent: isCurrent),
+      requiredBinding: (state.documentID, state.revision), completion: completion)
   }
 
   func applyImageImport(
@@ -823,6 +837,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
 
     let request = editorCommandQueue.removeFirst()
+    if case .selectionCommand(_, _, _, let isCurrent) = request.payload,
+      request.binding?.documentID != documentID || request.binding?.revision != revision
+        || !isCurrent()
+    {
+      request.completion(EditorBridgeError.staleRevision)
+      processNextEditorCommand()
+      return
+    }
     let commandDocumentID = request.binding?.documentID ?? documentID
     let commandRevision = request.binding?.revision ?? revision
     let requestID = UUID().uuidString

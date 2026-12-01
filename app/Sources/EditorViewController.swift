@@ -402,6 +402,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
+    if command.isVisualFormat, !ownsEditorCommandFocus { return false }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
@@ -409,8 +410,21 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
   }
 
-  func refreshEditorCommands(completion: @escaping () -> Void = {}) {
-    bridge?.requestState { _ in completion() }
+  private var ownsEditorCommandFocus: Bool {
+    guard let document, editorState?.documentID == document.bridgeDocumentID,
+      let webView
+    else { return false }
+    // A headless WKWebView follows the web focus check. In an AppKit window,
+    // the active document and its WebKit responder must also own native focus.
+    guard let window = webView.window else { return true }
+    guard window.isKeyWindow, window.attachedSheet == nil,
+      let responder = window.firstResponder as? NSView
+    else { return false }
+    return responder.isDescendant(of: webView)
+  }
+
+  func refreshEditorCommands(verifyFormats: Bool = false, completion: @escaping () -> Void = {}) {
+    bridge?.requestState(verifyFormats: verifyFormats) { _ in completion() }
   }
 
   func performEditorCommand(_ command: BridgeEditorCommand) {
@@ -419,21 +433,29 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command)
       return
     }
+    if command.isVisualFormat, !ownsEditorCommandFocus { return }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState { [weak self] result in
       guard let self, self.documentEpoch == epoch,
         case .success(let state) = result,
-        state.availableCommands?.contains(command) == true,
-        self.canPerformEditorCommand(command)
+        command.isVisualFormat
+          ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
+          : state.availableCommands?.contains(command) == true
+            && self.canPerformEditorCommand(command)
       else { return }
       if command == .insertImage {
         self.chooseImage(nil)
+      } else if command.bindsSelection {
+        self.bridge?.executeSelectionCommand(
+          command, at: state,
+          isCurrent: { [weak self] in
+            guard let self, self.documentEpoch == epoch else { return false }
+            return !command.isVisualFormat || self.ownsEditorCommandFocus
+          })
       } else {
-        self.bridge?.executeEditorCommand(
-          command,
-          selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead)
+        self.bridge?.executeEditorCommand(command)
       }
     }
   }

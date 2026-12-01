@@ -1618,6 +1618,25 @@ export class SourceAuthoritySession {
     this.diagnostic = '';
   }
 
+  canApplyFormat(transaction: Transaction): boolean {
+    if (this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
+    if (!transaction.docChanged) return transaction.storedMarksSet;
+
+    // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
+    const trial = new SourceAuthoritySession('', this.options);
+    trial.restore(this.snapshot());
+    trial.epoch = this.epoch;
+    trial.version = this.version;
+    trial.preferredEol = this.preferredEol;
+    trial.parsedSourceCache = this.parsedSourceCache;
+    const context = this.projectionContextCache;
+    if (context?.projection === this.projection) {
+      trial.projectionContextCache = { ...context, projection: trial.projection };
+    }
+    return trial.dispatchTransaction(transaction) &&
+      trial.currentRaw !== this.currentRaw && trial.saveEligible;
+  }
+
   dispatch(transaction: Transaction): boolean {
     const before = this.currentRaw;
     const accepted = this.dispatchTransaction(transaction);
@@ -1703,7 +1722,8 @@ export class SourceAuthoritySession {
             throw Error(`事务 PM ${position}/${side} 映射失败：${error instanceof Error ? error.message : String(error)}`);
           }
         }, this.preferredEol, context.ledger,
-        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined);
+        this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined,
+        this.pendingMathFence === undefined ? raw => this.parseSource(raw) : undefined);
       attemptedRaw = plan.candidate;
       const target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);

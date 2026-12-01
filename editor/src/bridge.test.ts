@@ -9,6 +9,14 @@ import {
 } from "./bridge";
 
 describe("Bridge protocol v1 contracts", () => {
+  it("accepts an optional boolean for format-menu verification", () => {
+    const query = { protocolVersion: 1, type: "queryState", requestID: "format-menu" };
+    expect(decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: true })))
+      .toEqual({ ...query, verifyFormats: true });
+    expect(() => decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: "true" })))
+      .toThrow("Invalid verifyFormats");
+  });
+
   it("decodes loadDocument without changing Markdown bytes", () => {
     const markdown = "# 标题\r\n\r\nemoji: 🖋️";
 
@@ -138,6 +146,18 @@ describe("Bridge protocol v1 contracts", () => {
         '{"protocolVersion":1,"type":"executeCommand","requestID":"cmd-1","documentID":"doc-1","revision":0,"command":"formatDisk"}',
       ),
     ).toThrow("Invalid editor command");
+  });
+
+  it("requires safe selection endpoints and preserves their direction for format commands", () => {
+    const decode = (selectionAnchor: unknown, selectionHead: unknown) => decodeNativeCommand(JSON.stringify({
+      protocolVersion: 1, type: "executeCommand", requestID: "format-1",
+      documentID: "doc-1", revision: 8, command: "formatBold", selectionAnchor, selectionHead,
+    }));
+    expect(decode(6, 2)).toMatchObject({ selectionAnchor: 6, selectionHead: 2 });
+    expect(() => decode(undefined, 2)).toThrow("Invalid selectionAnchor");
+    expect(() => decode(6, undefined)).toThrow("Invalid selectionHead");
+    expect(() => decode(-1, 2)).toThrow("Invalid selectionAnchor");
+    expect(() => decode(6, Number.MAX_SAFE_INTEGER + 1)).toThrow("Invalid selectionHead");
   });
 
   it("encodes every editor event with protocolVersion", () => {

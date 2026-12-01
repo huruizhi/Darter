@@ -1,10 +1,27 @@
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
 
+export const VISUAL_FORMAT_COMMANDS = [
+  "formatBold", "formatItalic", "formatStrike", "formatInlineCode", "formatParagraph",
+  "formatHeading1", "formatHeading2", "formatHeading3", "formatHeading4", "formatHeading5", "formatHeading6",
+  "formatOrderedList", "formatBulletList", "formatQuote",
+] as const;
+export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
+
 export const EDITOR_COMMANDS = [
+  ...VISUAL_FORMAT_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
   "insertTable", "insertImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
+
+export function isVisualFormatCommand(command: string): command is VisualFormatCommand {
+  return (VISUAL_FORMAT_COMMANDS as readonly string[]).includes(command);
+}
+
+export function commandBindsSelection(command: EditorCommand): boolean {
+  return command === "insertTable" || isVisualFormatCommand(command);
+}
+
 export type EditorErrorCode =
   | "invalid_message"
   | "unsupported_version"
@@ -103,6 +120,7 @@ export type NativeCommand = PresentationCommand
       type: "queryState";
       requestID: string;
       observeCommands?: boolean;
+      verifyFormats?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -248,7 +266,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         command: command as EditorCommand,
-        ...(command === "insertTable" ? {
+        ...(commandBindsSelection(command as EditorCommand) ? {
           selectionAnchor: requireSafePosition(value, "selectionAnchor"),
           selectionHead: requireSafePosition(value, "selectionHead"),
         } : {}),
@@ -258,11 +276,15 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.observeCommands !== undefined && typeof value.observeCommands !== "boolean") {
         throw new Error("Invalid observeCommands");
       }
+      if (value.verifyFormats !== undefined && typeof value.verifyFormats !== "boolean") {
+        throw new Error("Invalid verifyFormats");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
         requestID,
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
+        ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
       };
     case "applyImageImport":
       return {

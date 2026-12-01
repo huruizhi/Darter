@@ -3,6 +3,7 @@ import { InputRule, inputRules, undoInputRule } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
 import type { Attrs, MarkType } from "prosemirror-model";
 import type { Command, EditorState, Plugin, Transaction } from "prosemirror-state";
+import { withFormatProof, type FormatProof } from "./format-proof";
 import { inkoraSchema } from "./schema";
 
 export { undoInputRule };
@@ -66,12 +67,12 @@ export function isMarkActive(state: EditorState, markType: MarkType): boolean {
   return state.doc.rangeHasMark(from, to, markType);
 }
 
-export function inlineKeyBindings(requestLink?: LinkRequest): Record<string, Command> {
+export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: FormatProof): Record<string, Command> {
   return {
-    "Mod-b": toggleStrong,
-    "Mod-i": toggleEm,
-    "Mod-Shift-x": toggleStrike,
-    "Mod-e": toggleCode,
+    "Mod-b": withFormatProof(toggleStrong, proveFormat),
+    "Mod-i": withFormatProof(toggleEm, proveFormat),
+    "Mod-Shift-x": withFormatProof(toggleStrike, proveFormat),
+    "Mod-e": withFormatProof(toggleCode, proveFormat),
     "Mod-k": (state, dispatch) => {
       const result = requestLink?.(state);
       if (result === true) return true;
@@ -82,8 +83,8 @@ export function inlineKeyBindings(requestLink?: LinkRequest): Record<string, Com
   };
 }
 
-export function createInlineKeymap(requestLink?: LinkRequest): Plugin {
-  return keymap(inlineKeyBindings(requestLink));
+export function createInlineKeymap(requestLink?: LinkRequest, proveFormat?: FormatProof): Plugin {
+  return keymap(inlineKeyBindings(requestLink, proveFormat));
 }
 
 function markInputRule(

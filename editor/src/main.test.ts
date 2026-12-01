@@ -279,6 +279,410 @@ it("原生 ⌘F 打开单行查找，最右侧唯一侧栏按钮展开左侧大�
   expect(css).toMatch(/\.native-chrome[\s\S]*\.search-toggle\s*\{\s*display:\s*none/s);
 });
 
+it.each([
+  { command: "formatBold", key: "b", formatted: "**中文**正文" },
+  { command: "formatItalic", key: "i", formatted: "*中文*正文" },
+  { command: "formatStrike", key: "X", keyCode: 88, shiftKey: true, formatted: "~~中文~~正文" },
+  { command: "formatInlineCode", key: "e", formatted: "`中文`正文" },
+  { command: "formatParagraph", key: "0", altKey: true, prefix: "## ", formatted: "中文正文" },
+  { command: "formatHeading1", key: "1", altKey: true, formatted: "# 中文正文" },
+  { command: "formatHeading2", key: "2", altKey: true, formatted: "## 中文正文" },
+  { command: "formatHeading3", key: "3", altKey: true, formatted: "### 中文正文" },
+  { command: "formatHeading4", key: "4", altKey: true, formatted: "#### 中文正文" },
+  { command: "formatHeading5", key: "5", altKey: true, formatted: "##### 中文正文" },
+  { command: "formatHeading6", key: "6", altKey: true, formatted: "###### 中文正文" },
+  { command: "formatOrderedList", key: "&", keyCode: 55, shiftKey: true, formatted: "1. 中文正文" },
+  { command: "formatBulletList", key: "*", keyCode: 56, shiftKey: true, formatted: "- 中文正文" },
+  { command: "formatQuote", key: ">", keyCode: 190, shiftKey: true, formatted: "> 中文正文" },
+])("原生 $command 与既有键位共享有向选区、当前原文和一次撤销", async ({ command, key, keyCode, altKey, shiftKey, prefix = "", formatted }) => {
+  const h = await bootMain();
+  const suffix = "\r\n\r\n__保留__  \n";
+  const raw = prefix + "中文正文" + suffix;
+  const select = () => {
+    const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    view.focus();
+    const text = view.querySelector("p, h2")!.firstChild!;
+    h.dom.window.getSelection()!.setBaseAndExtent(text, 2, text, 0);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    return view;
+  };
+  h.receive({ type: "loadDocument", requestID: "native-format-load", documentID: "native-format", revision: 0, text: raw });
+  select();
+  h.receive({ type: "queryState", requestID: "native-format-target", verifyFormats: true });
+  const target = h.sent.at(-1)!.state!;
+  expect(target).toMatchObject({ selectionAnchor: prefix.length + 2, selectionHead: prefix.length,
+    availableCommands: expect.arrayContaining([command]) });
+  h.receive({ type: "executeCommand", requestID: "native-format", command,
+    documentID: target.documentID, revision: target.revision,
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: 1, canUndo: true } });
+  h.receive({ type: "queryState", requestID: "native-format-selection" });
+  const { selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+  expect(selectionAnchor!).toBeGreaterThan(selectionHead!);
+  h.receive({ type: "createSnapshot", requestID: "native-format-snapshot", documentID: "native-format", revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ text: formatted + suffix });
+  h.receive({ type: "executeCommand", requestID: "native-format-undo", documentID: "native-format", revision: 1, command: "undo" });
+  expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: 2, canUndo: false, canRedo: true } });
+  h.receive({ type: "createSnapshot", requestID: "native-format-undone", documentID: "native-format", revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ text: raw });
+  h.receive({ type: "executeCommand", requestID: "native-format-redo", documentID: "native-format", revision: 2, command: "redo" });
+  h.receive({ type: "createSnapshot", requestID: "native-format-redone", documentID: "native-format", revision: 3 });
+  expect(h.sent.at(-1)).toMatchObject({ text: formatted + suffix });
+
+  h.receive({ type: "loadDocument", requestID: "shortcut-format-load", documentID: "shortcut-format", revision: 0, text: raw });
+  const view = select();
+  const event = new h.dom.window.KeyboardEvent("keydown", {
+    key, keyCode, altKey, shiftKey, metaKey: true, bubbles: true, cancelable: true,
+  });
+  expect(view.dispatchEvent(event)).toBe(false);
+  h.receive({ type: "queryState", requestID: "shortcut-format-selection" });
+  expect(h.sent.at(-1)).toMatchObject({ state: { revision: 1, selectionAnchor, selectionHead } });
+  h.receive({ type: "createSnapshot", requestID: "shortcut-format-snapshot", documentID: "shortcut-format", revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ text: formatted + suffix });
+});
+
+async function bootFormatRegression(raw: string) {
+  const h = await bootMain();
+  const documentID = "format-regression";
+  let serial = 0;
+  const receive = (type: string, fields: Record<string, unknown> = {}) => {
+    const requestID = "format-regression-" + ++serial;
+    h.receive({ type, documentID, revision: h.lastRevision(), requestID, ...fields });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  receive("loadDocument", { text: raw });
+  const state = () => receive("queryState", { verifyFormats: true })!.state!;
+  const select = (selector: string, anchor: number, head: number, headSelector = selector) => {
+    const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    view.focus();
+    const text = view.querySelector(selector)!.firstChild!;
+    h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, view.querySelector(headSelector)!.firstChild!, head);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  };
+  const execute = (command: string) => {
+    const { selectionAnchor, selectionHead } = state();
+    return receive("executeCommand", { command, selectionAnchor, selectionHead });
+  };
+  const format = (via: string, command: string, key: string, altKey = false, shiftKey = false) => {
+    if (via === "菜单桥接") return execute(command);
+    h.editorHost().querySelector("#editor")!.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", {
+      key, metaKey: true, altKey, shiftKey, bubbles: true, cancelable: true,
+    }));
+  };
+  const replaceSelectedText = async (value: string) => {
+    const selection = h.dom.window.getSelection()!;
+    const range = selection.getRangeAt(0);
+    expect(range.startContainer).toBe(range.endContainer);
+    const text = range.startContainer as Text;
+    const offset = range.startOffset;
+    text.replaceData(offset, range.endOffset - offset, value);
+    selection.collapse(text, offset + value.length);
+    h.editorHost().querySelector("#editor")!.dispatchEvent(new h.dom.window.InputEvent("input", {
+      inputType: "insertText", data: value, bubbles: true,
+    }));
+    await settle();
+  };
+  const snapshot = () => receive("createSnapshot");
+  return { state, select, execute, format, replaceSelectedText, snapshot };
+}
+
+it("长文换到含链接和标记的段落后重新验证格式", async () => {
+  const prefix = "中文正文\r\n\r\n".repeat(180);
+  const tail = "[链接](https://example.com)与 __标记__\r\n续行\n\na\nb\n";
+  const raw = prefix + tail;
+  const h = await bootFormatRegression(raw);
+  h.select("p", 4, 0);
+  expect(h.state()).toMatchObject({ availableCommands: expect.arrayContaining(["formatBold", "formatInlineCode"]) });
+  h.select("p:nth-last-child(2) strong", 2, 0);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: raw.indexOf("标记") + 2,
+    selectionHead: raw.indexOf("标记"),
+    availableCommands: expect.arrayContaining(["formatBold"]),
+  });
+  expect(h.execute("formatBold")).toMatchObject({ type: "stateChanged", state: { revision: 1, canUndo: true } });
+  const changed = prefix + tail.replace("__标记__", "标记");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw });
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: changed });
+  h.select("p:last-child", 2, 1);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: changed.lastIndexOf("b\n"),
+    selectionHead: changed.lastIndexOf("a\nb\n") + 1,
+    availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+  });
+});
+
+describe.each(["菜单桥接", "快捷键"])("%s 按原文补丁能力校验格式", via => {
+  it.each([
+    { raw: "## 标题\r\n\r\n正文\r\n", anchorBlock: "p", headBlock: "h2", level: 2, offsets: [10, 4] },
+    { raw: "标题\r\n----\r\n", anchorBlock: "h2", headBlock: "h2", level: 3, offsets: [1, 1] },
+  ])("不可提交的标题转换保留原文与历史 $raw", async ({ raw, anchorBlock, headBlock, level, offsets }) => {
+    const h = await bootFormatRegression(raw);
+    h.select(anchorBlock, 1, 1, headBlock);
+    const unchanged = {
+      revision: 0, selectionAnchor: offsets[0], selectionHead: offsets[1],
+      canUndo: false, canRedo: false, unresolved: false, saveEligible: true, dirty: false,
+    };
+    expect(h.state()).toMatchObject(unchanged);
+    const command = "formatHeading" + level;
+    expect(h.state()).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
+    const result = h.format(via, command, String(level), true);
+    if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+  });
+
+  it.each(["\n", "\r\n"])("软换行 %j 拒绝行内代码并可在原选区继续输入", async eol => {
+    const raw = "a" + eol + "b" + eol;
+    const h = await bootFormatRegression(raw);
+    h.select("p", 2, 1);
+    const unchanged = {
+      revision: 0, selectionAnchor: 1 + eol.length, selectionHead: 1,
+      canUndo: false, canRedo: false, unresolved: false, saveEligible: true, dirty: false,
+    };
+    expect(h.state()).toMatchObject({ ...unchanged, availableCommands: expect.not.arrayContaining(["formatInlineCode"]) });
+    const result = h.format(via, "formatInlineCode", "e");
+    if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+    await h.replaceSelectedText("中");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a中b" + eol, revision: 1 });
+    h.execute("undo");
+    expect(h.state()).toMatchObject({ ...unchanged, revision: 2, canRedo: true });
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+    h.execute("redo");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a中b" + eol, revision: 3 });
+  });
+
+  it.each([0x2028, 0x2029, 0xFEFF])("可提交的 Unicode 标记 %i 保留保存、选区和历史", async codepoint => {
+    const character = String.fromCodePoint(codepoint);
+    const raw = "a" + character + "b\n";
+    const marked = "a**" + character + "**b\n";
+    const h = await bootFormatRegression(raw);
+    h.select("p", 2, 1);
+    expect(h.state()).toMatchObject({ selectionAnchor: 2, selectionHead: 1, saveEligible: true });
+    expect(h.state()).toMatchObject({ availableCommands: expect.arrayContaining(["formatBold"]) });
+    h.format(via, "formatBold", "b");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: marked, revision: 1 });
+    expect(h.state()).toMatchObject({ canUndo: true, canRedo: false, unresolved: false, saveEligible: true });
+    h.execute("undo");
+    expect(h.state()).toMatchObject({ revision: 2, canUndo: false, canRedo: true, selectionAnchor: 2, selectionHead: 1 });
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+    h.execute("redo");
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: marked, revision: 3 });
+  });
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 拒绝纯空格格式后保持有向选区和保存资格", async via => {
+  const raw = "a   b\n";
+  const h = await bootFormatRegression(raw);
+  h.select("p", 4, 1);
+  const unchanged = {
+    selectionAnchor: 4, selectionHead: 1, revision: 0, canUndo: false, canRedo: false,
+    dirty: false, unresolved: false, saveEligible: true,
+  };
+  expect(h.state()).toMatchObject(unchanged);
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+  for (const [command, key, shiftKey] of [
+    ["formatBold", "b", false],
+    ["formatItalic", "i", false],
+    ["formatStrike", "x", true],
+    ["formatInlineCode", "e", false],
+  ] as const) {
+    expect(h.state()).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
+    const result = h.format(via, command, key, false, shiftKey);
+    if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+  }
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 可格式化混合文本、去除既有粗体及保留制表符代码", async via => {
+  const h = await bootFormatRegression("a   b c\n\n**d   e**\n\nx\ty\n");
+  h.select("p", 6, 1);
+  h.format(via, "formatBold", "b");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a   **b** c\n\n**d   e**\n\nx\ty\n", revision: 1 });
+  h.select("p:nth-of-type(2) strong", 4, 1);
+  h.format(via, "formatBold", "b");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a   **b** c\n\n**d**   **e**\n\nx\ty\n", revision: 2 });
+  h.select("p:nth-of-type(3)", 2, 1);
+  h.format(via, "formatInlineCode", "e");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "a   **b** c\n\n**d**   **e**\n\nx`\t`y\n", revision: 3 });
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 的同级标题保留原文、光标及重做历史", async via => {
+  const suffix = "\r\n\r\n__保留__  \n";
+  const raw = "## 中文正文" + suffix;
+  const bold = "## **中文**正文" + suffix;
+  const h = await bootFormatRegression(raw);
+  h.select("h2", 2, 0);
+  h.format(via, "formatBold", "b");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: bold, revision: 1 });
+  h.execute("undo");
+  h.select("h2", 2, 2);
+  const unchanged = {
+    revision: 2, canUndo: false, canRedo: true, selectionAnchor: 5, selectionHead: 5,
+    dirty: false, unresolved: false, saveEligible: true,
+  };
+  expect(h.state()).toMatchObject(unchanged);
+  expect(h.state()).toMatchObject({ availableCommands: expect.not.arrayContaining(["formatHeading2"]) });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    h.format(via, "formatHeading2", "2", true);
+    expect(h.state()).toMatchObject(unchanged);
+    expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+  }
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: bold, revision: 3 });
+  h.execute("undo");
+  h.select("h2", 2, 2);
+  h.format(via, "formatHeading3", "3", true);
+  h.format(via, "formatHeading3", "3", true);
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: "### 中文正文" + suffix, revision: 5 });
+  h.execute("undo");
+  expect(h.state()).toMatchObject({ revision: 6, canUndo: false, canRedo: true });
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 6 });
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 的同级标题保留 Setext 拼写和有向选区", async via => {
+  const raw = "中文正文\r\n-----  \r\n\r\n__保留__  \n";
+  const h = await bootFormatRegression(raw);
+  h.select("h2", 2, 0);
+  h.format(via, "formatHeading2", "2", true);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: 2, selectionHead: 0, revision: 0, canUndo: false, canRedo: false,
+    unresolved: false, saveEligible: true,
+  });
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
+it("通用查询和选区广播跳过格式证明，打开格式菜单才核验当前选区", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "canApplyFormat");
+  try {
+    h.receive({ type: "loadDocument", requestID: "load-format-availability", documentID: "format-availability", revision: 0,
+      text: "a\nb\n" });
+    const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    const text = editor.querySelector("p")!.firstChild!;
+    const select = (anchor: number, head: number) => {
+      editor.focus();
+      h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, text, head);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    select(1, 0);
+    h.receive({ type: "queryState", requestID: "state-without-formats", observeCommands: true });
+    expect(prove).not.toHaveBeenCalled();
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.arrayContaining(["find", "insertTable"]),
+    });
+    h.receive({ type: "queryState", requestID: "format-menu", verifyFormats: true });
+    expect(prove).toHaveBeenCalled();
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.arrayContaining(["formatBold", "formatInlineCode"]),
+    });
+    prove.mockClear();
+    select(2, 1);
+    await settle();
+    const moved = h.sent.filter(message => message.type === "commandsChanged").at(-1);
+    expect(moved).toMatchObject({ documentID: "format-availability", revision: 0,
+      availableCommands: expect.arrayContaining(["find", "insertTable"]) });
+    expect(moved!.availableCommands).not.toContain("formatInlineCode");
+    expect(prove).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "ordinary-moved-query" });
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      selectionAnchor: 2, selectionHead: 1,
+      availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+    });
+    expect(prove).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "lf-format-menu", verifyFormats: true });
+    expect(h.sent.at(-1)?.state).toMatchObject({
+      availableCommands: expect.not.arrayContaining(["formatInlineCode"]),
+    });
+    prove.mockClear();
+    select(3, 2);
+    h.receive({ type: "executeCommand", requestID: "single-format", documentID: "format-availability", revision: 0,
+      command: "formatBold", selectionAnchor: 3, selectionHead: 2 });
+    expect(prove).toHaveBeenCalledTimes(1);
+    expect(h.sent.find(message => message.requestID === "single-format")).toMatchObject({ type: "stateChanged",
+      state: { revision: 1, canUndo: true } });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
+it("格式命令拒绝焦点、文档、修订、选区及草稿失配", async () => {
+  const h = await bootMain();
+  const raw = "中文正文\r\n";
+  const document = h.dom.window.document;
+  const binding = { documentID: "format", revision: 0, selectionAnchor: 2, selectionHead: 0 };
+  const attempt = (id: string, expected = "command_rejected", overrides: Record<string, unknown> = {}) => {
+    h.receive({ type: "executeCommand", requestID: id, command: "formatBold", ...binding, ...overrides });
+    expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
+  };
+  const unavailable = (id: string) => {
+    h.receive({ type: "queryState", requestID: id });
+    expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining(["formatBold"]) });
+  };
+  attempt("no-document", "editor_not_ready");
+  h.receive({ type: "loadDocument", requestID: "guard-load", documentID: "format", revision: 0, text: raw });
+  const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  view.focus();
+  const text = view.querySelector("p")!.firstChild!;
+  const selection = h.dom.window.getSelection()!;
+  selection.setBaseAndExtent(text, 2, text, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true });
+  expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining(["formatBold"]) });
+  attempt("wrong-document", "stale_revision", { documentID: "previous" });
+  attempt("wrong-revision", "stale_revision", { revision: 1 });
+  attempt("swapped-direction", "command_rejected", { selectionAnchor: 0, selectionHead: 2 });
+
+  selection.collapse(text, 4);
+  // The live selection has moved, and PM has not consumed its selectionchange yet.
+  attempt("pending-selection");
+  selection.setBaseAndExtent(text, 2, text, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  view.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  unavailable("composing-availability");
+  attempt("active-composition");
+  view.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+  await settle();
+  h.searchButton().click();
+  unavailable("search-availability");
+  attempt("search-focus");
+  h.searchClose().click();
+  h.toggle().focus();
+  unavailable("button-availability");
+  attempt("button-focus");
+
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(0, 2, "backward");
+  unavailable("source-availability");
+  attempt("source-mode");
+  h.receive({ type: "executeCommand", requestID: "format-split", documentID: "format", revision: 0, command: "splitMode" });
+  area.value = "保留草稿\n";
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  area.setSelectionRange(0, 2, "backward");
+  unavailable("split-availability");
+  attempt("split-draft");
+  expect(area.value).toBe("保留草稿\n");
+  expect(h.lastRevision()).toBe(0);
+  h.sourceCancel().click();
+  h.receive({ type: "createSnapshot", requestID: "guard-snapshot", documentID: "format", revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+
+  const readOnly = "中文\r正文";
+  h.receive({ type: "loadDocument", requestID: "read-only-load", documentID: "read-only", revision: 0, text: readOnly });
+  expect(h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")?.readOnly).toBe(true);
+  unavailable("readonly-availability");
+  attempt("read-only", "command_rejected", { documentID: "read-only", selectionAnchor: 0 });
+  h.receive({ type: "createSnapshot", requestID: "read-only-snapshot", documentID: "read-only", revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: readOnly, revision: 0 });
+});
+
 it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒绝", async () => {
   const h = await bootMain();
   const raw = "正文。\n";

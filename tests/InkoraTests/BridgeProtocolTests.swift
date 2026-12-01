@@ -1,6 +1,18 @@
 import XCTest
 
 final class BridgeProtocolTests: XCTestCase {
+  func testOnlyExplicitStateQueriesRequestFormatProofs() throws {
+    let plain = BridgeNativeCommand.queryState(requestID: "plain", observeCommands: true)
+    let format = BridgeNativeCommand.queryState(requestID: "format", verifyFormats: true)
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    XCTAssertNil(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(plain)).verifyFormats)
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(format)).verifyFormats, true
+    )
+  }
+
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
@@ -201,6 +213,25 @@ final class BridgeProtocolTests: XCTestCase {
     XCTAssertEqual(command.documentID, "doc-1")
     XCTAssertEqual(command.revision, 8)
     XCTAssertEqual(command.command, .undo)
+  }
+
+  func testFormatCommandRequiresBothSafeDirectedEndpoints() throws {
+    let reverse = BridgeNativeCommand.execute(
+      requestID: "format-1", documentID: "doc-1", revision: 8, command: .formatBold,
+      selectionAnchor: 6, selectionHead: 2)
+    try reverse.validate()
+    let decoded = try JSONDecoder().decode(
+      BridgeNativeCommand.self, from: JSONEncoder().encode(reverse))
+    XCTAssertEqual(decoded, reverse)
+
+    for (anchor, head) in [(nil, 2), (6, nil), (-1, 2), (6, BridgeProtocolV1.maxSafeRevision + 1)] {
+      let invalid = BridgeNativeCommand.execute(
+        requestID: "format-invalid", documentID: "doc-1", revision: 8, command: .formatBold,
+        selectionAnchor: anchor, selectionHead: head)
+      XCTAssertThrowsError(try invalid.validate()) { error in
+        XCTAssertEqual(error as? BridgeProtocolValidationError, .missingField("selection"))
+      }
+    }
   }
 
   func testImageCommandsRoundTripWithStrictDocumentEpochAndCapabilities() throws {
