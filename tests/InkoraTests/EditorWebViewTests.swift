@@ -1734,6 +1734,16 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeMathSaveAsRejectsChangedCopyBeforeAdopting() async throws {
+    try await verifyMathSaveAsRejectsChangedCopy(duringVerification: true)
+  }
+
+  @MainActor
+  func testNativeMathSaveAsRejectsChangedCopyDuringFinalCommit() async throws {
+    try await verifyMathSaveAsRejectsChangedCopy(duringVerification: false)
+  }
+
+  @MainActor
+  private func verifyMathSaveAsRejectsChangedCopy(duringVerification: Bool) async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -1748,7 +1758,7 @@ final class EditorWebViewTests: XCTestCase {
     document.fileURL = input
     document.fileType = type
     let controller = EditorViewController(
-      document: document, resourceBundle: Bundle(for: Self.self))
+      document: document, resourceBundle: Bundle(for: Self.self), requestTimeout: .seconds(1))
     document.attachSidebarEditor(controller)
     controller.loadViewIfNeeded()
     let web = try XCTUnwrap(controller.view as? WKWebView)
@@ -1758,7 +1768,8 @@ final class EditorWebViewTests: XCTestCase {
       const receive = window.darter.receive;
       window.darter.receive = serialized => {
         const command = JSON.parse(serialized);
-        if (window.holdNextCopyReceipt && command.type === 'markSaved' && command.blockMathSaveAsReceipt) {
+        if (window.holdNextCopyReceipt && command.type === 'markSaved' && command.blockMathSaveAsReceipt &&
+            (command.verifyBlockMathSaveAs === true) === \(duringVerification)) {
           window.heldCopyReceipt = serialized;
           window.holdNextCopyReceipt = false;
         } else receive(serialized);
@@ -1823,10 +1834,16 @@ final class EditorWebViewTests: XCTestCase {
       XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
       XCTAssertEqual(try? Data(contentsOf: output), remainingBytes, name)
       guard saveError != nil, document.fileURL == input, draft as? String == "x^2" else { return }
+      _ = try await web.evaluateJavaScript("window.darter.receive(window.heldCopyReceipt); true")
     }
     _ = try await web.evaluateJavaScript(
       "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"
     )
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        "!document.querySelector('.block-math-editor') && document.activeElement.id === 'editor'"
+    ) { $0 as? Bool == true }
     let snapshot = try await requestSnapshot(from: controller)
     XCTAssertEqual(snapshot.text, raw)
     XCTAssertEqual(snapshot.revision, 0)
@@ -1838,6 +1855,37 @@ final class EditorWebViewTests: XCTestCase {
     }
     XCTAssertNil(ordinaryError)
     XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^3';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    let retry = directory.appendingPathComponent("Retry.md")
+    _ = try await web.evaluateJavaScript(
+      "window.holdNextCopyReceipt = true; delete window.heldCopyReceipt; true")
+    let completed = expectation(description: "settled valid retry")
+    var retried: Error?
+    var retryFinished = false
+    document.save(to: retry, ofType: type, for: .saveAsOperation) { error in
+      retried = error
+      retryFinished = true
+      completed.fulfill()
+    }
+    _ = try await waitForJavaScriptValue(in: web, script: "!!window.heldCopyReceipt") {
+      $0 as? Bool == true
+    }
+    try await Task.sleep(for: .milliseconds(1200))
+    XCTAssertFalse(retryFinished)
+    XCTAssertEqual(document.fileURL, input)
+    _ = try await web.evaluateJavaScript("window.darter.receive(window.heldCopyReceipt); true")
+    await fulfillment(of: [completed], timeout: 5)
+    XCTAssertNil(retried)
+    XCTAssertEqual(document.fileURL, retry)
+    XCTAssertEqual(document.bridgeRevision, 1)
+    XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+    XCTAssertEqual(
+      try Data(contentsOf: retry), Data(expected.replacingOccurrences(of: "x^2", with: "x^3").utf8))
   }
 
   @MainActor
@@ -1896,9 +1944,19 @@ final class EditorWebViewTests: XCTestCase {
       png, preferredName: "managed.png", authorizedDirectory: nil)
     try document.localImages().markInsertionAccepted(assetID: asset.id)
     let body = "正文\n\n"
+    let normalizedLinks =
+      collides
+      ? ""
+      : """
+
+
+      <https://example.com/Caf%C3%A9> <https://xn--fsqu00a.xn--0zwm56d/path>
+
+      """
     let raw =
       body + "$$\nx\n$$\n\n![managed](\(asset.markdownURI))\n\n![relative](\(existingURI))\n"
-    let diskRaw = body + "$$\nx\n$$\n\n![relative](\(existingURI))\n"
+      + normalizedLinks
+    let diskRaw = body + "$$\nx\n$$\n\n![relative](\(existingURI))\n" + normalizedLinks
     try Data(diskRaw.utf8).write(to: input)
     try document.read(from: input, ofType: type)
     try document.read(from: Data(raw.utf8), ofType: type)
@@ -1986,6 +2044,7 @@ final class EditorWebViewTests: XCTestCase {
     guard saved == nil else { return }
     let expected =
       body + "$$\nx^2\n$$\n\n![managed](\(managedURI))\n\n![relative](\(existingURI))\n"
+      + normalizedLinks
     XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
     XCTAssertEqual(try Data(contentsOf: input), Data(externallyModified.utf8))
     XCTAssertEqual(try Data(contentsOf: originalImage), existingPNG)

@@ -82,9 +82,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。
 
-用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。若含待落盘图片，Native 依照 `acceptedImageOwnership` 验证已接受原文中的图片归属，并用计划的 `rewrites` 请求最终候选。配套 `imageOwnership` 描述最终候选。Native 先写出副本，`markSaved` 携带回执和对应的图片重写。Web 仅在文档、加载代际、内容修订和草稿版本仍匹配时一次提交公式及图片路径并确认保存点。Native 收到该修订确认后采用新路径，随后按最终修订和归属刷新图片描述符。过期或拒绝的回执保留已写出的副本和原会话路径。普通保存、恢复和关闭快照继续拒绝未提交草稿。
+用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。若含待落盘图片，Native 依照 `acceptedImageOwnership` 验证已接受原文中的图片归属，并用计划的 `rewrites` 请求最终候选。配套 `imageOwnership` 描述最终候选。Native 先写出副本，`markSaved` 携带回执和对应的图片重写。Web 核对文档、加载代际、内容修订和草稿版本。Native 采用副本后，Web 一次提交公式及图片路径并确认保存点，Native 收到该修订确认后按最终归属刷新图片描述符。过期或拒绝的回执保留原会话路径与草稿。普通保存、恢复和关闭快照继续拒绝未提交草稿。
 
-副本写出后先用 `markSaved(verifyBlockMathSaveAs: true)` 核对当前草稿，响应保留原 revision 和保存点。Native 此时重查目标的文件身份、字节和修改时间，再发送提交回执。请求由配对响应、JS 执行失败或加载失效结束，避免仍可执行的回执落在已结束的保存之后。跨目录复制时，按已接受原文先预留原有图片的目标路径及其目录，待落盘图片沿用同名后缀规则分配剩余路径。公式另存确认后，撤销或重做只在恢复到有对应图片的历史步骤时更新路径，保留其引用式或行内写法。
+副本写出后先用 `markSaved(verifyBlockMathSaveAs: true)` 核对当前草稿，响应保留原 revision 和保存点。最终 `markSaved(authorizeBlockMathSaveAs: true)` 暂时锁定匹配的公式草稿。Web 通过仅限编辑器主框架的 `darterFormulaCopy` 消息提交一次请求 ID，Native 同步复核目标的文件身份、字节和修改时间并采用路径。拒绝时 Web 解锁并保留原草稿。加载失效或最终提交拒绝时，Native 恢复原路径。跨目录复制时按已接受原文预留原有图片的目标路径及其目录，待落盘图片沿用同名后缀规则。撤销或重做只在恢复相关历史一步时更新图片路径，保留引用式或行内写法和自动链接原文。
 
 ### `markSaved`
 

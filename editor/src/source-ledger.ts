@@ -493,9 +493,6 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
       }
     }
 
-    // Autolinks are deliberately limited to forms whose visible value is the
-    // literal value between angle brackets. Any normalization difference is a
-    // safe build failure later when PM text is compared.
     if (text[i] === '<') {
       const close = delimiterAt(text, i + 1, '>');
       if (close > i + 1 && close < to) {
@@ -506,8 +503,13 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
           const linkOwner = `inline-${++state.ownerSerial}`;
           state.expectations.push({ owner: linkOwner, mark: 'link', kind: 'autolink', href, title: null });
           addHidden(state, input, i, i + 1, 'delimiter', 'autolink-open', linkOwner);
-          if (visible !== value) throw Error(`尖括号链接 ${JSON.stringify(value)} 发生显示规范化，当前账本明确拒绝`);
-          scanPlain(state, input, i + 1, close, 'autolink-text', 'autolink', linkOwner);
+          if (visible === value) {
+            scanPlain(state, input, i + 1, close, 'autolink-text', 'autolink', linkOwner);
+          } else {
+            // The boundaries are exact; offsets inside a normalized label
+            // cannot be mapped to its percent-encoded or IDN source spelling.
+            addAtom(state, input, i + 1, close, visible, 'autolink-text', 'normalized-autolink', linkOwner);
+          }
           addHidden(state, input, close, close + 1, 'delimiter', 'autolink-close', linkOwner);
           i = close + 1;
           continue;

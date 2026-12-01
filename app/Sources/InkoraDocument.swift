@@ -929,23 +929,42 @@ final class InkoraDocument: NSDocument {
       finishCurrentSave(unadopted)
       return
     }
-    let verifyWrittenCopy = {
-      let matches = (try? WrittenFormulaCopy(url: save.url)) == committed
-      unadopted.destinationChanged = !matches
-      return matches
-    }
-    controller.confirmFormulaCopy(snapshot, verifyWrittenCopy: verifyWrittenCopy) {
-      [weak self] accepted in
-      guard let self else { return }
-      guard accepted, snapshot.documentID == self.bridgeDocumentID,
-        self.editorViewController === controller, controller.document === self
-      else {
-        self.finishCurrentSave(unadopted)
-        return
+    let originalURL = fileURL
+    let originalType = fileType
+    let originalModificationDate = fileModificationDate
+    var adopted = false
+    let adoptWrittenCopy = { [weak self, weak controller] in
+      guard let self, let controller, controller.document === self,
+        self.editorViewController === controller, snapshot.documentID == self.bridgeDocumentID,
+        self.fileURL == originalURL
+      else { return false }
+      guard (try? WrittenFormulaCopy(url: save.url)) == committed else {
+        unadopted.destinationChanged = true
+        return false
       }
+      // Web holds the validated draft at this decision. The verified URL
+      // becomes the document destination in this same native callback.
       self.fileURL = save.url
       self.fileType = save.typeName
       self.fileModificationDate = committed.disk.modified
+      adopted = true
+      return true
+    }
+    controller.confirmFormulaCopy(snapshot, adoptWrittenCopy: adoptWrittenCopy) {
+      [weak self, weak controller] accepted in
+      guard let self else { return }
+      guard accepted, adopted, let controller, snapshot.documentID == self.bridgeDocumentID,
+        self.editorViewController === controller, controller.document === self
+      else {
+        if adopted, self.fileURL == save.url {
+          self.fileURL = originalURL
+          self.fileType = originalType
+          self.fileModificationDate = originalModificationDate
+          self.refreshFileState()
+        }
+        self.finishCurrentSave(unadopted)
+        return
+      }
       self.textStorage.set(snapshot.text)
       self.finishSavedDocument(snapshot, for: save, verifiedDiskVersion: committed.disk)
       controller.refreshImageDescriptors()

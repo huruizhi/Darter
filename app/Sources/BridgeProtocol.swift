@@ -209,6 +209,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let saveAsLoadRequestID: String?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
   let verifyBlockMathSaveAs: Bool?
+  let authorizeBlockMathSaveAs: Bool?
 
   init(
     protocolVersion: Int,
@@ -232,7 +233,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil,
-    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
+    authorizeBlockMathSaveAs: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -261,6 +263,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.saveAsLoadRequestID = saveAsLoadRequestID
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
     self.verifyBlockMathSaveAs = verifyBlockMathSaveAs
+    self.authorizeBlockMathSaveAs = authorizeBlockMathSaveAs
   }
 
   static func loadDocument(
@@ -322,7 +325,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     text: String,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
-    verifyBlockMathSaveAs: Bool? = nil
+    verifyBlockMathSaveAs: Bool? = nil, authorizeBlockMathSaveAs: Bool? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -341,7 +344,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       descriptors: nil,
       rewrites: rewrites,
       blockMathSaveAsReceipt: blockMathSaveAsReceipt,
-      verifyBlockMathSaveAs: verifyBlockMathSaveAs
+      verifyBlockMathSaveAs: verifyBlockMathSaveAs,
+      authorizeBlockMathSaveAs: authorizeBlockMathSaveAs
     )
   }
 
@@ -516,8 +520,13 @@ struct BridgeNativeCommand: Codable, Equatable {
     case .markSaved:
       try validateDocumentRevision()
       try blockMathSaveAsReceipt?.validate()
-      if (rewrites != nil || verifyBlockMathSaveAs != nil) && blockMathSaveAsReceipt == nil {
+      if (rewrites != nil || verifyBlockMathSaveAs != nil || authorizeBlockMathSaveAs != nil)
+        && blockMathSaveAsReceipt == nil
+      {
         throw BridgeProtocolValidationError.missingField("blockMathSaveAsReceipt")
+      }
+      if verifyBlockMathSaveAs == true && authorizeBlockMathSaveAs != nil {
+        throw BridgeProtocolValidationError.invalidFormulaCopyAuthorization
       }
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .executeCommand:
@@ -803,6 +812,7 @@ enum BridgeProtocolValidationError: Error, Equatable {
   case invalidCapabilityURL
   case invalidImageRewrite
   case invalidImageOwnership
+  case invalidFormulaCopyAuthorization
 }
 
 struct BridgeRevisionTracker {

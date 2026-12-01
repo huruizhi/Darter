@@ -144,6 +144,7 @@ export type NativeCommand = PresentationCommand
       text: string;
       blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
       verifyBlockMathSaveAs?: boolean;
+      authorizeBlockMathSaveAs?: boolean;
       rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
@@ -320,6 +321,10 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
           (typeof value.verifyBlockMathSaveAs !== "boolean" || value.blockMathSaveAsReceipt === undefined)) {
         throw new Error("Invalid formula Save As verification");
       }
+      if (value.authorizeBlockMathSaveAs !== undefined && (typeof value.authorizeBlockMathSaveAs !== "boolean" ||
+          value.blockMathSaveAsReceipt === undefined || value.verifyBlockMathSaveAs === true)) {
+        throw new Error("Invalid formula Save As authorization");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "markSaved",
@@ -330,6 +335,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.blockMathSaveAsReceipt !== undefined
           ? { blockMathSaveAsReceipt: requireBlockMathSaveAsReceipt(value.blockMathSaveAsReceipt) } : {}),
         ...(value.verifyBlockMathSaveAs === true ? { verifyBlockMathSaveAs: true } : {}),
+        ...(value.authorizeBlockMathSaveAs === true ? { authorizeBlockMathSaveAs: true } : {}),
         ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites) } : {}),
       };
     case "executeCommand": {
@@ -680,8 +686,12 @@ export class EditorProtocolSession {
     return undefined;
   }
 
+  hasUsedRequestID(requestID: string): boolean {
+    return this.usedRequestIDs.has(requestID);
+  }
+
   private claimRequest(requestID: string): EditorMessage | undefined {
-    if (this.usedRequestIDs.has(requestID)) {
+    if (this.hasUsedRequestID(requestID)) {
       return this.error("request_conflict", requestID, "requestID was already used");
     }
     this.usedRequestIDs.add(requestID);

@@ -169,7 +169,8 @@ export interface EditorRuntime {
   snapshotText(): SourceNavigationResult<string>;
   prepareBlockMathSaveAs?(rewrites?: readonly ManagedImageRewrite[]):
     SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined;
-  commitBlockMathSaveAs?(raw: string, draftVersion: number, rewrites?: readonly ManagedImageRewrite[]): boolean;
+  stageBlockMathSaveAs?(raw: string, draftVersion: number, rewrites?: readonly ManagedImageRewrite[]):
+    ((adopted: boolean) => boolean) | undefined;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -352,11 +353,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : { ok: true, value: { ...preview, draftVersion: this.blockMathDraftVersion } };
   }
 
-  commitBlockMathSaveAs(raw: string, draftVersion: number, rewrites: readonly ManagedImageRewrite[] = []): boolean {
+  stageBlockMathSaveAs(raw: string, draftVersion: number, rewrites: readonly ManagedImageRewrite[] = []):
+    ((adopted: boolean) => boolean) | undefined {
     const source = this.blockSource;
     if (!source || !("range" in source) || draftVersion !== this.blockMathDraftVersion ||
-        source.previewForSaveAs(rewrites)?.raw !== raw) return false;
-    return source.applyForSaveAs(rewrites);
+        source.previewForSaveAs(rewrites)?.raw !== raw) return;
+    const release = source.holdForSaveAs();
+    if (!release) return;
+    let pending = true;
+    return adopted => {
+      if (!pending) return false;
+      pending = false;
+      release();
+      return adopted && this.blockSource === source && draftVersion === this.blockMathDraftVersion &&
+        source.applyForSaveAs(rewrites);
+    };
   }
 
   snapshotText(): SourceNavigationResult<string> {

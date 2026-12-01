@@ -367,6 +367,8 @@ describe("production source authority runtime", () => {
     ["共享引用式", "![图][asset] [下载][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset]\r\n\r\n[asset]: <NEW>"],
     ["尖括号", "![图](<OLD> '行内标题')", "![图](<NEW> '行内标题')"],
     ["实体地址", "![图](darter-draft&#58;//asset/history)", "![图](NEW)"],
+    ["百分号编码自动链接", "![图](OLD) <https://example.com/Caf%C3%A9>", "![图](NEW) <https://example.com/Caf%C3%A9>"],
+    ["国际化域名自动链接", "![图](OLD) <https://xn--fsqu00a.xn--0zwm56d/path>", "![图](NEW) <https://xn--fsqu00a.xn--0zwm56d/path>"],
   ])("公式另存后保留%s图片的旧历史语法与持久路径", (_syntax, historical, migrated) => {
     const image = {
       assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png",
@@ -389,6 +391,10 @@ describe("production source authority runtime", () => {
       raw: raw + migrated.replace("NEW", image.to) + "\r\n", imageURIs: [image.to],
     });
     expect(session.saveEligible).toBe(true);
+    expect(session.saveMemory()).toBe(true);
+    const reopened = new SourceAuthoritySession(session.currentRaw);
+    expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
+    expect(reopened.saveEligible).toBe(true);
     expect(session.undo()).toBe(true);
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);
@@ -397,7 +403,7 @@ describe("production source authority runtime", () => {
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);
     expect(session.currentRaw).toBe(saved);
-    expect(session.status.dirty).toBe(false);
+    expect(session.status.dirty).toBe(true);
   });
 
   it("refreshes image capabilities and layered placeholders without changing document state", () => {

@@ -110,7 +110,7 @@ struct BridgeSnapshot: Equatable {
 }
 
 @MainActor
-final class EditorBridge: NSObject, WKScriptMessageHandler {
+final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
   typealias JavaScriptEvaluator = (
     _ script: String,
     _ completion: @escaping (Error?) -> Void
@@ -242,6 +242,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
   private var pendingFormulaSaveConfirmationID: String?
+  private var authorizeFormulaCopy: (() -> Bool)?
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
   private let maximumSnapshotAttempts = 3
@@ -362,20 +363,22 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   func confirmFormulaCopy(
-    _ snapshot: BridgeSnapshot, verifyWrittenCopy: @escaping () -> Bool,
+    _ snapshot: BridgeSnapshot, adoptWrittenCopy: @escaping () -> Bool,
     completion: @escaping (Bool) -> Void
   ) {
     sendFormulaSaveConfirmation(snapshot, verifyOnly: true) { [weak self] verified in
-      guard let self, verified, verifyWrittenCopy() else {
+      guard let self, verified else {
         completion(false)
         return
       }
-      self.sendFormulaSaveConfirmation(snapshot, verifyOnly: false, completion: completion)
+      self.sendFormulaSaveConfirmation(
+        snapshot, verifyOnly: false, adoptWrittenCopy: adoptWrittenCopy, completion: completion)
     }
   }
 
   private func sendFormulaSaveConfirmation(
-    _ snapshot: BridgeSnapshot, verifyOnly: Bool, completion: @escaping (Bool) -> Void
+    _ snapshot: BridgeSnapshot, verifyOnly: Bool, adoptWrittenCopy: (() -> Bool)? = nil,
+    completion: @escaping (Bool) -> Void
   ) {
     guard let receipt = snapshot.blockMathSaveAsReceipt,
       receipt.loadRequestID == acceptedLoadRequestID,
@@ -388,16 +391,29 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
     let requestID = UUID().uuidString
     pendingFormulaSaveConfirmationID = requestID
+    var authorized = false
+    if let adoptWrittenCopy {
+      authorizeFormulaCopy = { [weak self] in
+        guard let self, receipt.loadRequestID == self.acceptedLoadRequestID,
+          snapshot.documentID == self.revisionTracker.documentID,
+          snapshot.revision == self.revisionTracker.latestRevision
+        else { return false }
+        authorized = adoptWrittenCopy()
+        return authorized
+      }
+    }
     // A delayed WebKit command can still execute. The response or a load
     // lifecycle failure ends this confirmation.
     stateRequests[requestID] = { [weak self] result in
       self?.pendingFormulaSaveConfirmationID = nil
+      self?.authorizeFormulaCopy = nil
       guard let self, case .success(let state) = result,
         receipt.loadRequestID == self.acceptedLoadRequestID,
         state.documentID == snapshot.documentID,
         self.revisionTracker.documentID == state.documentID,
         state.revision == snapshot.revision + (verifyOnly ? 0 : 1),
-        self.revisionTracker.latestRevision == state.revision
+        self.revisionTracker.latestRevision == state.revision,
+        verifyOnly || authorized
       else {
         completion(false)
         return
@@ -412,7 +428,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       .markSaved(
         requestID: requestID, documentID: snapshot.documentID, revision: snapshot.revision,
         text: snapshot.text, blockMathSaveAsReceipt: receipt, rewrites: snapshot.imageRewrites,
-        verifyBlockMathSaveAs: verifyOnly ? true : nil)
+        verifyBlockMathSaveAs: verifyOnly ? true : nil,
+        authorizeBlockMathSaveAs: verifyOnly ? nil : true)
     ) { [weak self] error in
       if let error {
         self?.stateRequests.removeValue(forKey: requestID)?(.failure(error))
@@ -664,6 +681,24 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private func currentBindingMatches(_ ownership: BridgeImageOwnershipProof) -> Bool {
     lifecycle == .ready && revisionTracker.documentID == ownership.documentID
       && revisionTracker.latestRevision == ownership.revision
+  }
+
+  func userContentController(
+    _ userContentController: WKUserContentController,
+    didReceive message: WKScriptMessage,
+    replyHandler: @escaping @MainActor (Any?, String?) -> Void
+  ) {
+    guard message.name == "darterFormulaCopy", message.frameInfo.isMainFrame,
+      message.frameInfo.securityOrigin.protocol == EditorResourceSchemeHandler.scheme,
+      message.frameInfo.securityOrigin.host == "app",
+      let requestID = message.body as? String, requestID == pendingFormulaSaveConfirmationID,
+      let authorize = authorizeFormulaCopy
+    else {
+      replyHandler(false, nil)
+      return
+    }
+    authorizeFormulaCopy = nil
+    replyHandler(authorize(), nil)
   }
 
   func userContentController(

@@ -941,8 +941,28 @@ it("公式另存的图片重写使用已接受原文证明，并随写盘回执�
   h.receive(verification);
   expect(h.lastRevision()).toBe(0);
   expect(document.activeElement).toBe(area);
-  h.receive({ type: "markSaved", requestID: "reconcile-image-and-formula", ...binding, text: candidate.text,
-    blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt, rewrites });
+  let decide!: (allowed: boolean) => void;
+  const authorize = vi.fn(() => new Promise<boolean>(resolve => { decide = resolve; }));
+  (h.dom.window as unknown as Window).webkit!.messageHandlers!.darterFormulaCopy = { postMessage: authorize };
+  const adoption = { type: "markSaved", requestID: "check-copy-on-final-adoption", ...binding, text: candidate.text,
+    blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt, rewrites, authorizeBlockMathSaveAs: true };
+  h.receive(adoption);
+  h.receive(adoption);
+  expect(authorize).toHaveBeenCalledTimes(1);
+  expect(area.readOnly).toBe(true);
+  expect(h.lastRevision()).toBe(0);
+  decide(false);
+  await Promise.resolve();
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(document.activeElement).toBe(area);
+  expect(area.readOnly).toBe(false);
+  expect(h.lastRevision()).toBe(0);
+  h.receive(adoption);
+  expect(authorize).toHaveBeenCalledTimes(1);
+  expect(area.readOnly).toBe(false);
+  h.receive({ ...adoption, requestID: "reconcile-image-and-formula" });
+  decide(true);
+  await Promise.resolve();
   expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 1, dirty: false, canUndo: true });
   h.receive({ type: "createSnapshot", requestID: "committed-image-and-formula", ...binding, revision: 1 });
   expect(h.sent.at(-1)).toMatchObject({ text: candidate.text, imageOwnership: { revision: 1, imageURIs: [to] } });

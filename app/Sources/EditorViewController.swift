@@ -105,6 +105,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       diagnostics: diagnostics
     )
     configuration.userContentController.add(bridge, name: "darter")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterFormulaCopy")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -425,7 +427,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func confirmFormulaCopy(
-    _ snapshot: BridgeSnapshot, verifyWrittenCopy: @escaping () -> Bool,
+    _ snapshot: BridgeSnapshot, adoptWrittenCopy: @escaping () -> Bool,
     completion: @escaping (Bool) -> Void
   ) {
     guard let bridge else {
@@ -433,7 +435,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     bridge.confirmFormulaCopy(
-      snapshot, verifyWrittenCopy: verifyWrittenCopy, completion: completion)
+      snapshot, adoptWrittenCopy: adoptWrittenCopy, completion: completion)
   }
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {

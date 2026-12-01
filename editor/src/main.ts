@@ -52,6 +52,7 @@ declare global {
     webkit?: {
       messageHandlers?: {
         darter?: { postMessage(serialized: string): void };
+        darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -1035,29 +1036,7 @@ window.darter = {
           }
           break;
         case "markSaved":
-          executingCommand = true;
-          try {
-            postToNative(
-              session.markSaved(
-                command,
-                () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-                () => {
-                  const draft = command.blockMathSaveAsReceipt;
-                  if (draft && command.verifyBlockMathSaveAs) {
-                    const preview = runtime?.prepareBlockMathSaveAs?.(command.rewrites);
-                    return preview?.ok === true && preview.value.raw === command.text &&
-                      preview.value.draftVersion === draft.draftVersion;
-                  }
-                  if (draft && !runtime?.commitBlockMathSaveAs?.(command.text, draft.draftVersion, command.rewrites)) return false;
-                  runtime?.markSaved(command.text);
-                },
-                acceptedLoadRequestID,
-              ),
-            );
-          } finally {
-            executingCommand = false;
-            updateModeControls();
-          }
+          receiveSavedCopy(command);
           break;
         case "executeCommand":
           executingCommand = true;
@@ -1191,6 +1170,68 @@ window.darter = {
     }
   },
 };
+
+const pendingCopyAuthorizations = new Set<string>();
+
+function receiveSavedCopy(command: Extract<NativeCommand, { type: "markSaved" }>): void {
+  if (pendingCopyAuthorizations.has(command.requestID)) return;
+  const draft = command.blockMathSaveAsReceipt;
+  const staged = draft && !command.verifyBlockMathSaveAs && draft.loadRequestID === acceptedLoadRequestID &&
+    command.documentID === activeDocumentID && command.revision === activeRevision &&
+    !session.hasUsedRequestID(command.requestID)
+    ? runtime?.stageBlockMathSaveAs?.(command.text, draft.draftVersion, command.rewrites)
+    : undefined;
+  const finish = (authorized: boolean) => {
+    executingCommand = true;
+    try {
+      postToNative(session.markSaved(
+        command,
+        () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
+        () => {
+          if (command.verifyBlockMathSaveAs && draft) {
+            const preview = runtime?.prepareBlockMathSaveAs?.(command.rewrites);
+            return preview?.ok === true && preview.value.raw === command.text &&
+              preview.value.draftVersion === draft.draftVersion;
+          }
+          if (draft && !staged?.(authorized)) return false;
+          runtime?.markSaved(command.text);
+        },
+        acceptedLoadRequestID,
+      ));
+    } finally {
+      // A different load may have made the protocol reject before invoking apply.
+      staged?.(false);
+      pendingCopyAuthorizations.delete(command.requestID);
+      executingCommand = false;
+      updateModeControls();
+    }
+  };
+
+  if (!command.authorizeBlockMathSaveAs) {
+    finish(true);
+    return;
+  }
+  const handler = window.webkit?.messageHandlers?.darterFormulaCopy;
+  if (!handler || !staged) {
+    finish(false);
+    return;
+  }
+  pendingCopyAuthorizations.add(command.requestID);
+  // Swift adopts the copy while the exact draft is staged. Replaying a late
+  // native command cannot mutate either editor until this live check answers.
+  try {
+    void handler.postMessage(command.requestID).then(
+      approved => finish(approved === true),
+      () => finish(false),
+    ).catch(error => postToNative({
+      protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError", requestID: command.requestID,
+      code: "internal_error", action: recoveryActionFor("internal_error"),
+      message: error instanceof Error ? error.message : "Formula copy confirmation failed",
+    }));
+  } catch {
+    finish(false);
+  }
+}
 
 function validateCurrentImageOwnership(
   command: Pick<Extract<NativeCommand, { type: "setImageDescriptors" }>,

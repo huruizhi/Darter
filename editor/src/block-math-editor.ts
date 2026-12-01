@@ -42,6 +42,7 @@ export function mountBlockMathEditor(
   area.autocapitalize = "off";
   area.setAttribute("aria-label", "块公式 LaTeX");
   const kernel = new TextAreaEditorKernel(area);
+  let saving = false;
   kernel.setText(body, eol);
   const opener = document.createElement("div");
   opener.textContent = "$$";
@@ -69,7 +70,7 @@ export function mountBlockMathEditor(
     // focusing the button. Keep the draft open for the explicit deletion.
     remove.addEventListener("pointerdown", event => event.preventDefault());
     remove.addEventListener("click", () => {
-      if (compositionPending() || editingBlocked()) return;
+      if (saving || compositionPending() || editingBlocked()) return;
       const result = removeBlock();
       if (result !== true) status.textContent = typeof result === "string"
         ? result : "无法确认可删除的块公式边界，草稿已保留。";
@@ -105,7 +106,7 @@ export function mountBlockMathEditor(
     return actions.previewSaveAs(candidate(value), rewrites);
   };
   const apply = (focusEditor = true, saveAsRewrites?: readonly ManagedImageRewrite[]): boolean => {
-    if (compositionPending() || (!saveAsRewrites && editingBlocked())) return false;
+    if (saving || compositionPending() || (!saveAsRewrites && editingBlocked())) return false;
     const value = kernel.getText();
     if (containsFence(value)) return false;
     if (actions.apply(candidate(value), focusEditor, saveAsRewrites ?? [])) return true;
@@ -142,6 +143,7 @@ export function mountBlockMathEditor(
     }
   });
   element.addEventListener("focusout", event => {
+    if (saving) return;
     if (event.relatedTarget && element.contains(event.relatedTarget as Node)) return;
     if (compositionPending()) finishAfterComposition = true;
     else apply(false);
@@ -151,6 +153,10 @@ export function mountBlockMathEditor(
   element.addEventListener("compositionend", event => event.stopPropagation());
   element.addEventListener("keydown", event => {
     event.stopPropagation();
+    if (saving) {
+      event.preventDefault();
+      return;
+    }
     if (event.isComposing || event.keyCode === 229 || compositionPending()) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -170,6 +176,15 @@ export function mountBlockMathEditor(
     apply: () => apply(),
     previewForSaveAs,
     applyForSaveAs: (rewrites: readonly ManagedImageRewrite[]) => apply(false, rewrites),
+    holdForSaveAs: () => {
+      if (saving) return;
+      saving = true;
+      area.readOnly = true;
+      return () => {
+        saving = false;
+        area.readOnly = false;
+      };
+    },
     destroy: () => {
       stopChanges();
       stopComposition();
