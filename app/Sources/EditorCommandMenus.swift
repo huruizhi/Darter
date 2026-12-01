@@ -1,5 +1,7 @@
 import AppKit
 
+final class EditorViewMenu: NSMenu {}
+
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
   private weak var formatMenu: NSMenu?
@@ -23,7 +25,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     insertMenu.delegate = self
     mainMenu.addItem(insertItem)
 
-    let viewMenu = NSMenu(title: "显示")
+    let viewMenu = EditorViewMenu(title: "显示")
     addEditorAction(
       "可视模式", .visualMode, to: viewMenu, key: "1", modifiers: [.command, .option, .shift])
     addEditorAction(
@@ -89,10 +91,24 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     // A nil target follows the active document window's responder chain.
   }
 
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    let action = #selector(EditorViewController.inkoraEditorAction(_:))
+    // AppKit can resolve a responder in the main window even when a panel is key.
+    if let controller = NSApplication.shared.target(forAction: action) as? EditorViewController,
+      !(menu is EditorViewMenu) || controller.isViewMenuTarget
+    {
+      return
+    }
+    for item in menu.items where item.action == action && item.state != .off {
+      item.state = .off
+    }
+  }
+
   func menuWillOpen(_ menu: NSMenu) {
     guard
       let controller = NSApplication.shared.target(
-        forAction: #selector(EditorViewController.inkoraEditorAction(_:))) as? EditorViewController
+        forAction: #selector(EditorViewController.inkoraEditorAction(_:))) as? EditorViewController,
+      !(menu is EditorViewMenu) || controller.isViewMenuTarget
     else { return }
     refreshCommands(in: menu, using: controller)
   }

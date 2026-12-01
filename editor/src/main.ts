@@ -8,6 +8,7 @@ import {
   recoveryActionFor,
   type EditorMessage,
   type EditorCommand,
+  type EditorViewMode,
   type NativeCommand,
 } from "./bridge";
 import {
@@ -298,14 +299,15 @@ let assetEpoch: string | undefined;
 function updateModeControls(): void {
   const activeRuntime = runtime;
   const mode = activeRuntime?.mode;
+  const split = activeRuntime?.sourcePreviewOpen === true;
   visualModeButton.setAttribute("aria-pressed", String(mode === "visual"));
-  sourceModeButton.setAttribute("aria-pressed", String(mode === "source"));
-  splitModeButton.setAttribute("aria-pressed", String(activeRuntime?.sourcePreviewOpen === true));
+  sourceModeButton.setAttribute("aria-pressed", String(mode === "source" && !split));
+  splitModeButton.setAttribute("aria-pressed", String(split));
   splitModeButton.disabled = !activeRuntime || mode === "read_only" ||
     activeRuntime.composing || activeRuntime.blockSourceOpen;
   visualModeButton.disabled = !activeRuntime || mode === "read_only" ||
     (mode === "source" && activeRuntime.status.draftDirty);
-  sourceModeButton.disabled = !activeRuntime || mode === "read_only" || mode === "source" ||
+  sourceModeButton.disabled = !activeRuntime || mode === "read_only" || (mode === "source" && !split) ||
     activeRuntime.composing || activeRuntime.blockSourceOpen;
   blockSourceButton.hidden = mode !== "visual";
   blockSourceButton.disabled = !activeRuntime || activeRuntime.composing || activeRuntime.blockSourceOpen;
@@ -355,6 +357,7 @@ function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   }
   if (auxiliaryFocus(current)) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
+  if (current.sourcePreviewOpen) commands.push("sourceMode");
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
@@ -362,14 +365,22 @@ function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   return commands;
 }
 
+function editorCommandState(verifyFormats = false) {
+  const mode = runtime?.mode;
+  const viewMode: EditorViewMode | undefined = mode === "source"
+    ? (runtime?.sourcePreviewOpen ? "split" : "source")
+    : mode === "visual" ? "visual" : undefined;
+  return { availableCommands: availableEditorCommands(verifyFormats), readingWidth, viewMode };
+}
+
 function publishCommandAvailability(): void {
   if (!app?.isConnected || !observesCommands || executingCommand || !activeDocumentID || activeRevision === undefined) return;
-  const availableCommands = availableEditorCommands();
-  const signature = JSON.stringify([activeDocumentID, activeRevision, availableCommands, readingWidth]);
+  const commandState = editorCommandState();
+  const signature = JSON.stringify([activeDocumentID, activeRevision, commandState]);
   if (signature === commandStateSignature) return;
   commandStateSignature = signature;
   postToNative({ protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "commandsChanged",
-    documentID: activeDocumentID, revision: activeRevision, availableCommands, readingWidth });
+    documentID: activeDocumentID, revision: activeRevision, ...commandState });
 }
 
 // Focus/composition events settle their own handlers first; publishing observes
@@ -388,7 +399,10 @@ function performEditorAction(command: EditorCommand): boolean {
   if (!availableEditorCommands().includes(command)) return false;
   let applied: boolean;
   switch (command) {
-    case "sourceMode": closeLinkEditor(); applied = runtime!.enterSourceMode(); break;
+    case "sourceMode":
+      closeLinkEditor();
+      applied = runtime!.sourcePreviewOpen ? runtime!.toggleSourcePreview() : runtime!.enterSourceMode();
+      break;
     case "splitMode": closeLinkEditor(); applied = runtime!.toggleSourcePreview(); break;
     case "blockSource": return runtime!.openBlockSource();
     case "visualMode":
@@ -809,10 +823,9 @@ function scheduleSearch(documentID: string, revision: number): void {
 function postToNative(message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const availableCommands = availableEditorCommands(verifyFormats);
-    message = { ...message, state: { ...message.state, availableCommands, readingWidth } };
-    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision,
-      availableCommands, readingWidth]);
+    const commandState = editorCommandState(verifyFormats);
+    message = { ...message, state: { ...message.state, ...commandState } };
+    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
   const serialized = encodeEditorMessage(message);
   const handler = window.webkit?.messageHandlers?.darter;

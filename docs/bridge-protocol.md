@@ -64,7 +64,7 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 }
 ```
 
-基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`insertCodeBlock`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
+基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。分栏中执行 `sourceMode` 只关闭预览，保留源码草稿和有向选区。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`insertCodeBlock`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
 
@@ -144,11 +144,11 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 `requestID` 只在响应 `loadDocument`、`queryState` 或 command 时提供；主动状态变化可省略。`queryState` 同 turn 采样当前原文 directed selection，但不增加 revision、dirty 或 history。旧 v1 发送方可省略 selection；图片导入意图必须取得一对完整 selection 后才可持久化。原生层按 `(documentID, revision)` 丢弃错误文档或旧状态。
 
-INK-UX-123可选字段`availableCommands`为当前模式/组合态/焦点派生的动作值数组；`readingWidth`为760或900。二者不属于文档内容、保存点或历史。原生菜单展开时queryState刷新资格，执行动作前再次查询并绑定同一Native加载代际，Web执行时再守卫；本轮不为纯焦点/显示变化广播新的正文revision。
+`availableCommands` 是当前模式、组合输入和焦点下可执行的动作。`readingWidth` 为 760 或 900，独立于 `viewMode`。`viewMode` 从编辑器实际状态派生，值为 `visual`、`source` 或 `split`，只读视图省略此字段。原生菜单展开时通过 `queryState` 刷新，执行动作前再次查询并绑定同一 Native 加载代际，Web 执行时再校验。模式、阅读宽度和焦点变化保留正文 revision。
 
 ### `commandsChanged`（显式订阅后）
 
-携带`documentID`、`revision`、`availableCommands`与`readingWidth`，不携带正文/dirty/history。Web在状态、焦点或composition处理后比较当前资格，仅变化时发布。Native只接受当前document/revision，更新菜单缓存，不调用NSDocument的正文变更/恢复逻辑。源码草稿变为可提交、点击取消回可视等状态因而可立即启用快捷键，无需先打开菜单。旧Native不订阅，不会接收这个事件。
+携带 `documentID`、`revision`、`availableCommands`、`readingWidth` 和可选的 `viewMode`。Web 在命令资格、阅读宽度或模式变化时发布，Native 仅用当前文档及 revision 的事件更新菜单缓存。源码草稿变为可提交、点击取消回可视后，菜单和快捷键随之更新。正文、dirty、历史及恢复逻辑仍走现有文档事件。
 
 ### `snapshotReady`
 

@@ -31,10 +31,34 @@ final class BridgeProtocolTests: XCTestCase {
     }
     let state = BridgeEditorState(
       documentID: "doc", revision: 3, dirty: false, canUndo: false,
-      canRedo: false, availableCommands: [.sourceMode, .find], readingWidth: 900)
+      canRedo: false, availableCommands: [.sourceMode, .find], readingWidth: 900, viewMode: .split)
     let decoded = try JSONDecoder().decode(
       BridgeEditorState.self, from: JSONEncoder().encode(state))
     XCTAssertEqual(decoded, state)
+  }
+
+  func testCommandChangeDecodesViewModeAndAllowsReadOnlyOmission() throws {
+    let decoder = JSONDecoder()
+    let base: [String: Any] = [
+      "protocolVersion": 1, "type": "commandsChanged", "documentID": "doc", "revision": 3,
+      "availableCommands": ["find", "readingWidth760"], "readingWidth": 760,
+    ]
+    for (name, mode) in [
+      ("visual", BridgeEditorViewMode.visual), ("source", .source), ("split", .split),
+    ] {
+      var json = base
+      json["viewMode"] = name
+      let event = try decoder.decode(
+        BridgeEditorEvent.self, from: JSONSerialization.data(withJSONObject: json))
+      try event.validate()
+      XCTAssertEqual(event.viewMode, mode)
+      XCTAssertEqual(event.readingWidth, 760)
+      XCTAssertNil(event.state)
+    }
+    let readOnly = try decoder.decode(
+      BridgeEditorEvent.self, from: JSONSerialization.data(withJSONObject: base))
+    try readOnly.validate()
+    XCTAssertNil(readOnly.viewMode)
   }
 
   func testCommandValidationRejectsMissingFieldsAndUnsafeRevisions() throws {

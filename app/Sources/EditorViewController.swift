@@ -427,10 +427,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     bridge?.requestState(verifyFormats: verifyFormats) { _ in completion() }
   }
 
-  func performEditorCommand(_ command: BridgeEditorCommand) {
+  var isViewMenuTarget: Bool {
+    guard document != nil, isViewLoaded else { return false }
+    // A detached editor remains usable in hostless tests when there is no key window.
+    return view.window === NSApplication.shared.keyWindow
+  }
+
+  func performEditorCommand(_ command: BridgeEditorCommand, isCurrent: (() -> Bool)? = nil) {
+    guard isCurrent?() != false else { return }
     if command.isHistory {
       guard canPerformEditorCommand(command) else { return }
-      bridge?.executeEditorCommand(command)
+      bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
     if command.isVisualFormat, !ownsEditorCommandFocus { return }
@@ -439,6 +446,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let epoch = documentEpoch
     bridge?.requestState { [weak self] result in
       guard let self, self.documentEpoch == epoch,
+        isCurrent?() != false,
         case .success(let state) = result,
         command.isVisualFormat
           ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
@@ -455,7 +463,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {
-        self.bridge?.executeEditorCommand(command)
+        self.bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       }
     }
   }
@@ -467,7 +475,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let name = sender.representedObject as? String,
       let command = BridgeEditorCommand(rawValue: name)
     else { return }
-    performEditorCommand(command)
+    guard sender.menu is EditorViewMenu else {
+      performEditorCommand(command)
+      return
+    }
+    guard isViewMenuTarget else { return }
+    let window = view.window
+    performEditorCommand(
+      command,
+      isCurrent: { [weak self] in
+        guard let self, self.isViewMenuTarget else { return false }
+        return self.view.window === window
+      })
   }
 
   func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -479,24 +498,36 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         let name = menuItem.representedObject as? String,
         let command = BridgeEditorCommand(rawValue: name)
       else { return false }
-      if command == .readingWidth760 || command == .readingWidth900 {
-        let width = command == .readingWidth760 ? 760 : 900
-        menuItem.state = editorState?.readingWidth == width ? .on : .off
+      if menuItem.menu is EditorViewMenu, !isViewMenuTarget {
+        menuItem.state = .off
+        return false
       }
+      let state = editorState.flatMap { $0.documentID == document?.bridgeDocumentID ? $0 : nil }
+      let checked: Bool? =
+        switch command {
+        case .visualMode: state?.viewMode == .visual
+        case .sourceMode: state?.viewMode == .source
+        case .splitMode: state?.viewMode == .split
+        case .readingWidth760: state?.readingWidth == 760
+        case .readingWidth900: state?.readingWidth == 900
+        default: nil
+        }
+      if let checked { menuItem.state = checked ? .on : .off }
       return canPerformEditorCommand(command)
     default: return true
     }
   }
 
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?
   ) {
     guard let state = editorState else { return }
     editorState = BridgeEditorState(
       documentID: state.documentID, revision: state.revision,
       dirty: state.dirty, canUndo: state.canUndo, canRedo: state.canRedo,
       selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead,
-      availableCommands: commands, readingWidth: readingWidth)
+      availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode)
     NSApplication.shared.mainMenu?.update()
   }
 

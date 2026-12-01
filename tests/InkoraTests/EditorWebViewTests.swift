@@ -3,6 +3,157 @@ import XCTest
 
 final class EditorWebViewTests: XCTestCase {
   @MainActor
+  func testViewMenuChecksFollowEachDocumentAndReadingWidth() async throws {
+    let type = "net.daringfireball.markdown"
+    let raw = "\u{FEFF}# 第一份\r\n\r\n__正文__  \n"
+    let document = InkoraDocument()
+    let other = InkoraDocument()
+    let readOnly = InkoraDocument()
+    try document.read(from: Data(raw.utf8), ofType: type)
+    try other.read(from: Data("# 第二份\n".utf8), ofType: type)
+    try readOnly.read(from: Data("# 只读\r保留原文\r".utf8), ofType: type)
+    let controllers = [document, other, readOnly].map {
+      EditorViewController(document: $0, resourceBundle: Bundle(for: Self.self))
+    }
+    for controller in controllers {
+      controller.loadViewIfNeeded()
+      _ = try await waitForSnapshot(from: controller)
+    }
+    let first = controllers[0]
+    let second = controllers[1]
+    let viewer = controllers[2]
+    let web = try XCTUnwrap(first.view as? WKWebView)
+    let menu = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: menu, editMenu: NSMenu())
+    let viewMenu = try XCTUnwrap(menu.item(withTitle: "显示")?.submenu)
+    let modes: [BridgeEditorCommand] = [.visualMode, .sourceMode, .splitMode]
+    let widths: [BridgeEditorCommand] = [.readingWidth760, .readingWidth900]
+    let items = try (modes + widths).map { command in
+      try XCTUnwrap(viewMenu.items.first { $0.representedObject as? String == command.rawValue })
+    }
+    for item in items { XCTAssertNil(item.target) }
+    XCTAssertEqual(items[0].keyEquivalent, "1")
+    XCTAssertEqual(items[1].keyEquivalent, "2")
+    for item in items.prefix(2) {
+      XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option, .shift])
+    }
+    XCTAssertEqual(items[2].keyEquivalent, String(UnicodeScalar(NSF6FunctionKey)!))
+    XCTAssertEqual(items[2].keyEquivalentModifierMask, [.shift])
+
+    func checked(using controller: EditorViewController) -> [String] {
+      items.compactMap { item in
+        _ = controller.validateUserInterfaceItem(item)
+        return item.state == .on ? item.representedObject as? String : nil
+      }
+    }
+
+    func pressShortcut(_ item: NSMenuItem, character: String, keyCode: UInt16) throws {
+      // A hostless menu needs an explicit target to dispatch a synthetic key event.
+      item.target = first
+      defer { item.target = nil }
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: item.keyEquivalentModifierMask,
+          timestamp: 0, windowNumber: 0, context: nil, characters: character,
+          charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode))
+      XCTAssertTrue(viewMenu.performKeyEquivalent(with: event))
+    }
+
+    XCTAssertEqual(checked(using: first), ["visualMode", "readingWidth900"])
+    first.inkoraEditorAction(items[2])
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.source-split-preview')"
+    ) {
+      $0 as? Bool == true
+    }
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: first)
+    XCTAssertEqual(checked(using: first), ["splitMode", "readingWidth900"])
+    first.inkoraEditorAction(items[3])
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        "document.querySelector('.editor-workspace').style.getPropertyValue('--writing-width')"
+    ) { $0 as? String == "760px" }
+    XCTAssertEqual(checked(using: first), ["splitMode", "readingWidth760"])
+    XCTAssertEqual(checked(using: second), ["visualMode", "readingWidth900"])
+    XCTAssertEqual(checked(using: first), ["splitMode", "readingWidth760"])
+
+    let toggled = try await web.evaluateJavaScript(
+      """
+      !document.querySelector('#editor').dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'F6', shiftKey: true, bubbles: true, cancelable: true
+      }))
+      """)
+    XCTAssertEqual(toggled as? Bool, true)
+    try await waitForEditorCommand(.sourceMode, enabled: false, in: first)
+    XCTAssertEqual(checked(using: first), ["sourceMode", "readingWidth760"])
+    _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-visual').click()")
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: first)
+    XCTAssertEqual(checked(using: first), ["visualMode", "readingWidth760"])
+
+    try pressShortcut(items[1], character: "2", keyCode: 19)
+    try await waitForEditorCommand(.visualMode, enabled: true, in: first)
+    XCTAssertEqual(checked(using: first), ["sourceMode", "readingWidth760"])
+    try pressShortcut(items[0], character: "1", keyCode: 18)
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: first)
+    XCTAssertEqual(checked(using: first), ["visualMode", "readingWidth760"])
+
+    XCTAssertEqual(checked(using: viewer), ["readingWidth900"])
+    for item in items.prefix(3) { XCTAssertFalse(viewer.validateUserInterfaceItem(item)) }
+    XCTAssertTrue(viewer.validateUserInterfaceItem(items[3]))
+    XCTAssertEqual(checked(using: first), ["visualMode", "readingWidth760"])
+    viewMenu.delegate?.menuNeedsUpdate?(viewMenu)
+    XCTAssertTrue(items.allSatisfy { $0.state == .off })
+
+    let snapshots = try await [
+      requestText(from: first), requestText(from: second), requestText(from: viewer),
+    ]
+    XCTAssertEqual(snapshots, [String(raw.dropFirst()), "# 第二份\n", "# 只读\r保留原文\r"])
+    XCTAssertEqual(try document.data(ofType: type), Data(raw.utf8))
+  }
+
+  @MainActor
+  func testViewMenuDisablesCommandsForADocumentWithoutAKeyWindow() async throws {
+    let document = InkoraDocument()
+    let type = "net.daringfireball.markdown"
+    let raw = "# 文档\r\n\r\n正文  \n"
+    try document.read(from: Data(raw.utf8), ofType: type)
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    let window = NSWindow(contentViewController: controller)
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    XCTAssertTrue(controller.view.window === window)
+    XCTAssertFalse(window.isVisible)
+    XCTAssertNil(NSApplication.shared.keyWindow)
+    _ = try await waitForSnapshot(from: controller)
+    controller.performEditorCommand(.splitMode)
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+    controller.performEditorCommand(.readingWidth760)
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        "document.querySelector('.editor-workspace').style.getPropertyValue('--writing-width')"
+    ) { $0 as? String == "760px" }
+
+    let menu = NSMenu()
+    let edit = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: menu, editMenu: edit)
+    let view = try XCTUnwrap(menu.item(withTitle: "显示")?.submenu)
+    for name in ["visualMode", "sourceMode", "splitMode", "readingWidth760", "readingWidth900"] {
+      let item = try XCTUnwrap(view.items.first { $0.representedObject as? String == name })
+      XCTAssertNil(item.target)
+      item.state = .on
+      XCTAssertFalse(controller.validateUserInterfaceItem(item), name)
+      XCTAssertEqual(item.state, .off, name)
+    }
+    let find = try XCTUnwrap(edit.items.first { $0.representedObject as? String == "find" })
+    XCTAssertTrue(controller.validateUserInterfaceItem(find))
+    XCTAssertEqual(try document.data(ofType: type), Data(raw.utf8))
+  }
+
+  @MainActor
   func testSplitPreviewPairsAndCompositionKeepTheNativeRevisionStableUntilApply() async throws {
     let raw = "# 原题\r\n\r\n公式 $x^2$\n"
     let document = InkoraDocument()
@@ -71,6 +222,7 @@ final class EditorWebViewTests: XCTestCase {
       })()
       """)
     XCTAssertEqual(previewDuringComposition as? String, "原题（）")
+    try await waitForEditorCommand(.sourceMode, enabled: false, in: controller)
     _ = try await web.evaluateJavaScript(
       """
       document.querySelector('textarea#editor').dispatchEvent(
@@ -79,14 +231,65 @@ final class EditorWebViewTests: XCTestCase {
     _ = try await waitForJavaScriptValue(
       in: web, script: "document.querySelector('.source-split-preview h1').textContent === '原题（中文）'"
     ) { $0 as? Bool == true }
+    let menu = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: menu, editMenu: NSMenu())
+    let viewMenu = try XCTUnwrap(menu.item(withTitle: "显示")?.submenu)
+    let sourceItem = try XCTUnwrap(
+      viewMenu.items.first { $0.representedObject as? String == "sourceMode" })
+    let visualItem = try XCTUnwrap(
+      viewMenu.items.first { $0.representedObject as? String == "visualMode" })
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('#editor').setSelectionRange(2, 4, 'backward')")
+    XCTAssertTrue(controller.validateUserInterfaceItem(sourceItem))
+    controller.inkoraEditorAction(sourceItem)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!document.querySelector('.source-split-preview')"
+    ) { $0 as? Bool == true }
+    try await waitForEditorCommand(.sourceMode, enabled: false, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(sourceItem))
+    XCTAssertEqual(sourceItem.state, .on)
+    XCTAssertFalse(controller.validateUserInterfaceItem(visualItem))
+    XCTAssertEqual(visualItem.state, .off)
+    controller.inkoraEditorAction(visualItem)
+    let sourceDraft =
+      try await web.evaluateJavaScript(
+        """
+        (() => {
+          const area = document.querySelector('textarea#editor');
+          return [area.value, area.selectionStart, area.selectionEnd, area.selectionDirection];
+        })()
+        """) as? [Any]
+    XCTAssertEqual(sourceDraft?[0] as? String, "# 原题（中文）\n\n公式 $x^2$\n")
+    XCTAssertEqual(sourceDraft?[1] as? Int, 2)
+    XCTAssertEqual(sourceDraft?[2] as? Int, 4)
+    XCTAssertEqual(sourceDraft?[3] as? String, "backward")
+    XCTAssertEqual(document.bridgeRevision, revision)
+    XCTAssertEqual(try document.data(ofType: "net.daringfireball.markdown"), Data(raw.utf8))
+
     try await waitForEditorCommand(.applySource, enabled: true, in: controller)
     controller.performEditorCommand(.applySource)
     _ = try await waitForJavaScriptValue(
       in: web, script: "document.querySelector('.source-draft-apply').disabled"
     ) { $0 as? Bool == true }
+    try await waitForEditorCommand(.visualMode, enabled: true, in: controller)
+    controller.inkoraEditorAction(visualItem)
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(visualItem))
+    XCTAssertEqual(visualItem.state, .on)
+    let expected = "# 原题（中文）\r\n\r\n公式 $x^2$\n"
     let saved = try await requestText(from: controller)
-    XCTAssertEqual(saved, "# 原题（中文）\r\n\r\n公式 $x^2$\n")
+    XCTAssertEqual(Data(saved.utf8), Data(expected.utf8))
     XCTAssertEqual(document.bridgeRevision, revision + 1)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.performEditorCommand(.undo)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestText(from: controller)
+    XCTAssertEqual(Data(undone.utf8), Data(raw.utf8))
+    controller.performEditorCommand(.redo)
+    try await waitForEditorCommand(.redo, enabled: false, in: controller)
+    let redone = try await requestText(from: controller)
+    XCTAssertEqual(Data(redone.utf8), Data(expected.utf8))
   }
 
   @MainActor
@@ -1543,6 +1746,45 @@ final class EditorWebViewTests: XCTestCase {
       $0 as? String == "after"
     }
     try await waitForEditorCommand(.undo, enabled: true, in: controller)
+  }
+
+  @MainActor
+  func testQueuedViewCommandIsDiscardedAfterLosingWindowOwnership() throws {
+    var commands: [BridgeNativeCommand] = []
+    let delegate = RecordingBridgeDelegate()
+    let bridge = EditorBridge(
+      delegate: delegate,
+      evaluator: { script, completion in
+        if let command = try? decodeBridgeCommand(from: script), command.type == .executeCommand {
+          commands.append(command)
+        }
+        completion(nil)
+      })
+    bridge.loadDocument(documentID: "view", revision: 0, text: "正文")
+    bridge.receiveEditorEvent(readyEvent())
+    bridge.receiveEditorEvent(
+      stateEvent(documentID: "view", revision: 0, canUndo: false, canRedo: false))
+    var windowIsCurrent = true
+    var staleCommandCompleted = false
+    bridge.executeEditorCommand(.readingWidth760)
+    bridge.executeEditorCommand(
+      .sourceMode,
+      completion: { error in
+        guard case .staleRevision? = error as? EditorBridgeError else {
+          XCTFail("Expected the stale display command to be discarded")
+          return
+        }
+        staleCommandCompleted = true
+      }, isCurrent: { windowIsCurrent })
+    bridge.executeEditorCommand(.find)
+    XCTAssertEqual(commands.map(\.command), [.readingWidth760])
+    windowIsCurrent = false
+    let requestID = try XCTUnwrap(commands.first?.requestID)
+    bridge.receiveEditorEvent(
+      stateEvent(
+        requestID: requestID, documentID: "view", revision: 0, canUndo: false, canRedo: false))
+    XCTAssertTrue(staleCommandCompleted)
+    XCTAssertEqual(commands.map(\.command), [.readingWidth760, .find])
   }
 
   @MainActor

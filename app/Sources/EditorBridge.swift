@@ -4,7 +4,8 @@ import WebKit
 @MainActor
 protocol EditorBridgeDelegate: AnyObject {
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int)
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?)
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge)
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error)
@@ -18,7 +19,8 @@ protocol EditorBridgeDelegate: AnyObject {
 
 extension EditorBridgeDelegate {
   func editorBridge(
-    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int
+    _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
+    viewMode: BridgeEditorViewMode?
   ) {}
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
@@ -128,6 +130,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let payload: MutationPayload
     let binding: (documentID: String, revision: Int)?
     let attempt: Int
+    let isCurrent: (() -> Bool)?
     let completion: (Error?) -> Void
   }
 
@@ -407,13 +410,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   func executeEditorCommand(
     _ command: BridgeEditorCommand,
-    completion: @escaping (Error?) -> Void = { _ in }
+    completion: @escaping (Error?) -> Void = { _ in },
+    isCurrent: (() -> Bool)? = nil
   ) {
     guard !command.bindsSelection else {
       completion(EditorBridgeError.invalidMessage)
       return
     }
-    enqueueMutation(.editorCommand(command), completion: completion)
+    enqueueMutation(.editorCommand(command), isCurrent: isCurrent, completion: completion)
   }
 
   func executeSelectionCommand(
@@ -503,6 +507,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private func enqueueMutation(
     _ payload: MutationPayload,
     requiredBinding: (documentID: String, revision: Int)? = nil,
+    isCurrent: (() -> Bool)? = nil,
     completion: @escaping (Error?) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -529,6 +534,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         payload: payload,
         binding: requiredBinding ?? (payload.requiresStrictBinding ? (documentID, revision) : nil),
         attempt: 1,
+        isCurrent: isCurrent,
         completion: completion)
     )
     processNextEditorCommand()
@@ -591,7 +597,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         editorEvent.revision == revisionTracker.latestRevision,
         let commands = editorEvent.availableCommands, let width = editorEvent.readingWidth
       else { return }
-      delegate?.editorBridge(self, didChangeCommands: commands, readingWidth: width)
+      delegate?.editorBridge(
+        self, didChangeCommands: commands, readingWidth: width, viewMode: editorEvent.viewMode)
     case .ready:
       completeReadyHandshake()
     case .stateChanged:
@@ -774,6 +781,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             payload: activeEditorCommand.request.payload,
             binding: activeEditorCommand.request.binding,
             attempt: activeEditorCommand.request.attempt + 1,
+            isCurrent: activeEditorCommand.request.isCurrent,
             completion: activeEditorCommand.request.completion
           ),
           at: 0
@@ -837,6 +845,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
 
     let request = editorCommandQueue.removeFirst()
+    guard request.isCurrent?() != false else {
+      request.completion(EditorBridgeError.staleRevision)
+      processNextEditorCommand()
+      return
+    }
     if case .selectionCommand(_, _, _, let isCurrent) = request.payload,
       request.binding?.documentID != documentID || request.binding?.revision != revision
         || !isCurrent()
