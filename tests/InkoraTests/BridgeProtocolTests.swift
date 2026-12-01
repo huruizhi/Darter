@@ -1,6 +1,28 @@
 import XCTest
 
 final class BridgeProtocolTests: XCTestCase {
+  func testTableAvailabilityIsOptInAndCommandsRequireAPairedDirectedSelection() throws {
+    let plain = BridgeNativeCommand.queryState(requestID: "plain", observeCommands: true)
+    let table = BridgeNativeCommand.queryState(requestID: "tables", verifyTables: true)
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    XCTAssertNil(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(plain)).verifyTables)
+    XCTAssertTrue(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(table)).verifyTables == true
+    )
+    let action = BridgeNativeCommand.execute(
+      requestID: "table", documentID: "doc", revision: 5, command: .tableDeleteColumn,
+      selectionAnchor: 48, selectionHead: 42)
+    try action.validate()
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(action)), action)
+    XCTAssertThrowsError(
+      try BridgeNativeCommand.execute(
+        requestID: "unbound", documentID: "doc", revision: 5, command: .tableDeleteColumn
+      ).validate())
+  }
+
   func testOnlyExplicitStateQueriesRequestFormatProofs() throws {
     let plain = BridgeNativeCommand.queryState(requestID: "plain", observeCommands: true)
     let format = BridgeNativeCommand.queryState(requestID: "format", verifyFormats: true)

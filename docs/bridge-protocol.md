@@ -70,6 +70,8 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 `insertLink` 和 `insertCodeBlock` 使用同一次 `queryState` 取得的有向 UTF-16 原文选区。两者要求当前窗口的 Web 编辑器获焦，执行时复核实时 DOM 与 ProseMirror 的有向选区。`insertLink` 打开 `⌘K` 使用的链接面板，支持编辑包住图片的外层链接。打开和取消保留当前原文、修订和历史，提交沿用面板的编辑目标绑定。`insertCodeBlock` 与 `⌘⌥C` 使用同一个块编辑命令，选区触及已有代码块时停用，保留围栏和语言。
 
+`queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。普通查询和状态广播可沿用同一编辑状态已有的验证结果。表格操作发送同次查询的文档、修订及选区，执行时再次核对焦点、组合输入和端点，再进入正文工具栏共用的表格事务。
+
 `insertImage`仅在能力列表中表示可打开Native文件选择器；Native重新queryState验证同一加载代际后复用既有图片流程，不向Web发送`executeCommand(insertImage)`。实际图片插入仍走`applyImageImport`，不另造DOM点击入口。
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。

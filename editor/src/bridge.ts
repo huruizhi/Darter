@@ -1,4 +1,7 @@
+import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
+
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
+export const TABLE_EDITOR_COMMANDS = Object.keys(TABLE_MENU_COMMANDS) as TableMenuCommand[];
 
 export const VISUAL_FORMAT_COMMANDS = [
   "formatBold", "formatItalic", "formatStrike", "formatInlineCode", "formatParagraph",
@@ -12,6 +15,7 @@ export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 export const EDITOR_COMMANDS = [
   ...VISUAL_FORMAT_COMMANDS,
   ...VISUAL_INSERTION_COMMANDS,
+  ...TABLE_EDITOR_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
   "insertTable", "insertImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
@@ -22,9 +26,13 @@ export function isVisualFormatCommand(command: string): command is VisualFormatC
   return (VISUAL_FORMAT_COMMANDS as readonly string[]).includes(command);
 }
 
+export function isTableEditorCommand(command: string): command is TableMenuCommand {
+  return Object.hasOwn(TABLE_MENU_COMMANDS, command);
+}
+
 export function commandBindsSelection(command: EditorCommand): boolean {
   return command === "insertTable" || command === "insertLink" || command === "insertCodeBlock" ||
-    isVisualFormatCommand(command);
+    isVisualFormatCommand(command) || isTableEditorCommand(command);
 }
 
 export type EditorErrorCode =
@@ -127,6 +135,7 @@ export type NativeCommand = PresentationCommand
       requestID: string;
       observeCommands?: boolean;
       verifyFormats?: boolean;
+      verifyTables?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -285,12 +294,16 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyFormats !== undefined && typeof value.verifyFormats !== "boolean") {
         throw new Error("Invalid verifyFormats");
       }
+      if (value.verifyTables !== undefined && typeof value.verifyTables !== "boolean") {
+        throw new Error("Invalid verifyTables");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
         requestID,
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
         ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
+        ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
       };
     case "applyImageImport":
       return {

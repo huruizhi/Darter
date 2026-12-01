@@ -4,7 +4,7 @@ import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
-import { VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import { TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
 import { insertCodeBlock, setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
@@ -40,7 +40,8 @@ import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
-import { createTableNodeViews, handleTableTab, insertDefaultTable, type TableSize } from "./table-editing";
+import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, type TableSize } from "./table-editing";
+import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
   normalizedLinkAttrs,
@@ -154,6 +155,8 @@ export interface EditorRuntime {
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
+  availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
+  applyVisualTableCommand(command: TableMenuCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   insertImage(value: ManagedImageInsertion): boolean;
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
@@ -716,6 +719,35 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const before = view.state;
     if (command === "insertLink") return this.requestLink(before);
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
+  }
+
+  private provenTableCommands?: { state: EditorState; commands: TableMenuCommand[] };
+
+  private visualTableTarget(view: EditorView) {
+    const cell = selectedTableCell(view.state);
+    return cell && this.session.hasExactVisualSelection() ? cell : null;
+  }
+
+  availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[] {
+    if (!verifySelection && this.provenTableCommands?.state !== this.view?.state) return [];
+    const view = this.focusedVisualView;
+    if (!view) return [];
+    if (!verifySelection) return this.provenTableCommands?.commands ?? [];
+    const cell = this.visualTableTarget(view);
+    const commands = cell ? TABLE_EDITOR_COMMANDS.filter(command =>
+      (command !== "tableDeleteRow" || cell.rowIndex > 0) &&
+      (command !== "tableDeleteColumn" || cell.columnCount > 1)) : [];
+    this.provenTableCommands = { state: view.state, commands };
+    return commands;
+  }
+
+  applyVisualTableCommand(command: TableMenuCommand): boolean {
+    const view = this.focusedVisualView;
+    const cell = view && this.visualTableTarget(view);
+    if (!view || !cell) return false;
+    const { tablePos, rowIndex, columnIndex } = cell;
+    return applyTableCommand(view, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex },
+      transaction => this.session.provesDocumentChange(transaction));
   }
 
   private tableDialog?: () => void;
@@ -1649,6 +1681,8 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   applyVisualFormat(): boolean { return false; }
   availableVisualInsertions(): VisualInsertionCommand[] { return []; }
   applyVisualInsertion(): boolean { return false; }
+  availableVisualTableCommands(): TableMenuCommand[] { return []; }
+  applyVisualTableCommand(): boolean { return false; }
   get blockSourceOpen(): boolean { return false; }
   openBlockSource(): boolean { return false; }
   get sourcePreviewOpen(): boolean { return false; }

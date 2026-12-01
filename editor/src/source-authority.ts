@@ -1431,6 +1431,15 @@ export class SourceAuthoritySession {
     return { anchor, head, affinity: this.rawSelection.affinity };
   }
 
+  hasExactVisualSelection(): boolean {
+    try {
+      const { ledger } = this.projectionContext();
+      const { anchor, head, affinity } = this.rawSelection;
+      const mapped = sourceToVisual(ledger, anchor, head, { collapsedAffinity: affinity });
+      return mapped.ok && mapped.anchor === this.state.selection.anchor && mapped.head === this.state.selection.head;
+    } catch { return false; }
+  }
+
   private beginCompositionGroup(id: unknown): void {
     if (this.compositionGroup?.id === id) return;
     this.finishComposition();
@@ -1619,9 +1628,13 @@ export class SourceAuthoritySession {
   }
 
   canApplyFormat(transaction: Transaction): boolean {
+    if (transaction.docChanged) return this.provesDocumentChange(transaction);
     if (this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
-    if (!transaction.docChanged) return transaction.storedMarksSet;
+    return transaction.storedMarksSet;
+  }
 
+  provesDocumentChange(transaction: Transaction): boolean {
+    if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
     const trial = new SourceAuthoritySession('', this.options);
     trial.restore(this.snapshot());

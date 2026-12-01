@@ -5,6 +5,7 @@ import {
   EditorProtocolSession,
   encodeEditorMessage,
   isVisualFormatCommand,
+  isTableEditorCommand,
   recoveryActionFor,
   type EditorMessage,
   type EditorCommand,
@@ -339,7 +340,7 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
     activeLinkEditor?.contains(document.activeElement) === true;
 }
 
-function availableEditorCommands(verifyFormats = false): EditorCommand[] {
+function availableEditorCommands(verifyFormats = false, verifyTables = false): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
   const status = current.status;
@@ -361,16 +362,17 @@ function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
-  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions());
+  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions(),
+    ...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
 
-function editorCommandState(verifyFormats = false) {
+function editorCommandState(verifyFormats = false, verifyTables = false) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
-  return { availableCommands: availableEditorCommands(verifyFormats), readingWidth, viewMode };
+  return { availableCommands: availableEditorCommands(verifyFormats, verifyTables), readingWidth, viewMode };
 }
 
 function publishCommandAvailability(): void {
@@ -391,6 +393,11 @@ for (const event of ["focusin", "focusout", "compositionstart", "compositionend"
 document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability));
 
 function performEditorAction(command: EditorCommand): boolean {
+  if (isTableEditorCommand(command)) {
+    const current = runtime;
+    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+      current.applyVisualTableCommand(command);
+  }
   if (isVisualFormatCommand(command)) {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
@@ -820,10 +827,12 @@ function scheduleSearch(documentID: string, revision: number): void {
   }, 0);
 }
 
-function postToNative(message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false): void {
+function postToNative(
+  message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false, verifyTables = false,
+): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const commandState = editorCommandState(verifyFormats);
+    const commandState = editorCommandState(verifyFormats, verifyTables);
     message = { ...message, state: { ...message.state, ...commandState } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
@@ -1049,7 +1058,7 @@ window.darter = {
           postToNative(session.queryState(
             command,
             runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
-          ), command.verifyFormats === true);
+          ), command.verifyFormats === true, command.verifyTables === true);
           break;
         case "applyImageImport":
           executingCommand = true;

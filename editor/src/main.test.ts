@@ -891,6 +891,87 @@ it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () =>
   expect(h.lastRevision()).toBe(0);
 });
 
+it("只在明确查询时验证表格选区，并拒绝位置、文档、版本和模式失效的请求", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const verify = vi.spyOn(SourceAuthoritySession.prototype, "hasExactVisualSelection");
+  try {
+    const raw = "| A | B |\r\n| --- | --- |\r\n| 一 | 二 |\r\n\r\n| C |\r\n| --- |\r\n| 三 |";
+    const documentID = "table-guard";
+    let serial = 0;
+    const receive = (type: string, fields: Record<string, unknown> = {}) => {
+      const requestID = "table-guard-" + ++serial;
+      h.receive({ type, requestID, documentID, revision: 0, ...fields });
+      return h.sent.find(message => message.requestID === requestID);
+    };
+    receive("loadDocument", { text: raw });
+    const select = (start: number, end: number) => {
+      const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+      const cells = view.querySelectorAll("td");
+      view.focus();
+      h.dom.window.getSelection()!.setBaseAndExtent(cells[start].firstChild!, 1, cells[end].firstChild!, 0);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    const query = (verifyTables = true) => receive("queryState", { verifyTables, observeCommands: true })!.state!;
+    const action = (target: SentMessage["state"], overrides: Record<string, unknown> = {}) =>
+      receive("executeCommand", { command: "tableAlignRight",
+        selectionAnchor: target!.selectionAnchor, selectionHead: target!.selectionHead, ...overrides });
+    const refused = (message: SentMessage | undefined, code = "command_rejected") =>
+      expect(message).toMatchObject({ type: "editorError", code });
+    const assertUnavailable = (state: ReturnType<typeof query>) =>
+      expect(state.availableCommands!.some(command => command.startsWith("table"))).toBe(false);
+
+    select(1, 0);
+    assertUnavailable(query(false));
+    receive("queryState", { verifyFormats: true });
+    expect(verify).not.toHaveBeenCalled();
+    const sameTable = query();
+    expect(sameTable.availableCommands).toContain("tableAlignRight");
+    expect(verify).toHaveBeenCalledTimes(1);
+    query(false);
+    expect(verify).toHaveBeenCalledTimes(1);
+
+    select(2, 0);
+    await settle();
+    assertUnavailable(query(false));
+    expect(verify).toHaveBeenCalledTimes(1);
+    const crossTable = query();
+    assertUnavailable(crossTable);
+    refused(action(crossTable));
+    refused(action(sameTable));
+    select(0, 0);
+    const current = query();
+    refused(action(current, { documentID: "different" }), "stale_revision");
+    refused(action(current, { revision: 1 }), "stale_revision");
+    refused(action(current, { selectionAnchor: current.selectionHead, selectionHead: current.selectionAnchor }));
+
+    h.searchButton().click();
+    expect(h.dom.window.document.activeElement).toBe(h.searchQuery());
+    assertUnavailable(query());
+    refused(action(current));
+    h.searchClose().click();
+    select(0, 0);
+    const beforeComposition = query();
+    const view = h.editorHost().querySelector("#editor")!;
+    view.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true, data: "zhong" }));
+    assertUnavailable(query());
+    refused(action(beforeComposition));
+    view.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    await settle();
+
+    h.sourceMode().click();
+    assertUnavailable(query());
+    refused(action(query()));
+    receive("executeCommand", { command: "splitMode" });
+    assertUnavailable(query());
+    refused(action(query()));
+    expect(query()).toMatchObject({ revision: 0, canUndo: false, canRedo: false, dirty: false });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+  } finally {
+    verify.mockRestore();
+  }
+});
+
 it("显示菜单模式随分栏快捷键、源码命令和编辑器控件同步，保留源码草稿与方向", async () => {
   const h = await bootMain();
   const raw = "# 原题\r\n\r\n正文  \n";

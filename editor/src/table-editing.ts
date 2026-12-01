@@ -1,7 +1,7 @@
 import { bindTableInteractions } from "./table-interactions";
 import "./table-menu.css";
-import type { Node as PMNode } from "prosemirror-model";
-import { TextSelection, type EditorState } from "prosemirror-state";
+import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
+import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { bindContextToolbar } from "./context-tools";
 
@@ -16,6 +16,31 @@ type TableContext = {
   rowIndex: number;
   columnIndex: number;
 };
+
+function cellAt(position: ResolvedPos) {
+  for (let depth = position.depth; depth >= 4; depth--) {
+    const type = position.node(depth).type.name;
+    if (type !== "table_cell" && type !== "table_header") continue;
+    const tableDepth = depth - 3;
+    const table = position.node(tableDepth);
+    if (table.type.name !== "table") return null;
+    return {
+      tablePos: position.before(tableDepth),
+      rowIndex: position.index(depth - 2) + position.index(tableDepth),
+      columnIndex: position.index(depth - 1),
+      columnCount: table.firstChild!.firstChild!.childCount,
+    };
+  }
+  return null;
+}
+
+export function selectedTableCell(state: EditorState) {
+  if (!(state.selection instanceof TextSelection)) return null;
+  // The toolbar uses the first cell in a range. Require both endpoints to
+  // belong to the same table occurrence before using that cell from a menu.
+  const first = cellAt(state.selection.$from);
+  return first && cellAt(state.selection.$to)?.tablePos === first.tablePos ? first : null;
+}
 
 function tableRows(table: PMNode): PMNode[] {
   const rows: PMNode[] = [];
@@ -135,7 +160,11 @@ function rebuildTable(context: TableContext, command: TableCommandType, details:
   return schema.nodes.table.createChecked(table.attrs, sections);
 }
 
-export function applyTableCommand(view: EditorView, tablePos: number, type: TableCommandType, details: Partial<Omit<TableCommandMeta, "type" | "tablePos">> = {}): boolean {
+export function applyTableCommand(
+  view: EditorView, tablePos: number, type: TableCommandType,
+  details: Partial<Omit<TableCommandMeta, "type" | "tablePos">> = {},
+  prove?: (transaction: Transaction) => boolean,
+): boolean {
   if (view.composing || !view.editable || view.isDestroyed) return false;
   const context = contextFor(view.state, tablePos);
   if (!context) return false;
@@ -152,10 +181,20 @@ export function applyTableCommand(view: EditorView, tablePos: number, type: Tabl
     alignment: type.startsWith("align_") ? type.slice(6) as TableAlignment : undefined,
   };
   if (type === "delete_table") {
-    const paragraph = view.state.schema.nodes.paragraph.create();
-    view.dispatch(view.state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, paragraph)
-      .setMeta("inkoraTableCommand", meta));
-    return true;
+    const end = tablePos + context.table.nodeSize;
+    const transaction = view.state.tr;
+    if (tablePos === 0 && end === view.state.doc.content.size) {
+      transaction.replaceWith(tablePos, end, view.state.schema.nodes.paragraph.create());
+    } else {
+      transaction.delete(tablePos, end);
+    }
+    const boundary = transaction.doc.resolve(tablePos);
+    const caret = Selection.findFrom(boundary, 1, true) ?? Selection.findFrom(boundary, -1, true);
+    if (!caret) return false;
+    transaction.setSelection(caret).setMeta("inkoraTableCommand", meta);
+    if (prove && !prove(transaction)) return false;
+    view.dispatch(transaction);
+    return view.state.doc.eq(transaction.doc);
   }
   const next = rebuildTable(context, type, details);
   if (!next) return false;
@@ -169,7 +208,9 @@ export function applyTableCommand(view: EditorView, tablePos: number, type: Tabl
   });
   const caret = positions[targetRow][targetColumn];
   tr = tr.setSelection(TextSelection.create(tr.doc, caret));
-  view.dispatch(tr.setMeta("inkoraTableCommand", meta));
+  tr.setMeta("inkoraTableCommand", meta);
+  if (prove && !prove(tr)) return false;
+  view.dispatch(tr);
   return view.state.doc.eq(tr.doc);
 }
 

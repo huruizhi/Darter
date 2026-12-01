@@ -423,8 +423,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return responder.isDescendant(of: webView)
   }
 
-  func refreshEditorCommands(verifyFormats: Bool = false, completion: @escaping () -> Void = {}) {
-    bridge?.requestState(verifyFormats: verifyFormats) { _ in completion() }
+  func refreshEditorCommands(
+    verifyFormats: Bool = false, verifyTables: Bool = false,
+    completion: @escaping () -> Void = {}
+  ) {
+    guard let bridge else {
+      completion()
+      return
+    }
+    bridge.requestState(verifyFormats: verifyFormats, verifyTables: verifyTables) { _ in
+      completion()
+    }
   }
 
   var isViewMenuTarget: Bool {
@@ -440,11 +449,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
-    if command.isVisualFormat, !ownsEditorCommandFocus { return }
+    if command.isVisualFormat || command.isTableOperation, !ownsEditorCommandFocus { return }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
-    bridge?.requestState { [weak self] result in
+    bridge?.requestState(verifyTables: command.isTableOperation) { [weak self] result in
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
@@ -459,7 +468,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         self.bridge?.executeSelectionCommand(
           command, at: state,
           isCurrent: { [weak self] in
-            guard let self, self.documentEpoch == epoch else { return false }
+            guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {
