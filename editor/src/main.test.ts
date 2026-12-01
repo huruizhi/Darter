@@ -670,7 +670,7 @@ it("插入分隔线保留反向跨块选区的内容，并一次撤销恢复字�
     selectionAnchor, selectionHead });
   expect([...editor.children].map(child => child.tagName)).toEqual(["H1", "P", "HR", "P"]);
   h.receive({ type: "createSnapshot", requestID: "rule-snapshot", ...binding, revision: 1 });
-  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: prefix + "\r\n\r\n---" + suffix });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: prefix + "\r\n\r\n---\r\n__后文__  \n" });
   h.receive({ type: "executeCommand", requestID: "rule-undo", ...binding, revision: 1, command: "undo" });
   expect(h.sent.at(-1)?.state).toMatchObject({ revision: 2, canUndo: false, dirty: false,
     selectionAnchor, selectionHead });
@@ -684,9 +684,11 @@ it.each([
   ["BOM 与 CRLF", "\uFEFF\r\n", "p", "\uFEFF***\r\n\r\n", ["HR", "P"]],
   ["首段文末", "正文  ", "p", "正文  \n\n---\n\n", ["P", "HR", "P"]],
   ["CRLF 文末", "# 标题\r\n\r\n正文\r\n", "p", "# 标题\r\n\r\n正文\r\n\r\n---\r\n\r\n", ["H1", "P", "HR", "P"]],
-  ["紧邻段落的标题", "# 标题\n正文", "h1", "# 标题\n\n---\n\n正文", ["H1", "HR", "P"]],
+  ["紧邻段落的标题", "# 标题\n正文", "h1", "# 标题\n---\n正文", ["H1", "HR", "P"]],
   ["闭合 front matter", "\uFEFF---\r\nname: 中文\r\n---\r\n# 标题\r\n正文",
-    "h1", "\uFEFF---\r\nname: 中文\r\n---\r\n# 标题\r\n\r\n---\r\n\r\n正文", ["SECTION", "H1", "HR", "P"]],
+    "h1", "\uFEFF---\r\nname: 中文\r\n---\r\n# 标题\r\n---\r\n正文", ["SECTION", "H1", "HR", "P"]],
+  ["带空格的既有混合行尾分隔", "正文\r\n \n# 下文", "p",
+    "正文\r\n \n---\r\n# 下文", ["P", "HR", "H1"]],
   ["紧邻不透明块", "前文\n\n<!-- 保留 -->\n\n后文",
     "p", "前文\n\n---\n\n\n\n<!-- 保留 -->\n\n后文", ["P", "HR", "P", "SECTION", "P"]],
 ] as const)("从%s插入独立分隔线并将光标放在后方", async (_, raw, selector, modified, blocks) => {
@@ -1158,7 +1160,7 @@ it.each(["insertMathBlock", "insertHorizontalRule"])("%s 没有可证明的顶�
     expect(view.querySelector("hr")?.previousElementSibling?.tagName).toBe("P");
     h.receive({ type: "createSnapshot", requestID: "safe-snapshot", ...doc, revision: 1 });
     expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1,
-      text: "前文\n\n---\n\n```js\n没有结束的代码围栏" });
+      text: "前文\n\n---\n```js\n没有结束的代码围栏" });
   }
 });
 

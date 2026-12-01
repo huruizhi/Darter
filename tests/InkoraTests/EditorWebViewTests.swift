@@ -1280,6 +1280,140 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeHorizontalRuleMenuUsesWritableGapBeforeCodeOnlyList() async throws {
+    let list = "- ```js\n  x\n  ```\n"
+    let raw = "前文\n\n" + list
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
+    await refreshMenu(insert, using: menus, in: controller)
+    guard controller.validateUserInterfaceItem(rule) else {
+      return XCTFail("代码围栏列表前应有可写的分隔线落点")
+    }
+    let action = try XCTUnwrap(rule.action)
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let inserted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(inserted.revision, 1)
+    XCTAssertEqual(inserted.text, "前文\n\n---\n\n\n\n" + list)
+    let typed = try await web.evaluateJavaScript("document.execCommand('insertText', false, '续写')")
+    XCTAssertEqual(typed as? Bool, true)
+    let written = try await requestSnapshot(from: controller)
+    XCTAssertEqual(written.revision, 2)
+    XCTAssertEqual(written.text, "前文\n\n---\n\n续写\n\n" + list)
+  }
+
+  @MainActor
+  func testNativeHorizontalRuleMenuRepeatsAtWritableTailAndUndoesEachInsertion() async throws {
+    let (document, controller, web) = try await loadedEditor(initialText: "")
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    let action = try XCTUnwrap(rule.action)
+    _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
+    for revision in 1...2 {
+      await refreshMenu(insert, using: menus, in: controller)
+      guard controller.validateUserInterfaceItem(rule) else {
+        return XCTFail("文末可写落点应允许第 \(revision) 次插入")
+      }
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelectorAll('#editor hr').length"
+      ) { $0 as? Int == revision }
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.revision, revision)
+      XCTAssertEqual(snapshot.text, revision == 1 ? "***\n\n" : "***\n---\n\n")
+    }
+    for remaining in [1, 0] {
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelectorAll('#editor hr').length"
+      ) { $0 as? Int == remaining }
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.revision, 4 - remaining)
+      XCTAssertEqual(snapshot.text, remaining == 1 ? "***\n\n" : "")
+    }
+    for count in 1...2 {
+      controller.inkoraRedo(nil)
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelectorAll('#editor hr').length"
+      ) { $0 as? Int == count }
+    }
+    let typed = try await web.evaluateJavaScript("document.execCommand('insertText', false, '续写')")
+    XCTAssertEqual(typed as? Bool, true)
+    let written = try await requestSnapshot(from: controller)
+    XCTAssertEqual(written.revision, 7)
+    XCTAssertEqual(written.text, "***\n---\n\n续写")
+  }
+
+  @MainActor
+  func testNativeHorizontalRuleMenuAddsOnlyRequiredLineEnds() async throws {
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    let action = try XCTUnwrap(rule.action)
+    let samples = [
+      ("# Title\nBody", "# Title\n---\nBody"),
+      ("正文\r\n\r\n后文", "正文\r\n\r\n---\r\n后文"),
+    ]
+    for (raw, expected) in samples {
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      defer { document.close() }
+      _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(rule))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      let inserted = try await requestSnapshot(from: controller)
+      XCTAssertEqual(inserted.revision, 1)
+      XCTAssertEqual(Data(inserted.text.utf8), Data(expected.utf8))
+    }
+  }
+
+  @MainActor
+  func testMeasureHorizontalRuleProofAtFencedBlankLines() async throws {
+    guard ProcessInfo.processInfo.environment["INKORA_HORIZONTAL_RULE_PROBE"] == "1" else {
+      throw XCTSkip("使用显式性能探测")
+    }
+    for lines in [100, 20_000, 60_000] {
+      let raw = "```js\nabc\n" + String(repeating: "\n", count: lines) + "```\n\n正文"
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      let before = try await requestSnapshot(from: controller)
+      var durations: [Duration] = []
+      for offset in [0, 1, 2, 3, 0] {
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('#editor').focus();
+          getSelection().collapse(document.querySelector('#editor pre code').firstChild, \(offset));
+          document.dispatchEvent(new Event('selectionchange'));
+          """)
+        let start = ContinuousClock.now
+        await withCheckedContinuation { continuation in
+          controller.refreshEditorCommands(verifyHorizontalRule: true) { continuation.resume() }
+        }
+        durations.append(start.duration(to: .now))
+        XCTAssertTrue(controller.canPerformEditorCommand(.insertHorizontalRule))
+      }
+      let median = durations.sorted()[durations.count / 2]
+      print("HORIZONTAL RULE PERF \(lines) blank lines: \(median)")
+      let after = try await requestSnapshot(from: controller)
+      XCTAssertEqual(after.revision, before.revision)
+      XCTAssertTrue(Data(after.text.utf8) == Data(raw.utf8))
+      document.close()
+    }
+  }
+
+  @MainActor
   func testNativeMathMenuRejectsStaleSelectionAndInactiveEditor() async throws {
     try await checkBlockInsertMenuRejectsStaleSelectionAndInactiveEditor(
       title: "数学公式块…", queryFlag: "verifyMathBlock", selector: ".block-math-editor")

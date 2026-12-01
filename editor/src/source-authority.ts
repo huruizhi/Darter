@@ -11,7 +11,7 @@ import {
   type SourceRange,
 } from "./source-ledger";
 import { applyNativePatches, planNativeTransaction, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
-import { eolForLine, RejectedNativeEdit, type NativePlacement } from './native-source-edit';
+import { RejectedNativeEdit, type NativePlacement } from './native-source-edit';
 import { createInkoraProjectionState, type EditorStateOptions } from "./editor-session";
 import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
@@ -21,6 +21,7 @@ import type { TableCommandMeta } from "./table-commands";
 import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
 import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
+import { horizontalRuleCandidates } from "./horizontal-rule-source";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -938,60 +939,80 @@ export class SourceAuthoritySession {
 
   captureHorizontalRuleInsertion(): HorizontalRuleInsertion | undefined {
     if (this.draft || !this.saveEligible) return;
-    return this.captureTopLevelInsertion((raw, parsed, pos, owner) => {
-      const bomEnd = raw.startsWith('\uFEFF') ? 1 : 0;
-      let at = owner?.end ?? bomEnd;
-      if (owner) {
-        // A container can own trailing blank lines. Keep them in the suffix.
-        at -= /(?:\r?\n[ \t]*)+$/.exec(raw.slice(owner.start, at))?.[0].length ?? 0;
-      }
-      const rest = raw.slice(at);
-      if (owner ? rest !== '' && !/^\r?\n/.test(rest) : !/^[ \t\r\n]*$/.test(rest)) return;
-      const state = this.state;
-      const rule = schema.nodes.horizontal_rule.create();
-      const transaction = state.tr.replaceWith(pos, owner ? pos : state.doc.content.size, rule);
-      const boundary = pos + rule.nodeSize;
-      const next = Selection.findFrom(transaction.doc.resolve(boundary), 1, true);
-      const eol = eolForLine(raw, at, this.preferredEol);
-      const prefix = owner ? eol.repeat(2) : '';
-      const marker = at === bomEnd ? '***' : '---';
-      const existingBreaks = /^(?:\r?\n[ \t]*){1,2}/.exec(rest)?.[0].match(/\n/g)?.length ?? 0;
-      let suffix = eol.repeat(2 - existingBreaks);
-      let caret: number | undefined;
-      if (next && next.$head.before(1) === boundary) {
-        transaction.setSelection(next);
-      } else {
-        // Give a terminal rule a writable paragraph. When opaque blocks or
-        // hidden reference definitions follow it, leave a separator on both sides.
-        if (/[^ \t\r\n]/.test(rest)) suffix = eol.repeat(4 - existingBreaks);
-        const ruleEnd = at + prefix.length + marker.length;
-        const afterRule = suffix + rest;
-        caret = ruleEnd + /^(?:\r?\n[ \t]*\r?\n)/.exec(afterRule)![0].length;
-        transaction.insert(boundary, schema.nodes.paragraph.create());
-        transaction.setSelection(TextSelection.create(transaction.doc, boundary + 1));
-      }
-      const patch = { from: at, to: at, insert: prefix + marker + suffix };
+    const insertion = this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
+      this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
+    if (insertion) return insertion;
+
+    // The parser has no block for the projected empty paragraph at EOF.
+    // Its published source anchor can prove the gap after the last real block.
+    const { selection, doc } = this.state;
+    const { $head } = selection;
+    const raw = this.currentRaw;
+    if (!selection.empty || $head.depth !== 1 || $head.parent !== doc.lastChild ||
+        $head.parent.type !== schema.nodes.paragraph || $head.parent.content.size ||
+        !this.hasExactVisualSelection()) return;
+    const parsed = this.parseSource(raw);
+    const owner = parsed.ranges.at(-1);
+    const pos = $head.before(1);
+    const boundary = this.projectionContext().ranges.at(-1);
+    const caret = this.rawSelection.head;
+    if (!owner || boundary?.start !== owner.start || boundary.end !== owner.end ||
+        boundary.pos + boundary.size !== pos || caret < owner.end ||
+        /[^ \t\r\n]/.test(raw.slice(owner.end)) ||
+        !this.projection.anchors.some(anchor => anchor.visual === selection.head && anchor.raw === caret)) return;
+    return this.planHorizontalRule(raw, parsed, pos, doc.content.size, owner);
+  }
+
+  private planHorizontalRule(
+    raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
+  ): HorizontalRuleInsertion | undefined {
+    const { state } = this;
+    const rule = schema.nodes.horizontal_rule.create();
+    const transaction = state.tr.replaceWith(from, to, rule);
+    const boundary = from + rule.nodeSize;
+    const next = Selection.findFrom(transaction.doc.resolve(boundary), 1, true);
+    if (next && next.$head.before(1) === boundary) {
+      const plan = this.proveHorizontalRule(raw, parsed, transaction.setSelection(next), false, owner);
+      if (plan) return plan;
+    }
+    // An opaque block or a synthetic empty textblock inside a list has no
+    // editable raw boundary. Give the rule its own proven paragraph first.
+    transaction.insert(boundary, schema.nodes.paragraph.create());
+    transaction.setSelection(TextSelection.create(transaction.doc, boundary + 1));
+    return this.proveHorizontalRule(raw, parsed, transaction, true, owner);
+  }
+
+  private proveHorizontalRule(
+    raw: string, parsed: ReturnType<typeof parse>, transaction: Transaction, needsParagraph: boolean, owner?: Range,
+  ): HorizontalRuleInsertion | undefined {
+    const { state } = this;
+    const canonicalPos = owner ? owner.pos + owner.size : 0;
+    const target = state.apply(transaction);
+    const comparableTarget = comparableDoc(target.doc);
+    for (const { patch, ruleStart, ruleEnd, caret } of horizontalRuleCandidates(raw, owner, needsParagraph, this.preferredEol)) {
       const candidate = applyNativePatches(raw, [patch]);
       try {
         const trial = this.createEditTrial();
         const after = trial.parseSource(candidate);
-        const ruleStart = at + prefix.length;
         const inserted = after.ranges.find(range => range.start === ruleStart);
-        const canonicalPos = owner ? owner.pos + owner.size : 0;
         if (after.issues.length || inserted?.kind !== 'horizontal_rule' ||
-            inserted.end !== ruleStart + marker.length || inserted.pos !== canonicalPos ||
+            inserted.end !== ruleEnd || inserted.pos !== canonicalPos ||
             !parsed.doc.content.cut(0, canonicalPos).eq(after.doc.content.cut(0, inserted.pos)) ||
             !parsed.doc.content.cut(owner ? canonicalPos : parsed.doc.content.size)
               .eq(after.doc.content.cut(inserted.pos + inserted.size)) ||
-            !comparableDoc(after.doc).eq(comparableDoc(transaction.doc))) return;
-        trial.accept(candidate, state.apply(transaction), [patch], trial.snapshot(),
-          '菜单插入水平分隔线', caret, transaction.mapping);
-        if (trial.saveEligible) return { state, version: this.version, selection: this.rawSelection, trial };
+            !comparableDoc(after.doc).eq(comparableTarget)) continue;
+        const placement = caret === undefined ? undefined : {
+          sourceCaret: caret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: caret },
+        };
+        trial.accept(candidate, target, [patch], trial.snapshot(),
+          '菜单插入水平分隔线', caret, transaction.mapping, undefined, undefined, false, placement);
+        if (trial.saveEligible && trial.hasExactVisualSelection()) {
+          return { state, version: this.version, selection: this.rawSelection, trial };
+        }
       } catch {
-        // Try the preceding touched boundary if this projection cannot be proved.
-        return;
+        // Try another separator or touched boundary if this projection fails.
       }
-    });
+    }
   }
 
   applyHorizontalRuleInsertion(plan: HorizontalRuleInsertion): boolean {
