@@ -1311,11 +1311,17 @@ final class EditorWebViewTests: XCTestCase {
   @MainActor
   func testNativeHorizontalRuleMenuWritesBeforeAdjacentSyntaxAndPreservesItOnReopen() async throws {
     let type = "net.daringfireball.markdown"
-    let samples = [
-      ("```\n```", ["CODE", "P"]),
-      ("-", ["UL", "P"]),
-      ("```js\nlet x = 1\n```", ["CODE", "P"]),
-      ("<!---->", ["SECTION", "P"]),
+    let samples: [(adjacent: String, tags: [String], firstKey: String, reuse: Bool)] = [
+      ("```\n```", ["CODE", "P"], "", false),
+      ("-", ["UL", "P"], "", false),
+      ("```js\nlet x = 1\n```", ["CODE", "P"], "", false),
+      ("<!---->", ["SECTION", "P"], "", false),
+      ("~~后文~~", ["P", "P"], " ", false),
+      ("~~后文~~", ["P", "P"], "\u{3000}", false),
+      ("后文\n---", ["H2", "P"], " ", false),
+      ("后文\n---", ["H2", "P"], "\u{3000}", false),
+      ("后文", ["P"], " ", true),
+      ("后文", ["P"], "\u{3000}", true),
     ]
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
@@ -1324,16 +1330,26 @@ final class EditorWebViewTests: XCTestCase {
     let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
     let action = try XCTUnwrap(rule.action)
 
-    for (adjacent, tags) in samples {
-      let suffix = adjacent + "\n\n后文"
+    for (adjacent, tags, firstKey, reuse) in samples {
+      let suffix = adjacent + "\n\n尾段"
       let raw = "前文\n\n" + suffix
-      let inserted = "前文\n\n---\n\n\n\n" + suffix
-      let saved = "前文\n\n---\n\n续写\n\n" + suffix
+      let keys = firstKey.isEmpty ? ["续写"] : [firstKey, "续写"]
+      let prefix = "前文\n\n---\n"
+      func writtenText(_ count: Int) -> String {
+        let written = keys.prefix(count).joined()
+        return reuse ? prefix + written + suffix : prefix + "\n" + written + "\n\n" + suffix
+      }
+      let saved = writtenText(keys.count)
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("rule-\(UUID()).md")
+      defer { try? FileManager.default.removeItem(at: url) }
+      try Data(raw.utf8).write(to: url)
       var snapshotController: EditorViewController?
       let document = InkoraDocument(snapshotRequester: { completion in
         snapshotController!.requestSnapshot(completion: completion)
       })
-      try document.read(from: Data(raw.utf8), ofType: type)
+      try document.read(from: url, ofType: type)
+      document.fileURL = url
+      document.fileType = type
       let controller = EditorViewController(
         document: document, resourceBundle: Bundle(for: Self.self))
       snapshotController = controller
@@ -1359,18 +1375,26 @@ final class EditorWebViewTests: XCTestCase {
       XCTAssertTrue(controller.validateUserInterfaceItem(rule), adjacent)
       XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
       try await waitForEditorCommand(.undo, enabled: true, in: controller)
-      try await checkSnapshot(inserted, revision: 1)
-      let typed = try await web.evaluateJavaScript(
-        "document.execCommand('insertText', false, '续写')")
-      XCTAssertEqual(typed as? Bool, true, adjacent)
-      try await checkSnapshot(saved, revision: 2)
+      var revision = 1
+      try await checkSnapshot(writtenText(0), revision: revision)
+      for (index, key) in keys.enumerated() {
+        let typed = try await web.evaluateJavaScript(
+          "document.execCommand('insertText', false, '\(key)')")
+        XCTAssertEqual(typed as? Bool, true, adjacent)
+        revision += 1
+        try await checkSnapshot(writtenText(index + 1), revision: revision)
+      }
 
+      for remaining in stride(from: keys.count - 1, through: 0, by: -1) {
+        controller.inkoraUndo(nil)
+        revision += 1
+        try await waitForRevision(revision)
+        try await checkSnapshot(writtenText(remaining), revision: revision)
+      }
       controller.inkoraUndo(nil)
-      try await waitForEditorCommand(.redo, enabled: true, in: controller)
-      try await checkSnapshot(inserted, revision: 3)
-      controller.inkoraUndo(nil)
+      revision += 1
       try await waitForEditorCommand(.undo, enabled: false, in: controller)
-      try await checkSnapshot(raw, revision: 4)
+      try await checkSnapshot(raw, revision: revision)
       let selection = try await web.evaluateJavaScript(
         """
         (() => {
@@ -1382,18 +1406,16 @@ final class EditorWebViewTests: XCTestCase {
         })()
         """)
       XCTAssertEqual(selection as? NSArray, [true, true, "前"], adjacent)
-      controller.inkoraRedo(nil)
-      try await waitForEditorCommand(.undo, enabled: true, in: controller)
-      try await checkSnapshot(inserted, revision: 5)
-      controller.inkoraRedo(nil)
-      try await waitForEditorCommand(.redo, enabled: false, in: controller)
-      try await checkSnapshot(saved, revision: 6)
+      for count in 0...keys.count {
+        controller.inkoraRedo(nil)
+        revision += 1
+        try await waitForRevision(revision)
+        try await checkSnapshot(writtenText(count), revision: revision)
+      }
 
-      let url = FileManager.default.temporaryDirectory.appendingPathComponent("rule-\(UUID()).md")
-      defer { try? FileManager.default.removeItem(at: url) }
       try await withCheckedThrowingContinuation {
         (continuation: CheckedContinuation<Void, Error>) in
-        document.save(to: url, ofType: type, for: .saveAsOperation) { error in
+        document.save(to: url, ofType: type, for: .saveOperation) { error in
           if let error { continuation.resume(throwing: error) } else { continuation.resume() }
         }
       }
@@ -1415,6 +1437,13 @@ final class EditorWebViewTests: XCTestCase {
           node.matches('pre') || node.querySelector('pre > code') ? 'CODE' : node.tagName)
         """)
       XCTAssertEqual(blocks as? [String], ["P", "HR", "P"] + tags, adjacent)
+
+      func waitForRevision(_ expected: Int) async throws {
+        for _ in 0..<50 where document.bridgeRevision < expected {
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(document.bridgeRevision, expected, adjacent)
+      }
     }
   }
 
@@ -1512,6 +1541,55 @@ final class EditorWebViewTests: XCTestCase {
       let continued = try await requestSnapshot(from: controller)
       XCTAssertEqual(continued.revision, 2)
       XCTAssertEqual(Data(continued.text.utf8), Data(written.utf8))
+    }
+  }
+
+  @MainActor
+  func testMeasureHorizontalRuleProofAcrossManyBlocks() async throws {
+    guard ProcessInfo.processInfo.environment["INKORA_HORIZONTAL_RULE_PROBE"] == "1" else {
+      throw XCTSkip("使用显式性能探测")
+    }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    let action = try XCTUnwrap(rule.action)
+    for count in [6_000, 36_000] {
+      let paragraphs = (1...count).map { "段落 \($0) text" }.joined(separator: "\n\n")
+      let suffix = "```js\na\n```\n\n" + paragraphs
+      let raw = "前文\n\n" + suffix
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      defer { document.close() }
+      var durations: [Duration] = []
+      var enabled = true
+      for offset in [0, 1, 2] {
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('#editor').focus();
+          getSelection().collapse(document.querySelector('#editor p').firstChild, \(offset));
+          document.dispatchEvent(new Event('selectionchange'));
+          """)
+        let start = ContinuousClock.now
+        await withCheckedContinuation { continuation in
+          controller.refreshEditorCommands(verifyHorizontalRule: true) { continuation.resume() }
+        }
+        durations.append(start.duration(to: .now))
+        enabled = controller.validateUserInterfaceItem(rule) && enabled
+      }
+      print("HORIZONTAL RULE BLOCK PERF \(count) \(raw.utf8.count) bytes: \(durations.sorted()[1])")
+      let untouched = try await requestSnapshot(from: controller)
+      XCTAssertTrue(Data(untouched.text.utf8) == Data(raw.utf8))
+      XCTAssertEqual(untouched.revision, 0)
+      guard enabled else { return XCTFail("插入命令未在查询预算内启用") }
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
+      let start = ContinuousClock.now
+      while document.bridgeRevision < 1 && start.duration(to: .now) < .seconds(8) {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      let inserted = try await requestSnapshot(from: controller)
+      XCTAssertEqual(inserted.revision, 1)
+      XCTAssertTrue(Data(inserted.text.utf8) == Data(("前文\n\n---\n\n\n\n" + suffix).utf8))
     }
   }
 

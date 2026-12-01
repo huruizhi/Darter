@@ -250,7 +250,7 @@ function literalParagraphProjection(raw: string, parsed: ReturnType<typeof parse
 
 /** Preserve the accepted inline Fragment and expose only its source-owned trailing spaces. */
 function ownerTrailingWhitespaceProjection(raw: string, parsed: ReturnType<typeof parse>, doc: PMNode): ProjectionContext | null {
-  if (parsed.issues.length || parsed.doc.eq(doc)) return null;
+  if (parsed.issues.length || parsed.doc.childCount !== doc.childCount || parsed.doc.eq(doc)) return null;
   const base = baseLedger(raw, parsed);
   const changed: Array<{ from: number; to: number; oldPos: number; pos: number; beforeSize: number; afterSize: number; text: string }> = [];
   const pair = (before: PMNode, after: PMNode, oldPos: number, pos: number): boolean => {
@@ -410,6 +410,20 @@ function comparableDoc(doc: PMNode): PMNode {
   });
   if (!children.length) children.push(schema.nodes.paragraph.create());
   return schema.topNodeType.createChecked(null, children);
+}
+
+function containingVisualRange(ranges: readonly Range[], from: number, to: number): number {
+  // Earliest end that can own both endpoints. Shared boundaries retain the
+  // preceding block for a zero-width span, as in a forward traversal.
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const range = ranges[middle];
+    if (range.pos + range.size < to) low = middle + 1;
+    else high = middle;
+  }
+  const range = ranges[low];
+  return range && range.pos <= from ? low : -1;
 }
 
 function nodeCount(doc: PMNode, type: string): number {
@@ -970,7 +984,8 @@ export class SourceAuthoritySession {
     const transaction = state.tr.replaceWith(from, to, rule);
     const boundary = from + rule.nodeSize;
     const next = Selection.findFrom(transaction.doc.resolve(boundary), 1, true);
-    if (next && next.$head.before(1) === boundary && next.$head.parent.content.size) {
+    if (next && next.$head.before(1) === boundary && next.$head.parent.content.size &&
+        !next.$head.parent.type.spec.code) {
       const plan = this.proveHorizontalRule(raw, parsed, transaction.setSelection(next), false, owner);
       if (plan) return plan;
     }
@@ -1007,14 +1022,36 @@ export class SourceAuthoritySession {
         trial.accept(candidate, target, [patch], trial.snapshot(),
           '菜单插入水平分隔线', caret, transaction.mapping, undefined, undefined, false, placement);
         if (!trial.saveEligible || !trial.hasExactVisualSelection()) continue;
-        if (caret === undefined && !trial.projectionContext().ledger.spans.some(span =>
-          span.visible && span.role === 'text' && span.sourceEnd > span.sourceStart &&
-          span.visualStart === target.selection.head && span.sourceStart === trial.rawSelection.head)) continue;
+        if (caret === undefined && !trial.provesRuleContinuation(after)) continue;
         return { state, version: this.version, selection: this.rawSelection, trial };
       } catch {
         // Try another separator or touched boundary if this projection fails.
       }
     }
+  }
+
+  private provesRuleContinuation(parsed: ReturnType<typeof parse>): boolean {
+    const { $head } = this.state.selection;
+    const { head, affinity } = this.rawSelection;
+    const block = this.projectionContext().ledger.blocks.find(item => item.range.pos === $head.before(1));
+    if (!block?.spans.some(span => span.visible && span.role === 'text' &&
+        span.sourceEnd > span.sourceStart && span.visualStart === $head.pos && span.sourceStart === head)) return false;
+    const { start, end, pos } = block.range;
+    const owner = this.state.doc.nodeAt(pos);
+    const raw = this.currentRaw.slice(start, end);
+    const caret = head - start;
+    // Use the ordinary text transaction on the same owner and source caret.
+    // A reversible mapping alone cannot prove that whitespace won't enter syntax.
+    const local = new SourceAuthoritySession(raw, {}, undefined, parsed.effectiveReferences);
+    if (local.state.doc.childCount !== 1 || !owner?.eq(local.state.doc.firstChild!) ||
+        !local.setRawSelection(caret, caret, affinity) || local.state.selection.head !== $head.pos - pos) return false;
+    return ['续', ' ', '\u3000'].every(text => {
+      const edit = local.state.tr.insertText(text);
+      const result = local.provenDocumentChange(edit);
+      return !!result && result.rawSelection.head === caret + text.length &&
+        result.currentRaw === raw.slice(0, caret) + text + raw.slice(caret) &&
+        (result.state.doc.eq(edit.doc) || (text === ' ' && result.state.doc.eq(local.state.doc)));
+    });
   }
 
   applyHorizontalRuleInsertion(plan: HorizontalRuleInsertion): boolean {
@@ -1025,6 +1062,10 @@ export class SourceAuthoritySession {
     this.restore(plan.trial.snapshot());
     this.parsedSourceCache = plan.trial.parsedSourceCache;
     this.baseLedgerCache = plan.trial.baseLedgerCache;
+    const context = plan.trial.projectionContextCache;
+    if (context?.projection === plan.trial.projection) {
+      this.projectionContextCache = { ...context, projection: this.projection };
+    }
     this.unresolvedIntent = null;
     this.diagnostic = '';
     this.version++;
@@ -1239,7 +1280,7 @@ export class SourceAuthoritySession {
 
     const translatedSpans = base.spans.map(span => {
       if (!span.visible || span.visualStart === undefined || span.visualEnd === undefined) return { ...span };
-      const sourceIndex = parsed.ranges.findIndex(range => span.visualStart! >= range.pos && span.visualEnd! <= range.pos + range.size);
+      const sourceIndex = containingVisualRange(parsed.ranges, span.visualStart, span.visualEnd);
       if (sourceIndex < 0 || shifts[sourceIndex] === undefined) return { ...span };
       return { ...span, visualStart: span.visualStart + shifts[sourceIndex], visualEnd: span.visualEnd + shifts[sourceIndex] };
     });
@@ -1267,8 +1308,7 @@ export class SourceAuthoritySession {
         spans: block.spans.map(span => translatedBySpan.get(span) ?? span),
       })),
       links: base.links.map(link => {
-        const sourceIndex = parsed.ranges.findIndex(range =>
-          link.visual.from >= range.pos && link.visual.to <= range.pos + range.size);
+        const sourceIndex = containingVisualRange(parsed.ranges, link.visual.from, link.visual.to);
         const shift = sourceIndex < 0 ? undefined : shifts[sourceIndex];
         return shift === undefined
           ? { ...link }

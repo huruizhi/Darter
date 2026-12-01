@@ -668,9 +668,11 @@ it("插入分隔线保留反向跨块选区的内容，并一次撤销恢复字�
   const { selectionAnchor, selectionHead } = target;
   h.receive({ type: "executeCommand", requestID: "rule-insert", ...binding, command: "insertHorizontalRule",
     selectionAnchor, selectionHead });
-  expect([...editor.children].map(child => child.tagName)).toEqual(["H1", "P", "HR", "P"]);
+  expect([...editor.children].map(child => child.tagName)).toEqual(["H1", "P", "HR", "P", "P"]);
   h.receive({ type: "createSnapshot", requestID: "rule-snapshot", ...binding, revision: 1 });
-  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: prefix + "\r\n\r\n---\r\n__后文__  \n" });
+  expect(h.sent.at(-1)).toMatchObject({
+    type: "snapshotReady", text: prefix + "\r\n\r\n---\r\n\r\n\r\n\r\n__后文__  \n",
+  });
   h.receive({ type: "executeCommand", requestID: "rule-undo", ...binding, revision: 1, command: "undo" });
   expect(h.sent.at(-1)?.state).toMatchObject({ revision: 2, canUndo: false, dirty: false,
     selectionAnchor, selectionHead });
