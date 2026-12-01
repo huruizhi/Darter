@@ -2272,6 +2272,60 @@ export class SourceAuthoritySession {
     } catch { return; }
   }
 
+  private reconcileHistoryReferenceLinks(
+    original: PMNode, updated: PMNode, canonical: Transaction, history: Transaction,
+    references: ReadonlyMap<string, string>,
+  ): void {
+    const link = original.type.schema.marks.link;
+    const linkedSpans = (doc: PMNode) => {
+      const found: Array<{ pos: number; node: PMNode; mark: PMNode['marks'][number] }> = [];
+      doc.descendants((node, pos) => {
+        const mark = link.isInSet(node.marks);
+        if (node.isInline && mark && references.has(mark.attrs.href)) found.push({ pos, node, mark });
+      });
+      return found;
+    };
+    const accepted = linkedSpans(original);
+    const visible = canonical === history ? accepted : linkedSpans(history.before);
+    let index = 0;
+    let offset = 0;
+    // Adjacent links can share a text node before the definition changes and
+    // split after it. Align affected text units and intersect the actual spans.
+    for (const before of accepted) {
+      let consumed = 0;
+      const target = link.create({ ...before.mark.attrs, href: references.get(before.mark.attrs.href) });
+      while (consumed < before.node.nodeSize) {
+        const peer = visible[index];
+        if (!peer || !peer.mark.eq(before.mark)) throw Error('共享引用的历史投影不一致');
+        const width = Math.min(before.node.nodeSize - consumed, peer.node.nodeSize - offset);
+        const matches = before.node.isText && peer.node.isText
+          ? before.node.text!.slice(consumed, consumed + width) === peer.node.text!.slice(offset, offset + width)
+          : consumed === 0 && offset === 0 && before.node.eq(peer.node);
+        if (!matches) throw Error('共享引用的历史投影不一致');
+
+        const from = before.pos + consumed;
+        const to = from + width;
+        const historyOffset = peer.pos + offset - from;
+        updated.nodesBetween(from, to, (node, pos) => {
+          if (!node.isInline) return;
+          const mark = link.isInSet(node.marks);
+          if (mark?.eq(before.mark)) return;
+          if (!mark?.eq(target)) throw Error('共享引用的原文路径与图片不一致');
+          const start = Math.max(from, pos), end = Math.min(to, pos + node.nodeSize);
+          canonical.removeMark(start, end, link).addMark(start, end, target);
+          if (canonical !== history) {
+            history.removeMark(start + historyOffset, end + historyOffset, link)
+              .addMark(start + historyOffset, end + historyOffset, target);
+          }
+        });
+        consumed += width;
+        offset += width;
+        if (offset === peer.node.nodeSize) { index++; offset = 0; }
+      }
+    }
+    if (index !== visible.length || offset) throw Error('共享引用的历史投影不一致');
+  }
+
   private rebasePersistedImages(snapshot: Snapshot): Snapshot {
     const destinations = this.persistedImageDestinations;
     if (!destinations.size) return snapshot;
@@ -2332,34 +2386,7 @@ export class SourceAuthoritySession {
     const canonical = wasExact ? transaction : EditorState.create({ doc: original.doc }).tr;
     if (!wasExact && rewriteImages(canonical) !== count) throw Error('图片历史的图片原文与投影不一致');
 
-    if (references.size) {
-      const referenceLinks = (doc: PMNode) => {
-        const found: Array<{ pos: number; node: PMNode; mark: PMNode['marks'][number] }> = [];
-        doc.descendants((node, pos) => {
-          const mark = node.marks.find(mark => mark.type.name === 'link' && references.has(mark.attrs.href));
-          if (mark) found.push({ pos, node, mark });
-        });
-        return found;
-      };
-      const accepted = referenceLinks(original.doc);
-      const visible = wasExact ? accepted : referenceLinks(snapshot.state.doc);
-      if (visible.length !== accepted.length) throw Error('共享引用的历史投影不一致');
-      const link = original.doc.type.schema.marks.link;
-      for (const [index, before] of accepted.entries()) {
-        const peer = visible[index];
-        if (!before.node.eq(peer.node)) throw Error('共享引用的历史投影不一致');
-        const after = link.isInSet(parsed.doc.nodeAt(before.pos)?.marks ?? []);
-        if (after?.eq(before.mark)) continue;
-        const href = references.get(before.mark.attrs.href);
-        if (!after || after.attrs.href !== href || after.attrs.title !== before.mark.attrs.title) {
-          throw Error('共享引用的原文路径与图片不一致');
-        }
-        canonical.removeMark(before.pos, before.pos + before.node.nodeSize, link)
-          .addMark(before.pos, before.pos + before.node.nodeSize, after);
-        if (!wasExact) transaction.removeMark(peer.pos, peer.pos + peer.node.nodeSize, link)
-          .addMark(peer.pos, peer.pos + peer.node.nodeSize, after);
-      }
-    }
+    if (references.size) this.reconcileHistoryReferenceLinks(original.doc, parsed.doc, canonical, transaction, references);
     if (!parsed.doc.eq(canonical.doc)) throw Error('更换图片历史路径改变了原文结构');
 
     const state = snapshot.state.apply(transaction);

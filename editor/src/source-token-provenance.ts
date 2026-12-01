@@ -77,6 +77,7 @@ export function installInlineProvenance(markdown: MarkdownIt): void {
 type ContainerBlockState = {
   src: string;
   tokens: Token[];
+  env: Record<string, unknown>;
   bMarks: number[];
   eMarks: number[];
   tShift: number[];
@@ -91,11 +92,14 @@ type ContainerBlockRuler = {
 
 export function installContainerProvenance(markdown: MarkdownIt): void {
   const containerRuler = markdown.block.ruler as unknown as ContainerBlockRuler;
-  for (const name of ['paragraph', 'fence', 'code']) {
+  for (const name of ['paragraph', 'fence', 'code', 'lheading']) {
     const entry = containerRuler.__rules__?.find(rule => rule.name === name);
     if (!entry) throw Error(`markdown-it ${name} block rule unavailable`);
     const original = entry.fn;
     containerRuler.at(name, (state, start, end, silent) => {
+      if (name === 'lheading' && !state.env.inkoraImageHistoryTargets) {
+        return original(state, start, end, silent);
+      }
       const before = state.tokens.length;
       const accepted = original(state, start, end, silent);
       if (!accepted || silent) return accepted;
@@ -334,8 +338,9 @@ export function imageDestinationSources(source: string, tokens: readonly Token[]
         results.push({ href, destination });
         continue;
       }
+      const heading = tokens[index - 1];
       input ??= token.map
-        ? mapInlineToken(source, lines, token, tokens[index - 1]?.type === 'heading_open', [])
+        ? mapInlineToken(source, lines, token, heading?.type === 'heading_open' && heading.markup.startsWith('#'), [])
         : cell ? tableCellInlineInput(source, cell.start, cell.end) : undefined;
       const prefix = token.meta?.inkoraTaskPrefixLength ?? 0;
       const from = destination.from - prefix;

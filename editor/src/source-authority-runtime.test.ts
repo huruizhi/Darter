@@ -365,11 +365,15 @@ describe("production source authority runtime", () => {
   it.each([
     ["引用式", "![图][asset]\r\n\r\n[asset]: <OLD> '引用标题'", "![图][asset]\r\n\r\n[asset]: <NEW> '引用标题'"],
     ["共享引用式", "![图][asset] [下载][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset]\r\n\r\n[asset]: <NEW>"],
+    ["紧邻同址直链", "![图][asset] [下载][asset][直链](OLD)\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset][直链](OLD)\r\n\r\n[asset]: <NEW>"],
+    ["同址直链在前及嵌套样式", "![图][asset] [直链](<OLD>)[下**载**][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [直链](<OLD>)[下**载**][asset]\r\n\r\n[asset]: <NEW>"],
+    ["行内图与引用图共享链接", "![首图](OLD) ![图][asset] **[下载][asset][直链](OLD)**\r\n\r\n[asset]: <OLD>", "![首图](NEW) ![图][asset] **[下载][asset][直链](OLD)**\r\n\r\n[asset]: <NEW>"],
     ["尖括号", "![图](<OLD> '行内标题')", "![图](<NEW> '行内标题')"],
     ["实体地址", "![图](darter-draft&#58;//asset/history)", "![图](NEW)"],
     ["百分号编码自动链接", "![图](OLD) <https://example.com/Caf%C3%A9>", "![图](NEW) <https://example.com/Caf%C3%A9>"],
     ["国际化域名自动链接", "![图](OLD) <https://xn--fsqu00a.xn--0zwm56d/path>", "![图](NEW) <https://xn--fsqu00a.xn--0zwm56d/path>"],
     ["缩进 Setext", "![图](OLD)\r\n\r\n  a\r\n===", "![图](NEW)\r\n\r\n  a\r\n==="],
+    ["图片在缩进 Setext 标题", "  ![图](<OLD>)\r\n===", "  ![图](<NEW>)\r\n==="],
     ["反斜杠自动链接", "![图](OLD) <https://example.com/path\\>", "![图](NEW) <https://example.com/path\\>"],
     ["相同路径的代码字面量", "`darter-draft://asset/history` ![图](OLD)", "`darter-draft://asset/history` ![图](NEW)"],
   ])("公式另存后保留%s图片的旧历史语法与持久路径", (syntax, historical, migrated) => {
@@ -378,10 +382,12 @@ describe("production source authority runtime", () => {
     };
     const raw = "\uFEFF$$\r\nx\r\n$$\r\n\r\n";
     const inline = `![图](${image.from})`;
-    const before = raw + historical.replace("OLD", image.from) + "\r\n";
+    const before = raw + historical.replaceAll("OLD", image.from) + "\r\n";
+    const restored = raw + migrated.replaceAll("NEW", image.to).replaceAll("OLD", image.from) + "\r\n";
+    const imageCount = historical.match(/!\[/g)?.length ?? 0;
     const session = new SourceAuthoritySession(raw + inline + "\r\n");
     expect(session.beginSource() && session.updateDraft(before) && session.applySource()).toBe(true);
-    expect(session.captureImageOwnership().imageURIs).toEqual([image.from]);
+    expect(session.captureImageOwnership().imageURIs).toEqual(Array(imageCount).fill(image.from));
     expect(session.beginSource() && session.updateDraft(raw + inline + "\r\n") && session.applySource()).toBe(true);
     const current = raw + `![图](${image.to})\r\n`;
     const saved = current.replace("\r\nx\r\n", "\r\nx^2\r\n");
@@ -391,17 +397,26 @@ describe("production source authority runtime", () => {
     expect(session.currentRaw).toBe(current);
     expect(session.undo()).toBe(true);
     expect(session.captureImageOwnership()).toEqual({
-      raw: raw + migrated.replace("NEW", image.to) + "\r\n", imageURIs: [image.to],
+      raw: restored, imageURIs: Array(imageCount).fill(image.to),
     });
+    if (historical.includes("[直链]")) {
+      const visible = new Map<string, string>();
+      session.state.doc.descendants(node => {
+        const link = node.marks.find(mark => mark.type.name === "link");
+        if (node.isText && link) visible.set(link.attrs.href, (visible.get(link.attrs.href) ?? "") + node.text);
+      });
+      expect(visible.get(image.from)).toBe("直链");
+      expect(visible.get(image.to)).toBe("下载");
+    }
     expect(session.saveEligible).toBe(true);
     expect(session.saveMemory()).toBe(true);
     const reopened = new SourceAuthoritySession(session.currentRaw);
     expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
-    if (syntax !== "缩进 Setext" && syntax !== "反斜杠自动链接") expect(reopened.saveEligible).toBe(true);
+    if (!syntax.includes("Setext") && syntax !== "反斜杠自动链接") expect(reopened.saveEligible).toBe(true);
     expect(session.undo()).toBe(true);
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);
-    expect(session.currentRaw).toBe(raw + migrated.replace("NEW", image.to) + "\r\n");
+    expect(session.currentRaw).toBe(restored);
     expect(session.redo()).toBe(true);
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);

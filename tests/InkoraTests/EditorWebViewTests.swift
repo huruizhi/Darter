@@ -1905,12 +1905,39 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeMathSaveAsReachesOlderUnauditableSourceHistory() async throws {
-    try await verifyMathSaveAsImages(collides: false, olderSource: true)
+    try await verifyMathSaveAsImages(collides: false, olderSource: .separateSetext)
+  }
+
+  @MainActor
+  func testNativeMathSaveAsRestoresSharedReferenceBesideDirectLink() async throws {
+    try await verifyMathSaveAsImages(collides: false, olderSource: .sharedReference)
+  }
+
+  @MainActor
+  func testNativeMathSaveAsRestoresImageInsideIndentedSetext() async throws {
+    try await verifyMathSaveAsImages(collides: false, olderSource: .imageInSetext)
+  }
+
+  private enum OlderMathImageSource {
+    case separateSetext, sharedReference, imageInSetext
+
+    func applying(to raw: String, assetURI: String, currentURI: String) -> String {
+      let image = "![managed](\(currentURI))"
+      switch self {
+      case .separateSetext:
+        return "  a\n===\n\n" + raw
+      case .sharedReference:
+        return raw.replacingOccurrences(
+          of: image, with: "![图][asset] [下载][asset][直链](\(assetURI))\n\n[asset]: <\(currentURI)>")
+      case .imageInSetext:
+        return raw.replacingOccurrences(of: image, with: "  \(image)\n===")
+      }
+    }
   }
 
   @MainActor
   private func verifyMathSaveAsImages(
-    collides: Bool, directoryCollision: Bool = false, olderSource: Bool = false
+    collides: Bool, directoryCollision: Bool = false, olderSource: OlderMathImageSource? = nil
   ) async throws {
     let png = Data(
       base64Encoded:
@@ -1990,14 +2017,15 @@ final class EditorWebViewTests: XCTestCase {
     defer { document.close() }
     let web = try XCTUnwrap(controller.view as? WKWebView)
     _ = try await waitForSnapshot(from: controller)
-    let olderPrefix = "  a\n===\n\n"
-    let priorRevision = olderSource ? 2 : 0
-    if olderSource {
+    let priorRevision = olderSource == nil ? 0 : 2
+    if let olderSource {
+      let olderText = olderSource.applying(
+        to: raw, assetURI: asset.markdownURI, currentURI: asset.markdownURI)
       try await enterSourceMode(in: web)
-      try await replaceSourceDraft(in: web, with: olderPrefix + raw)
+      try await replaceSourceDraft(in: web, with: olderText)
       try await applySourceDraft(in: web)
       let older = try await requestSnapshot(from: controller)
-      XCTAssertEqual(older.text, olderPrefix + raw)
+      XCTAssertEqual(older.text, olderText)
       try await replaceSourceDraft(in: web, with: raw)
       try await applySourceDraft(in: web)
       let latest = try await requestSnapshot(from: controller)
@@ -2140,17 +2168,26 @@ final class EditorWebViewTests: XCTestCase {
     try await verifyImageRendering(in: web)
 
     let reopenExpected: String
-    if olderSource {
+    if let olderSource {
       controller.inkoraUndo(nil)
       try await waitForHistoryRevision(priorRevision + 5)
       let older = try await requestSnapshot(from: controller)
-      reopenExpected = olderPrefix + beforeFormula
+      reopenExpected = olderSource.applying(
+        to: beforeFormula, assetURI: asset.markdownURI, currentURI: managedURI)
       XCTAssertEqual(older.text, reopenExpected)
       let oldSave = await saveCurrent()
       XCTAssertNil(oldSave)
       XCTAssertEqual(try Data(contentsOf: output), Data(reopenExpected.utf8))
-      controller.inkoraRedo(nil)
+      controller.inkoraUndo(nil)
       try await waitForHistoryRevision(priorRevision + 6)
+      let earliest = try await requestSnapshot(from: controller)
+      XCTAssertEqual(earliest.text, beforeFormula)
+      controller.inkoraRedo(nil)
+      try await waitForHistoryRevision(priorRevision + 7)
+      let restored = try await requestSnapshot(from: controller)
+      XCTAssertEqual(restored.text, reopenExpected)
+      controller.inkoraRedo(nil)
+      try await waitForHistoryRevision(priorRevision + 8)
       let redo = try await requestSnapshot(from: controller)
       XCTAssertEqual(redo.text, beforeFormula)
     } else {
@@ -2181,7 +2218,7 @@ final class EditorWebViewTests: XCTestCase {
       document: reopened, resourceBundle: Bundle(for: Self.self))
     reopened.attachSidebarEditor(reopenedController)
     reopenedController.loadViewIfNeeded()
-    if !olderSource {
+    if olderSource == nil {
       let reopenedSnapshot = try await waitForSnapshot(from: reopenedController)
       XCTAssertEqual(reopenedSnapshot.text, reopenExpected)
     }
