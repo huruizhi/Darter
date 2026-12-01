@@ -9,7 +9,7 @@ export const VISUAL_FORMAT_COMMANDS = [
   "formatOrderedList", "formatBulletList", "formatQuote",
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
-const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock", "insertMathBlock"] as const;
+const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule"] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
 export const EDITOR_COMMANDS = [
@@ -166,6 +166,7 @@ export type NativeCommand = PresentationCommand
       verifyFormats?: boolean;
       verifyTables?: boolean;
       verifyMathBlock?: boolean;
+      verifyHorizontalRule?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -375,6 +376,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyMathBlock !== undefined && typeof value.verifyMathBlock !== "boolean") {
         throw new Error("Invalid verifyMathBlock");
       }
+      if (value.verifyHorizontalRule !== undefined && typeof value.verifyHorizontalRule !== "boolean") {
+        throw new Error("Invalid verifyHorizontalRule");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
@@ -383,6 +387,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
         ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
         ...(value.verifyMathBlock !== undefined ? { verifyMathBlock: value.verifyMathBlock } : {}),
+        ...(value.verifyHorizontalRule !== undefined ? { verifyHorizontalRule: value.verifyHorizontalRule } : {}),
       };
     case "applyImageImport":
       return {

@@ -21,6 +21,7 @@ import type { TableCommandMeta } from "./table-commands";
 import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
 import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
+import { horizontalRuleCandidates } from "./horizontal-rule-source";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -79,6 +80,13 @@ type ProjectionContext = {
   ledger: SourceLedger;
   ranges: Range[];
   parsedDoc: PMNode;
+};
+
+type HorizontalRuleInsertion = {
+  readonly state: EditorState;
+  readonly version: number;
+  readonly selection: RawSelection;
+  readonly trial: SourceAuthoritySession;
 };
 
 function semanticWhitespaceShadow(raw: string): {
@@ -242,7 +250,7 @@ function literalParagraphProjection(raw: string, parsed: ReturnType<typeof parse
 
 /** Preserve the accepted inline Fragment and expose only its source-owned trailing spaces. */
 function ownerTrailingWhitespaceProjection(raw: string, parsed: ReturnType<typeof parse>, doc: PMNode): ProjectionContext | null {
-  if (parsed.issues.length || parsed.doc.eq(doc)) return null;
+  if (parsed.issues.length || parsed.doc.childCount !== doc.childCount || parsed.doc.eq(doc)) return null;
   const base = baseLedger(raw, parsed);
   const changed: Array<{ from: number; to: number; oldPos: number; pos: number; beforeSize: number; afterSize: number; text: string }> = [];
   const pair = (before: PMNode, after: PMNode, oldPos: number, pos: number): boolean => {
@@ -402,6 +410,20 @@ function comparableDoc(doc: PMNode): PMNode {
   });
   if (!children.length) children.push(schema.nodes.paragraph.create());
   return schema.topNodeType.createChecked(null, children);
+}
+
+function containingVisualRange(ranges: readonly Range[], from: number, to: number): number {
+  // Earliest end that can own both endpoints. Shared boundaries retain the
+  // preceding block for a zero-width span, as in a forward traversal.
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const range = ranges[middle];
+    if (range.pos + range.size < to) low = middle + 1;
+    else high = middle;
+  }
+  const range = ranges[low];
+  return range && range.pos <= from ? low : -1;
 }
 
 function nodeCount(doc: PMNode, type: string): number {
@@ -877,6 +899,13 @@ export class SourceAuthoritySession {
   }
 
   captureBlockMathInsertion(): BlockMathSource | undefined {
+    return this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
+      planBlockMathInsertion(raw, parsed, pos, owner));
+  }
+
+  private captureTopLevelInsertion<T>(
+    plan: (raw: string, parsed: ReturnType<typeof parse>, pos: number, owner?: Range) => T | undefined,
+  ): T | undefined {
     if (this.issues.length) return;
     const { selection, doc } = this.state;
     const raw = this.currentRaw;
@@ -892,7 +921,7 @@ export class SourceAuthoritySession {
       const parsed = this.parseSource(raw);
       if (!parsed.ranges.length) {
         if (doc.childCount === 1 && doc.firstChild?.type === schema.nodes.paragraph && !doc.firstChild.content.size) {
-          return planBlockMathInsertion(raw, parsed, 0);
+          return plan(raw, parsed, 0);
         }
         return;
       }
@@ -913,13 +942,135 @@ export class SourceAuthoritySession {
         if (selection.empty ? range.pos > touchedEnd : range.pos >= touchedEnd) continue;
         const owner = parsed.ranges[index];
         if (owner?.start !== range.start || owner.end !== range.end) continue;
-        const insertion = planBlockMathInsertion(raw, parsed, blockEnd, owner);
+        const insertion = plan(raw, parsed, blockEnd, owner);
         if (insertion) return insertion;
       }
     } catch {
       // 无法证明插入后仍是同一份可编辑投影。
       return;
     }
+  }
+
+  captureHorizontalRuleInsertion(): HorizontalRuleInsertion | undefined {
+    if (this.draft || !this.saveEligible) return;
+    const insertion = this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
+      this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
+    if (insertion) return insertion;
+
+    // The parser has no block for a projected empty paragraph. Its published
+    // source anchor can prove the gap after the preceding real block.
+    const { selection } = this.state;
+    const { $head } = selection;
+    const raw = this.currentRaw;
+    const caret = this.rawSelection.head;
+    if (!selection.empty || $head.depth !== 1 || $head.parent.type !== schema.nodes.paragraph ||
+        $head.parent.content.size || this.rawSelection.anchor !== caret ||
+        !this.projection.anchors.some(anchor => anchor.visual === selection.head && anchor.raw === caret) ||
+        !this.hasExactVisualSelection()) return;
+    const pos = $head.before(1);
+    const boundary = this.projectionContext().ranges.find(range => range.pos + range.size === pos);
+    if (!boundary) return;
+    const parsed = this.parseSource(raw);
+    const owner = parsed.ranges.find(range => range.start === boundary.start && range.end === boundary.end);
+    if (!owner || caret < owner.end || /[^ \t\r\n]/.test(raw.slice(owner.end, caret))) return;
+    return this.planHorizontalRule(raw, parsed, pos, pos + $head.parent.nodeSize, owner);
+  }
+
+  private planHorizontalRule(
+    raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
+  ): HorizontalRuleInsertion | undefined {
+    const { state } = this;
+    const rule = schema.nodes.horizontal_rule.create();
+    const transaction = state.tr.replaceWith(from, to, rule);
+    const boundary = from + rule.nodeSize;
+    const next = Selection.findFrom(transaction.doc.resolve(boundary), 1, true);
+    if (next && next.$head.before(1) === boundary && next.$head.parent.content.size &&
+        !next.$head.parent.type.spec.code) {
+      const plan = this.proveHorizontalRule(raw, parsed, transaction.setSelection(next), false, owner);
+      if (plan) return plan;
+    }
+    // Use a separate paragraph when the next block has no proven body text
+    // boundary. A syntax position may round-trip as a selection and still
+    // insert text into a delimiter or other non-body content.
+    transaction.insert(boundary, schema.nodes.paragraph.create());
+    transaction.setSelection(TextSelection.create(transaction.doc, boundary + 1));
+    return this.proveHorizontalRule(raw, parsed, transaction, true, owner);
+  }
+
+  private proveHorizontalRule(
+    raw: string, parsed: ReturnType<typeof parse>, transaction: Transaction, needsParagraph: boolean, owner?: Range,
+  ): HorizontalRuleInsertion | undefined {
+    const { state } = this;
+    const canonicalPos = owner ? owner.pos + owner.size : 0;
+    const target = state.apply(transaction);
+    const comparableTarget = comparableDoc(target.doc);
+    for (const { patch, ruleStart, ruleEnd, caret } of horizontalRuleCandidates(raw, owner, needsParagraph, this.preferredEol)) {
+      const candidate = applyNativePatches(raw, [patch]);
+      try {
+        const trial = this.createEditTrial();
+        const after = trial.parseSource(candidate);
+        const inserted = after.ranges.find(range => range.start === ruleStart);
+        if (after.issues.length || inserted?.kind !== 'horizontal_rule' ||
+            inserted.end !== ruleEnd || inserted.pos !== canonicalPos ||
+            !parsed.doc.content.cut(0, canonicalPos).eq(after.doc.content.cut(0, inserted.pos)) ||
+            !parsed.doc.content.cut(owner ? canonicalPos : parsed.doc.content.size)
+              .eq(after.doc.content.cut(inserted.pos + inserted.size)) ||
+            !comparableDoc(after.doc).eq(comparableTarget)) continue;
+        const placement = caret === undefined ? undefined : {
+          sourceCaret: caret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: caret },
+        };
+        trial.accept(candidate, target, [patch], trial.snapshot(),
+          '菜单插入水平分隔线', caret, transaction.mapping, undefined, undefined, false, placement);
+        if (!trial.saveEligible || !trial.hasExactVisualSelection()) continue;
+        if (caret === undefined && !trial.provesRuleContinuation(after)) continue;
+        return { state, version: this.version, selection: this.rawSelection, trial };
+      } catch {
+        // Try another separator or touched boundary if this projection fails.
+      }
+    }
+  }
+
+  private provesRuleContinuation(parsed: ReturnType<typeof parse>): boolean {
+    const { $head } = this.state.selection;
+    const { head, affinity } = this.rawSelection;
+    const block = this.projectionContext().ledger.blocks.find(item => item.range.pos === $head.before(1));
+    if (!block?.spans.some(span => span.visible && span.role === 'text' &&
+        span.sourceEnd > span.sourceStart && span.visualStart === $head.pos && span.sourceStart === head)) return false;
+    const { start, end, pos } = block.range;
+    const owner = this.state.doc.nodeAt(pos);
+    const raw = this.currentRaw.slice(start, end);
+    const caret = head - start;
+    // Use the ordinary text transaction on the same owner and source caret.
+    // A reversible mapping alone cannot prove that whitespace won't enter syntax.
+    const local = new SourceAuthoritySession(raw, {}, undefined, parsed.effectiveReferences);
+    if (local.state.doc.childCount !== 1 || !owner?.eq(local.state.doc.firstChild!) ||
+        !local.setRawSelection(caret, caret, affinity) || local.state.selection.head !== $head.pos - pos) return false;
+    return ['续', ' ', '\u3000'].every(text => {
+      const edit = local.state.tr.insertText(text);
+      const result = local.provenDocumentChange(edit);
+      return !!result && result.rawSelection.head === caret + text.length &&
+        result.currentRaw === raw.slice(0, caret) + text + raw.slice(caret) &&
+        (result.state.doc.eq(edit.doc) || (text === ' ' && result.state.doc.eq(local.state.doc)));
+    });
+  }
+
+  applyHorizontalRuleInsertion(plan: HorizontalRuleInsertion): boolean {
+    if (plan.state !== this.state || plan.version !== this.version || plan.selection !== this.rawSelection ||
+        this.draft || !this.saveEligible) return false;
+    this.past.push(this.snapshot());
+    this.future = [];
+    this.restore(plan.trial.snapshot());
+    this.parsedSourceCache = plan.trial.parsedSourceCache;
+    this.baseLedgerCache = plan.trial.baseLedgerCache;
+    const context = plan.trial.projectionContextCache;
+    if (context?.projection === plan.trial.projection) {
+      this.projectionContextCache = { ...context, projection: this.projection };
+    }
+    this.unresolvedIntent = null;
+    this.diagnostic = '';
+    this.version++;
+    this.logicalRevision++;
+    return true;
   }
 
   captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {
@@ -1129,10 +1280,13 @@ export class SourceAuthoritySession {
 
     const translatedSpans = base.spans.map(span => {
       if (!span.visible || span.visualStart === undefined || span.visualEnd === undefined) return { ...span };
-      const sourceIndex = parsed.ranges.findIndex(range => span.visualStart! >= range.pos && span.visualEnd! <= range.pos + range.size);
+      const sourceIndex = containingVisualRange(parsed.ranges, span.visualStart, span.visualEnd);
       if (sourceIndex < 0 || shifts[sourceIndex] === undefined) return { ...span };
       return { ...span, visualStart: span.visualStart + shifts[sourceIndex], visualEnd: span.visualEnd + shifts[sourceIndex] };
     });
+    // Reuse the translated code-block spans when a writable paragraph is
+    // projected at EOF, without scanning the entire ledger for each span.
+    const translatedBySpan = new Map(base.spans.map((span, index) => [span, translatedSpans[index]]));
     const anchorSpans: LedgerSpan[] = projection.anchors.map(anchor => ({
       sourceStart: anchor.raw,
       sourceEnd: anchor.raw,
@@ -1151,11 +1305,10 @@ export class SourceAuthoritySession {
       blocks: base.blocks.map((block, index) => ({
         ...block,
         range: ranges[index] ?? block.range,
-        spans: block.spans.map(span => translatedSpans[base.spans.indexOf(span)] ?? span),
+        spans: block.spans.map(span => translatedBySpan.get(span) ?? span),
       })),
       links: base.links.map(link => {
-        const sourceIndex = parsed.ranges.findIndex(range =>
-          link.visual.from >= range.pos && link.visual.to <= range.pos + range.size);
+        const sourceIndex = containingVisualRange(parsed.ranges, link.visual.from, link.visual.to);
         const shift = sourceIndex < 0 ? undefined : shifts[sourceIndex];
         return shift === undefined
           ? { ...link }
@@ -1777,6 +1930,11 @@ export class SourceAuthoritySession {
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
     if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
+    const trial = this.createEditTrial();
+    if (trial.dispatchTransaction(transaction) && trial.currentRaw !== this.currentRaw && trial.saveEligible) return trial;
+  }
+
+  private createEditTrial(): SourceAuthoritySession {
     const trial = new SourceAuthoritySession('', this.options, undefined, this.inheritedReferences);
     trial.restore(this.snapshot());
     trial.epoch = this.epoch;
@@ -1788,7 +1946,7 @@ export class SourceAuthoritySession {
     if (context?.projection === this.projection) {
       trial.projectionContextCache = { ...context, projection: trial.projection };
     }
-    if (trial.dispatchTransaction(transaction) && trial.currentRaw !== this.currentRaw && trial.saveEligible) return trial;
+    return trial;
   }
 
   dispatch(transaction: Transaction): boolean {

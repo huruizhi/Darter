@@ -52,8 +52,9 @@ export function eolForLine(
   offset: number,
   fallback: '\r\n' | '\n' = '\n',
 ): '\r\n' | '\n' {
-  const after = source.slice(offset).match(/\r\n|\n/);
-  if (after) return after[0] as '\r\n' | '\n';
-  const before = source.slice(0, offset).match(/(?:\r\n|\n)(?![\s\S]*(?:\r\n|\n))/);
-  return (before?.[0] ?? fallback) as '\r\n' | '\n';
+  const after = source.indexOf('\n', offset);
+  if (after >= 0) return after > offset && source[after - 1] === '\r' ? '\r\n' : '\n';
+  const before = source.lastIndexOf('\n', offset - 1);
+  if (before < 0) return fallback;
+  return source[before - 1] === '\r' ? '\r\n' : '\n';
 }

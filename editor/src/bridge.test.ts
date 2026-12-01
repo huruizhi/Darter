@@ -9,12 +9,12 @@ import {
 } from "./bridge";
 
 describe("Bridge protocol v1 contracts", () => {
-  it("accepts an optional boolean for format-menu verification", () => {
+  it.each(["verifyFormats", "verifyHorizontalRule"])("accepts an optional boolean for %s", field => {
     const query = { protocolVersion: 1, type: "queryState", requestID: "format-menu" };
-    expect(decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: true })))
-      .toEqual({ ...query, verifyFormats: true });
-    expect(() => decodeNativeCommand(JSON.stringify({ ...query, verifyFormats: "true" })))
-      .toThrow("Invalid verifyFormats");
+    expect(decodeNativeCommand(JSON.stringify({ ...query, [field]: true })))
+      .toEqual({ ...query, [field]: true });
+    expect(() => decodeNativeCommand(JSON.stringify({ ...query, [field]: "true" })))
+      .toThrow(`Invalid ${field}`);
   });
 
   it("decodes loadDocument without changing Markdown bytes", () => {

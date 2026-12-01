@@ -646,6 +646,85 @@ it("插入块公式先聚焦未提交草稿，Escape 恢复 BOM/CRLF 文档的�
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
 });
 
+it("插入分隔线保留反向跨块选区的内容，并一次撤销恢复字节和方向", async () => {
+  const h = await bootMain();
+  const { document } = h.dom.window;
+  const binding = { documentID: "rule-reverse", revision: 0 };
+  const prefix = "\uFEFF# 标题  \r\n\r\n中文正文  ";
+  const suffix = "\r\n\r\n__后文__  \n";
+  const raw = prefix + suffix;
+  h.receive({ type: "loadDocument", requestID: "rule-load", ...binding, text: raw });
+  const editor = document.querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  h.dom.window.getSelection()!.setBaseAndExtent(
+    editor.querySelector("p")!.firstChild!, 2, editor.querySelector("h1")!.firstChild!, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "rule-target", verifyHorizontalRule: true });
+  const target = h.sent.at(-1)!.state!;
+  expect(target).toMatchObject({
+    selectionAnchor: raw.indexOf("中文") + 2, selectionHead: raw.indexOf("标题"),
+    availableCommands: expect.arrayContaining(["insertHorizontalRule"]),
+  });
+  const { selectionAnchor, selectionHead } = target;
+  h.receive({ type: "executeCommand", requestID: "rule-insert", ...binding, command: "insertHorizontalRule",
+    selectionAnchor, selectionHead });
+  expect([...editor.children].map(child => child.tagName)).toEqual(["H1", "P", "HR", "P", "P"]);
+  h.receive({ type: "createSnapshot", requestID: "rule-snapshot", ...binding, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({
+    type: "snapshotReady", text: prefix + "\r\n\r\n---\r\n\r\n\r\n\r\n__后文__  \n",
+  });
+  h.receive({ type: "executeCommand", requestID: "rule-undo", ...binding, revision: 1, command: "undo" });
+  expect(h.sent.at(-1)?.state).toMatchObject({ revision: 2, canUndo: false, dirty: false,
+    selectionAnchor, selectionHead });
+  h.receive({ type: "createSnapshot", requestID: "rule-undone", ...binding, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+});
+
+it.each([
+  ["空文件", "", "p", "***\n\n", ["HR", "P"]],
+  ["只有 BOM", "\uFEFF", "p", "\uFEFF***\n\n", ["HR", "P"]],
+  ["BOM 与 CRLF", "\uFEFF\r\n", "p", "\uFEFF***\r\n\r\n", ["HR", "P"]],
+  ["首段文末", "正文  ", "p", "正文  \n\n---\n\n", ["P", "HR", "P"]],
+  ["CRLF 文末", "# 标题\r\n\r\n正文\r\n", "p", "# 标题\r\n\r\n正文\r\n\r\n---\r\n\r\n", ["H1", "P", "HR", "P"]],
+  ["紧邻段落的标题", "# 标题\n正文", "h1", "# 标题\n---\n正文", ["H1", "HR", "P"]],
+  ["闭合 front matter", "\uFEFF---\r\nname: 中文\r\n---\r\n# 标题\r\n正文",
+    "h1", "\uFEFF---\r\nname: 中文\r\n---\r\n# 标题\r\n---\r\n正文", ["SECTION", "H1", "HR", "P"]],
+  ["带空格的既有混合行尾分隔", "正文\r\n \n# 下文\n", "p",
+    "正文\r\n \n---\n# 下文\n", ["P", "HR", "H1"]],
+  ["反向混合行尾分隔", "正文\n \r\n# 下文\r\n", "p",
+    "正文\n \r\n---\r\n# 下文\r\n", ["P", "HR", "H1"]],
+  ["紧邻不透明块", "前文\n\n<!-- 保留 -->\n\n后文",
+    "p", "前文\n\n---\n\n\n\n<!-- 保留 -->\n\n后文", ["P", "HR", "P", "SECTION", "P"]],
+] as const)("从%s插入独立分隔线并将光标放在后方", async (_, raw, selector, modified, blocks) => {
+  const h = await bootMain();
+  const { document } = h.dom.window;
+  const binding = { documentID: "rule-location", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "rule-load", ...binding, text: raw });
+  const editor = document.querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const node = editor.querySelector(selector)!;
+  h.dom.window.getSelection()!.collapse(node.firstChild instanceof h.dom.window.Text ? node.firstChild : node, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "rule-target", verifyHorizontalRule: true });
+  const { availableCommands, selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertHorizontalRule");
+  h.receive({ type: "executeCommand", requestID: "rule-insert", ...binding, command: "insertHorizontalRule",
+    selectionAnchor, selectionHead });
+  expect(h.sent.at(-1)?.state).toMatchObject({ revision: 1, dirty: true, canUndo: true });
+  expect([...editor.children].map(child => child.tagName)).toEqual(blocks);
+  const caret = h.dom.window.getSelection()!;
+  const paragraph = editor.querySelector("hr")!.nextElementSibling!;
+  expect(caret.isCollapsed && paragraph.contains(caret.anchorNode)).toBe(true);
+  expect(caret.anchorOffset).toBe(0);
+  h.receive({ type: "createSnapshot", requestID: "rule-snapshot", ...binding, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: modified });
+  h.receive({ type: "executeCommand", requestID: "rule-undo", ...binding, revision: 1, command: "undo" });
+  expect(h.sent.at(-1)?.state).toMatchObject({ revision: 2, canUndo: false, dirty: false,
+    selectionAnchor, selectionHead });
+  h.receive({ type: "createSnapshot", requestID: "rule-undone", ...binding, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+});
+
 it("显式删除仅移除当前已提交公式和分隔，撤销重做保留相邻块", async () => {
   const h = await bootMain();
   const document = h.dom.window.document;
@@ -1049,7 +1128,7 @@ it("普通状态查询和选区广播只复用已有的块公式落点证明", a
   }
 });
 
-it("没有可证明的顶层边界时禁用数学公式块", async () => {
+it.each(["insertMathBlock", "insertHorizontalRule"])("%s 没有可证明的顶层边界时禁用", async command => {
   const h = await bootMain();
   const document = h.dom.window.document;
   const raw = "前文\n\n```js\n没有结束的代码围栏";
@@ -1059,30 +1138,37 @@ it("没有可证明的顶层边界时禁用数学公式块", async () => {
   view.focus();
   h.dom.window.getSelection()!.collapse(view.querySelector("code")!.firstChild!, 2);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
-  h.receive({ type: "queryState", requestID: "unsafe-query", verifyMathBlock: true });
+  h.receive({ type: "queryState", requestID: "unsafe-query", verifyMathBlock: true, verifyHorizontalRule: true });
   const target = h.sent.at(-1)!.state!;
   expect(target.selectionAnchor).toBe(raw.indexOf("没有") + 2);
-  expect(target.availableCommands).not.toContain("insertMathBlock");
-  h.receive({ type: "executeCommand", requestID: "unsafe-open", ...doc, revision: 0, command: "insertMathBlock",
+  expect(target.availableCommands).not.toContain(command);
+  h.receive({ type: "executeCommand", requestID: "unsafe-open", ...doc, revision: 0, command,
     selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
   expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
   const paragraph = view.querySelector("p")!.firstChild!;
   const code = view.querySelector("code")!.firstChild!;
   h.dom.window.getSelection()!.setBaseAndExtent(code, 2, paragraph, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
-  h.receive({ type: "queryState", requestID: "fallback-query", verifyMathBlock: true });
+  h.receive({ type: "queryState", requestID: "fallback-query", verifyMathBlock: true, verifyHorizontalRule: true });
   const fallback = h.sent.at(-1)!.state!;
-  expect(fallback.availableCommands).toContain("insertMathBlock");
-  h.receive({ type: "executeCommand", requestID: "fallback-open", ...doc, revision: 0, command: "insertMathBlock",
+  expect(fallback.availableCommands).toContain(command);
+  h.receive({ type: "executeCommand", requestID: "fallback-open", ...doc, revision: 0, command,
     selectionAnchor: fallback.selectionAnchor, selectionHead: fallback.selectionHead });
-  const area = document.querySelector<HTMLTextAreaElement>(".block-math-editor textarea")!;
-  expect(area.closest("section")?.previousElementSibling?.tagName).toBe("P");
-  area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  h.receive({ type: "createSnapshot", requestID: "unsafe-snapshot", ...doc, revision: 0 });
-  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+  if (command === "insertMathBlock") {
+    const area = document.querySelector<HTMLTextAreaElement>(".block-math-editor textarea")!;
+    expect(area.closest("section")?.previousElementSibling?.tagName).toBe("P");
+    area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    h.receive({ type: "createSnapshot", requestID: "unsafe-snapshot", ...doc, revision: 0 });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+  } else {
+    expect(view.querySelector("hr")?.previousElementSibling?.tagName).toBe("P");
+    h.receive({ type: "createSnapshot", requestID: "safe-snapshot", ...doc, revision: 1 });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1,
+      text: "前文\n\n---\n\n\n\n```js\n没有结束的代码围栏" });
+  }
 });
 
-it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
+it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
   const h = await bootMain();
   const raw = "中文正文\r\n";
   const document = h.dom.window.document;
@@ -1092,7 +1178,7 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock"])("%s 
     expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
   };
   const unavailable = (id: string) => {
-    h.receive({ type: "queryState", requestID: id, verifyMathBlock: true });
+    h.receive({ type: "queryState", requestID: id, verifyMathBlock: true, verifyHorizontalRule: true });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
   };
   attempt("no-document", "editor_not_ready");
@@ -1103,7 +1189,8 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock"])("%s 
   const selection = h.dom.window.getSelection()!;
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
-  h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true, verifyMathBlock: true });
+  h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true,
+    verifyMathBlock: true, verifyHorizontalRule: true });
   expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining([command]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });
