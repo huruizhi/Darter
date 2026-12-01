@@ -155,7 +155,7 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
-  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean): VisualInsertionCommand[];
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   applyVisualTableCommand(command: TableMenuCommand): boolean;
@@ -791,33 +791,35 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return range;
   }
 
-  private provenHorizontalRule?: {
+  private readonly blockInsertionProofs = new Map<"insertHorizontalRule" | "insertMermaid", {
     state: EditorState; version: number; selection: RawSelection;
     plan: ReturnType<SourceAuthoritySession["captureHorizontalRuleInsertion"]>;
-  };
+  }>();
 
-  private horizontalRulePlan(view: EditorView, verify: boolean) {
+  private blockInsertionPlan(view: EditorView, command: "insertHorizontalRule" | "insertMermaid", verify: boolean) {
     // The native permission update carries the document's write access.
     if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
     const { state } = view;
     const { version, rawSelection } = this.session;
-    const previous = this.provenHorizontalRule;
+    const previous = this.blockInsertionProofs.get(command);
     if (previous?.state === state && previous.version === version &&
         previous.selection === rawSelection) return previous.plan;
     if (!verify) return;
-    const plan = this.session.captureHorizontalRuleInsertion();
-    this.provenHorizontalRule = { state, version, selection: rawSelection, plan };
+    const plan = command === "insertMermaid"
+      ? this.session.captureMermaidInsertion() : this.session.captureHorizontalRuleInsertion();
+    this.blockInsertionProofs.set(command, { state, version, selection: rawSelection, plan });
     return plan;
   }
 
-  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean): VisualInsertionCommand[] {
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
     if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
-    if (this.horizontalRulePlan(view, verifyHorizontalRule)) commands.push("insertHorizontalRule");
+    if (this.blockInsertionPlan(view, "insertHorizontalRule", verifyHorizontalRule)) commands.push("insertHorizontalRule");
+    if (this.blockInsertionPlan(view, "insertMermaid", verifyMermaid)) commands.push("insertMermaid");
     return commands;
   }
 
@@ -830,10 +832,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       const range = this.mathInsertionTarget(view, true);
       return !!range && this.openBlockMath(range);
     }
-    if (command === "insertHorizontalRule") {
-      const plan = this.horizontalRulePlan(view, true);
-      if (!plan || !this.session.applyHorizontalRuleInsertion(plan)) return false;
-      this.provenHorizontalRule = undefined;
+    if (command === "insertHorizontalRule" || command === "insertMermaid") {
+      const plan = this.blockInsertionPlan(view, command, true);
+      if (!plan || !this.session.applyBlockInsertion(plan)) return false;
+      this.blockInsertionProofs.clear();
       view.updateState(this.session.state);
       this.notifyChange("document");
       return true;

@@ -11,7 +11,7 @@ import {
   type SourceRange,
 } from "./source-ledger";
 import { applyNativePatches, planNativeTransaction, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
-import { RejectedNativeEdit, type NativePlacement } from './native-source-edit';
+import { eolForLine, RejectedNativeEdit, topLevelBlockContentEnd, type NativePlacement } from './native-source-edit';
 import { createInkoraProjectionState, type EditorStateOptions } from "./editor-session";
 import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
@@ -82,7 +82,7 @@ type ProjectionContext = {
   parsedDoc: PMNode;
 };
 
-type HorizontalRuleInsertion = {
+type BlockInsertionProof = {
   readonly state: EditorState;
   readonly version: number;
   readonly selection: RawSelection;
@@ -951,12 +951,19 @@ export class SourceAuthoritySession {
     }
   }
 
-  captureHorizontalRuleInsertion(): HorizontalRuleInsertion | undefined {
+  captureHorizontalRuleInsertion(): BlockInsertionProof | undefined {
     if (this.draft || !this.saveEligible) return;
     const insertion = this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
       this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
     if (insertion) return insertion;
 
+    return this.captureAfterAnchoredParagraph((raw, parsed, from, to, owner) =>
+      this.planHorizontalRule(raw, parsed, from, to, owner));
+  }
+
+  private captureAfterAnchoredParagraph(
+    plan: (raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner: Range) => BlockInsertionProof | undefined,
+  ): BlockInsertionProof | undefined {
     // The parser has no block for a projected empty paragraph. Its published
     // source anchor can prove the gap after the preceding real block.
     const { selection } = this.state;
@@ -973,12 +980,12 @@ export class SourceAuthoritySession {
     const parsed = this.parseSource(raw);
     const owner = parsed.ranges.find(range => range.start === boundary.start && range.end === boundary.end);
     if (!owner || caret < owner.end || /[^ \t\r\n]/.test(raw.slice(owner.end, caret))) return;
-    return this.planHorizontalRule(raw, parsed, pos, pos + $head.parent.nodeSize, owner);
+    return plan(raw, parsed, pos, pos + $head.parent.nodeSize, owner);
   }
 
   private planHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
-  ): HorizontalRuleInsertion | undefined {
+  ): BlockInsertionProof | undefined {
     const { state } = this;
     const rule = schema.nodes.horizontal_rule.create();
     const transaction = state.tr.replaceWith(from, to, rule);
@@ -999,7 +1006,7 @@ export class SourceAuthoritySession {
 
   private proveHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, transaction: Transaction, needsParagraph: boolean, owner?: Range,
-  ): HorizontalRuleInsertion | undefined {
+  ): BlockInsertionProof | undefined {
     const { state } = this;
     const canonicalPos = owner ? owner.pos + owner.size : 0;
     const target = state.apply(transaction);
@@ -1054,7 +1061,64 @@ export class SourceAuthoritySession {
     });
   }
 
-  applyHorizontalRuleInsertion(plan: HorizontalRuleInsertion): boolean {
+  captureMermaidInsertion(): BlockInsertionProof | undefined {
+    if (this.draft || !this.saveEligible) return;
+    const { selection } = this.state;
+    if (selection.$head.parent.type.spec.code || (selection instanceof NodeSelection &&
+        (selection.node.type.spec.code || selection.node.type === schema.nodes.protected_block))) return;
+    return this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
+      this.planMermaid(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner)) ??
+      this.captureAfterAnchoredParagraph((raw, parsed, from, to, owner) =>
+        this.planMermaid(raw, parsed, from, to, owner));
+  }
+
+  private planMermaid(
+    raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
+  ): BlockInsertionProof | undefined {
+    if (owner?.kind === 'protected_block') return;
+    const at = owner ? topLevelBlockContentEnd(raw, owner) : raw.startsWith('\uFEFF') ? 1 : 0;
+    const rest = raw.slice(at);
+    if (owner ? rest !== '' && !/^\r?\n/.test(rest) : /[^ \t\r\n]/.test(rest)) return;
+    const eol = eolForLine(raw, at, this.preferredEol);
+    const body = 'flowchart TD\nA --> B';
+    const code = schema.nodes.code_block.create({ language: 'mermaid' }, schema.text(body));
+    const prefix = owner ? eol.repeat(2) : '';
+    const opening = '```mermaid' + eol;
+    const sourceBody = body.replace('\n', eol);
+    const suffix = /^[ \t]/.test(rest) ? eol : '';
+    const patch = { from: at, to: at, insert: prefix + opening + sourceBody + eol + '```' + suffix };
+    const candidate = applyNativePatches(raw, [patch]);
+    const { state } = this;
+    const transaction = state.tr.replaceWith(from, to, code);
+    transaction.setSelection(TextSelection.create(transaction.doc, from + 1 + body.length)).scrollIntoView();
+    const target = state.apply(transaction);
+    try {
+      const trial = this.createEditTrial();
+      const after = trial.parseSource(candidate);
+      const start = at + prefix.length;
+      const caret = start + opening.length + sourceBody.length;
+      const inserted = after.ranges.find(range => range.start === start);
+      const canonicalPos = owner ? owner.pos + owner.size : 0;
+      if (after.issues.length || inserted?.kind !== 'code_block' || inserted.pos !== canonicalPos ||
+          inserted.end !== caret + eol.length + 3 ||
+          !parsed.doc.content.cut(0, canonicalPos).eq(after.doc.content.cut(0, inserted.pos)) ||
+          !parsed.doc.content.cut(owner ? canonicalPos : parsed.doc.content.size)
+            .eq(after.doc.content.cut(inserted.pos + inserted.size)) ||
+          !(after.doc.eq(target.doc) || comparableDoc(after.doc).eq(comparableDoc(target.doc)))) return;
+      const placement = {
+        sourceCaret: caret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: caret },
+      };
+      trial.accept(candidate, target, [patch], trial.snapshot(),
+        '菜单插入 Mermaid 图表', caret, transaction.mapping, undefined, undefined, false, placement);
+      if (trial.saveEligible && trial.rawSelection.head === caret && trial.hasExactVisualSelection()) {
+        return { state, version: this.version, selection: this.rawSelection, trial };
+      }
+    } catch {
+      // A neighboring Markdown block or an unproven caret can reject this boundary.
+    }
+  }
+
+  applyBlockInsertion(plan: BlockInsertionProof): boolean {
     if (plan.state !== this.state || plan.version !== this.version || plan.selection !== this.rawSelection ||
         this.draft || !this.saveEligible) return false;
     this.past.push(this.snapshot());

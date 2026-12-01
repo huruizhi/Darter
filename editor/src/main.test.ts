@@ -1168,7 +1168,7 @@ it.each(["insertMathBlock", "insertHorizontalRule"])("%s 没有可证明的顶�
   }
 });
 
-it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
+it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
   const h = await bootMain();
   const raw = "中文正文\r\n";
   const document = h.dom.window.document;
@@ -1178,7 +1178,7 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
     expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
   };
   const unavailable = (id: string) => {
-    h.receive({ type: "queryState", requestID: id, verifyMathBlock: true, verifyHorizontalRule: true });
+    h.receive({ type: "queryState", requestID: id, verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
   };
   attempt("no-document", "editor_not_ready");
@@ -1190,7 +1190,7 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
   h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true,
-    verifyMathBlock: true, verifyHorizontalRule: true });
+    verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
   expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining([command]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });
@@ -1274,6 +1274,101 @@ it.each([
     dirty: false, canUndo: false, canRedo: false, unresolved: false, saveEligible: true } });
   h.receive({ type: "createSnapshot", requestID: "code-unchanged", documentID: "code", revision: 0 });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text });
+});
+
+it.each([false, true])("Mermaid 保留跨块选区，并排除只触及起始光标的后块（反向：%s）", async backward => {
+  const h = await bootMain();
+  const { document } = h.dom.window;
+  const prefix = "\uFEFF中文  \r\n\r\n# 已选标题";
+  const suffix = "\r\n\r\n# 未选标题\r\n\r\n~~~~swift custom \r\nlet value = 1  \r\n~~~~\r\n";
+  const raw = prefix + suffix;
+  const doc = { documentID: "mermaid-boundary" };
+  h.receive({ type: "loadDocument", requestID: "load", ...doc, revision: 0, text: raw });
+  const editor = document.querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const start = editor.querySelector("p")!.firstChild!;
+  const end = editor.querySelectorAll("h1")[1].firstChild!;
+  const selection = h.dom.window.getSelection()!;
+  if (backward) selection.setBaseAndExtent(end, 0, start, 1);
+  else selection.setBaseAndExtent(start, 1, end, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "target", verifyMermaid: true });
+  const target = h.sent.at(-1)!.state!;
+  const endpoints = [raw.indexOf("中文") + 1, raw.indexOf("未选标题")];
+  const [selectionAnchor, selectionHead] = backward ? endpoints.reverse() : endpoints;
+  expect(target).toMatchObject({ selectionAnchor, selectionHead,
+    availableCommands: expect.arrayContaining(["insertMermaid"]) });
+  h.receive({ type: "executeCommand", requestID: "insert", ...doc, revision: 0, command: "insertMermaid",
+    selectionAnchor, selectionHead });
+  const diagram = editor.querySelector(".is-mermaid")!;
+  expect(diagram.previousElementSibling?.textContent).toBe("已选标题");
+  expect(diagram.nextElementSibling?.textContent).toBe("未选标题");
+  expect(selection.isCollapsed && diagram.querySelector("pre code")!.contains(selection.anchorNode)).toBe(true);
+  h.receive({ type: "createSnapshot", requestID: "snapshot", ...doc, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady",
+    text: prefix + "\r\n\r\n```mermaid\r\nflowchart TD\r\nA --> B\r\n```" + suffix });
+  h.receive({ type: "executeCommand", requestID: "undo", ...doc, revision: 1, command: "undo" });
+  expect(h.sent.at(-1)?.state).toMatchObject({ canUndo: false, selectionAnchor, selectionHead });
+  h.receive({ type: "createSnapshot", requestID: "restored", ...doc, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+});
+
+it.each([
+  ["普通闭合围栏", "~~~~swift custom \r\n中文  \r\n~~~~\r\n", "pre code"],
+  ["文末未闭合围栏", "```js\n中文", "pre code"],
+  ["嵌套围栏", "> ```js\n> 中文\n> ```", "pre code"],
+  ["受保护块", "$$\r\nx^2\r\n$$\r\n", ".protected-block"],
+])("Mermaid 拒绝在%s中启动", async (_, raw, selector) => {
+  const h = await bootMain();
+  const { document } = h.dom.window;
+  const doc = { documentID: "mermaid-unsafe", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "load", ...doc, text: raw });
+  const editor = document.querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const node = editor.querySelector(selector)!;
+  const selection = h.dom.window.getSelection()!;
+  selection.collapse(node.firstChild instanceof h.dom.window.Text ? node.firstChild : node, 0);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "target", verifyMermaid: true });
+  const { availableCommands, selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+  expect(availableCommands).not.toContain("insertMermaid");
+  h.receive({ type: "executeCommand", requestID: "reject", ...doc, command: "insertMermaid",
+    selectionAnchor, selectionHead });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  h.receive({ type: "createSnapshot", requestID: "unchanged", ...doc });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
+it("Mermaid 重验文件写权限并复用当前版本的落点证明", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const proof = vi.spyOn(SourceAuthoritySession.prototype, "captureMermaidInsertion");
+  try {
+    const doc = { documentID: "mermaid-permission" };
+    const raw = "正文\r\n";
+    h.receive({ type: "loadDocument", requestID: "load", ...doc, revision: 0, text: raw });
+    const query = (id: string, verifyMermaid = false) => {
+      h.receive({ type: "queryState", requestID: id, verifyMermaid });
+      return h.sent.at(-1)!.state!;
+    };
+    expect(query("ordinary").availableCommands).not.toContain("insertMermaid");
+    expect(proof).not.toHaveBeenCalled();
+    const { availableCommands, selectionAnchor, selectionHead } = query("explicit", true);
+    expect(availableCommands).toContain("insertMermaid");
+    expect(query("cached").availableCommands).toContain("insertMermaid");
+    expect(proof).toHaveBeenCalledTimes(1);
+    h.receive({ type: "setBlockMathEditingAllowed", requestID: "permission", ...doc,
+      loadRequestID: "load", blockMathEditingAllowed: false });
+    expect(query("readonly", true).availableCommands).not.toContain("insertMermaid");
+    h.receive({ type: "executeCommand", requestID: "blocked", ...doc, revision: 0, command: "insertMermaid",
+      selectionAnchor, selectionHead });
+    expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+    h.receive({ type: "createSnapshot", requestID: "unchanged", ...doc, revision: 0 });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+    expect(proof).toHaveBeenCalledTimes(1);
+  } finally {
+    proof.mockRestore();
+  }
 });
 
 it("代码块转换不会跨过已有围栏改写其属性", async () => {

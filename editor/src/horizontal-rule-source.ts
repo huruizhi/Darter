@@ -1,19 +1,5 @@
-import { eolForLine, type NativePatch } from "./native-source-edit";
+import { eolForLine, topLevelBlockContentEnd, type NativePatch } from "./native-source-edit";
 import type { Range } from "./source-document";
-
-// Scan only the owned trailing whitespace. Scanning forward for a suffix of
-// blank lines would repeatedly visit long runs inside a closed code fence.
-function blockContentEnd(raw: string, owner: Range): number {
-  let end = owner.end;
-  let cursor = end;
-  while (cursor > owner.start) {
-    while (cursor > owner.start && (raw[cursor - 1] === " " || raw[cursor - 1] === "\t")) cursor--;
-    if (cursor === owner.start || raw[cursor - 1] !== "\n") break;
-    cursor -= raw[cursor - 2] === "\r" ? 2 : 1;
-    end = cursor;
-  }
-  return end;
-}
 
 function leadingLineEnds(raw: string, start: number, limit: number): number[] {
   const ends: number[] = [];
@@ -35,7 +21,7 @@ export function horizontalRuleCandidates(
   raw: string, owner: Range | undefined, needsParagraph: boolean, fallbackEol: "\r\n" | "\n",
 ): RuleCandidate[] {
   const bomEnd = raw.startsWith("\uFEFF") ? 1 : 0;
-  const end = owner ? blockContentEnd(raw, owner) : bomEnd;
+  const end = owner ? topLevelBlockContentEnd(raw, owner) : bomEnd;
   const rest = raw.slice(end);
   const startsWithEol = /^\r?\n/.test(rest);
   const hasFollowingSource = /[^ \t\r\n]/.test(rest);

@@ -100,8 +100,9 @@ final class CodeToolsHostlessTests: XCTestCase {
   func testQueryCompositionAndMermaidReadingLayout() throws {
     let raw = "```mermaid\ngraph TD; A-->B\n```\n\n尾"
     try withEditor(raw) { _, controller, web, _, _ in
-      _ = try js("document.querySelector('.mermaid-preview button').click();true", web)
-      try wait("document.querySelector('.mermaid-preview')?.dataset.state==='ready'", web)
+      try wait(
+        "document.querySelector('.mermaid-preview[data-state=ready] svg')?.getBoundingClientRect().height > 0",
+        web)
       _ = try js(
         """
         (()=>{document.querySelector('.mermaid-preview').click();const i=document.querySelector('[role=combobox]');
