@@ -64,9 +64,11 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 }
 ```
 
-基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
+基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`insertCodeBlock`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
+
+`insertLink` 和 `insertCodeBlock` 使用同一次 `queryState` 取得的有向 UTF-16 原文选区。两者要求当前窗口的 Web 编辑器获焦，执行时复核实时 DOM 与 ProseMirror 的有向选区。`insertLink` 打开 `⌘K` 使用的链接面板，支持编辑包住图片的外层链接。打开和取消保留当前原文、修订和历史，提交沿用面板的编辑目标绑定。`insertCodeBlock` 与 `⌘⌥C` 使用同一个块编辑命令，选区触及已有代码块时停用，保留围栏和语言。
 
 `insertImage`仅在能力列表中表示可打开Native文件选择器；Native重新queryState验证同一加载代际后复用既有图片流程，不向Web发送`executeCommand(insertImage)`。实际图片插入仍走`applyImageImport`，不另造DOM点击入口。
 

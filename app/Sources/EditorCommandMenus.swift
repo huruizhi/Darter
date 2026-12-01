@@ -14,7 +14,10 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
 
     let insertMenu = NSMenu(title: "插入")
     addEditorAction("表格", .insertTable, to: insertMenu, key: "t", modifiers: [.command, .option])
-    addEditorAction("图片…", .insertImage, to: insertMenu, key: "i", modifiers: [.command, .shift])
+    addEditorAction("图片…", .insertImage, to: insertMenu, key: "I", modifiers: [.command, .shift])
+    addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
+    addEditorAction(
+      "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
     insertItem.submenu = insertMenu
     insertMenu.delegate = self

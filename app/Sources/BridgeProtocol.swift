@@ -33,13 +33,17 @@ enum BridgeEditorCommand: String, Codable {
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
+  case insertLink, insertCodeBlock
   case formatBold, formatItalic, formatStrike, formatInlineCode
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
   case formatOrderedList, formatBulletList, formatQuote
 
   var isHistory: Bool { self == .undo || self == .redo }
-  var bindsSelection: Bool { self == .insertTable || isVisualFormat }
+  var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
+  var requiresEditorCommandFocus: Bool {
+    self == .insertLink || self == .insertCodeBlock || isVisualFormat
+  }
 
   var isVisualFormat: Bool {
     switch self {

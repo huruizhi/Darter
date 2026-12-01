@@ -4,8 +4,8 @@ import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
-import { VISUAL_FORMAT_COMMANDS, type VisualFormatCommand } from "./bridge";
-import { setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
+import { VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import { insertCodeBlock, setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -152,6 +152,8 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
+  availableVisualInsertions(): VisualInsertionCommand[];
+  applyVisualInsertion(command: VisualInsertionCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   insertImage(value: ManagedImageInsertion): boolean;
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
@@ -699,6 +701,23 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       view.state !== before;
   }
 
+  availableVisualInsertions(): VisualInsertionCommand[] {
+    const view = this.focusedVisualView;
+    if (!view) return [];
+    const commands: VisualInsertionCommand[] = [];
+    if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
+    if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
+    return commands;
+  }
+
+  applyVisualInsertion(command: VisualInsertionCommand): boolean {
+    const view = this.focusedVisualView;
+    if (!view) return false;
+    const before = view.state;
+    if (command === "insertLink") return this.requestLink(before);
+    return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
+  }
+
   private tableDialog?: () => void;
 
   requestTableInsertion(): boolean {
@@ -884,10 +903,49 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
   }
 
+  private canCreateLink(state: EditorState): boolean {
+    const { selection, storedMarks, schema } = state;
+    if (!(selection instanceof TextSelection)) return false;
+    const link = schema.marks.link;
+    if (selection.empty) {
+      return selection.$from.parent.type.allowsMarkType(link) &&
+        !(storedMarks ?? selection.$from.marks()).some(mark => mark.type.excludes(link) && mark.type !== link);
+    }
+    let applicable = false;
+    state.doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
+      if (node.isText && parent?.type.allowsMarkType(link) &&
+          !node.marks.some(mark => mark.type.excludes(link) && mark.type !== link)) applicable = true;
+      return !applicable;
+    });
+    return applicable;
+  }
+
+  private failedLinkProjection?: { raw: string; doc: PMNode; projection: SourceAuthoritySession["projection"] };
+
+  private linkEditTarget(state: EditorState): SourceLinkOwner | null | undefined {
+    if (this.composing || this.mode !== "visual" || state !== this.session.state ||
+        !this.session.saveEligible) return undefined;
+
+    const { currentRaw: raw, projection } = this.session;
+    const { doc } = state;
+    const failed = this.failedLinkProjection;
+    if (failed?.raw === raw && failed.doc === doc && failed.projection === projection) return undefined;
+    let owner: SourceLinkOwner | null;
+    try {
+      owner = this.session.linkOwnerAtSelection();
+    } catch {
+      // An explicit source commit can be saved without a proven visual link owner.
+      this.failedLinkProjection = { raw, doc, projection };
+      return undefined;
+    }
+    // An existing source owner can wrap an image without containing text.
+    return owner ?? (this.canCreateLink(state) ? null : undefined);
+  }
+
   private requestLink(state: EditorState): boolean {
-    if (!this.options.onLinkRequest || this.composing || this.mode !== "visual" ||
-        state !== this.session.state) return false;
-    const target = this.session.linkOwnerAtSelection();
+    if (!this.options.onLinkRequest) return false;
+    const target = this.linkEditTarget(state);
+    if (target === undefined) return false;
     this.options.onLinkRequest(Object.freeze({
       raw: this.session.currentRaw,
       revision: this.session.version,
@@ -1589,6 +1647,8 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   requestTableInsertion(): boolean { return false; }
   availableVisualFormats(): VisualFormatCommand[] { return []; }
   applyVisualFormat(): boolean { return false; }
+  availableVisualInsertions(): VisualInsertionCommand[] { return []; }
+  applyVisualInsertion(): boolean { return false; }
   get blockSourceOpen(): boolean { return false; }
   openBlockSource(): boolean { return false; }
   get sourcePreviewOpen(): boolean { return false; }

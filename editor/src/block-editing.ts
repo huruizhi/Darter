@@ -73,6 +73,21 @@ export function setCodeBlock(language: string | null = null): Command {
   return setBlockType(inkoraSchema.nodes.code_block, { language });
 }
 
+const setPlainCodeBlock = setCodeBlock();
+
+export const insertCodeBlock: Command = (state, dispatch, view) => {
+  const overlapsCodeBlock = state.selection.ranges.some(({ $from, $to }) => {
+    let found = false;
+    state.doc.nodesBetween($from.pos, $to.pos, node => {
+      if (node.type === inkoraSchema.nodes.code_block) found = true;
+      return !found;
+    });
+    return found;
+  });
+  // The generic converter would reset an existing fence's attributes.
+  return !overlapsCodeBlock && setPlainCodeBlock(state, dispatch, view);
+};
+
 export const wrapBlockquote: Command = wrapIn(inkoraSchema.nodes.blockquote);
 export const liftBlock: Command = lift;
 export const wrapBulletList: Command = wrapInList(inkoraSchema.nodes.bullet_list, {
@@ -232,7 +247,7 @@ export const blockKeyBindings: Record<string, Command> = {
   ),
   "Shift-Tab": liftListItem(inkoraSchema.nodes.list_item),
   ...blockFormatBindings,
-  "Mod-Alt-c": setCodeBlock(),
+  "Mod-Alt-c": insertCodeBlock,
 };
 
 export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
