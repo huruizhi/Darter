@@ -377,6 +377,11 @@ describe("production source authority runtime", () => {
     ["LF Setext 末尾 Tab", "  ![图](<OLD>)\t\n===", "  ![图](<NEW>)\t\n==="],
     ["CRLF Setext 末尾空格与 Tab", "  ![图](OLD) \t \t\r\n===", "  ![图](NEW) \t \t\r\n==="],
     ["多行 Setext 内部硬换行与末尾 Tab", "  ![图](OLD)  \r\n标题\t \r\n===", "  ![图](NEW)  \r\n标题\t \r\n==="],
+    ["LF ATX 末尾 Tab", "## ![图](OLD)\t", "## ![图](NEW)\t"],
+    ["CRLF 缩进 ATX 混合末尾空白", "  ##\t ![图](<OLD>) \t \t", "  ##\t ![图](<NEW>) \t \t"],
+    ["嵌套 ATX 闭合标记和混排", "> - ###\t![图](OLD) \t ##\t ", "> - ###\t![图](NEW) \t ##\t "],
+    ["嵌套 ATX 无闭合标记", "> - ###\t![图](OLD)\t", "> - ###\t![图](NEW)\t"],
+    ["ATX 字面井号和末尾 Tab", "## ![图](OLD) \\#\t", "## ![图](NEW) \\#\t"],
     ["行内图段落末尾 Tab", "![图](OLD) \t", "![图](NEW) \t"],
     ["反斜杠自动链接", "![图](OLD) <https://example.com/path\\>", "![图](NEW) <https://example.com/path\\>"],
     ["相同路径的代码字面量", "`darter-draft://asset/history` ![图](OLD)", "`darter-draft://asset/history` ![图](NEW)"],
@@ -417,7 +422,8 @@ describe("production source authority runtime", () => {
     expect(session.saveMemory()).toBe(true);
     const reopened = new SourceAuthoritySession(session.currentRaw);
     expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
-    if (!syntax.includes("Setext") && !syntax.includes("末尾 Tab") && syntax !== "反斜杠自动链接") {
+    if (!syntax.includes("Setext") && !syntax.includes("ATX") && !syntax.includes("末尾 Tab") &&
+        syntax !== "反斜杠自动链接") {
       expect(reopened.saveEligible).toBe(true);
     }
     expect(session.undo()).toBe(true);

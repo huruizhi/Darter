@@ -92,17 +92,32 @@ type ContainerBlockRuler = {
 
 export function installContainerProvenance(markdown: MarkdownIt): void {
   const containerRuler = markdown.block.ruler as unknown as ContainerBlockRuler;
-  for (const name of ['paragraph', 'fence', 'code', 'lheading']) {
+  for (const name of ['paragraph', 'fence', 'code', 'lheading', 'heading']) {
     const entry = containerRuler.__rules__?.find(rule => rule.name === name);
     if (!entry) throw Error(`markdown-it ${name} block rule unavailable`);
     const original = entry.fn;
     containerRuler.at(name, (state, start, end, silent) => {
-      if (name === 'lheading' && !state.env.inkoraImageHistoryTargets) {
+      if ((name === 'lheading' || name === 'heading') && !state.env.inkoraImageHistoryTargets) {
         return original(state, start, end, silent);
       }
       const before = state.tokens.length;
       const accepted = original(state, start, end, silent);
       if (!accepted || silent) return accepted;
+      if (name === 'heading') {
+        const opener = state.tokens[before];
+        const inline = state.tokens[before + 1];
+        if (opener?.type !== 'heading_open' || inline?.type !== 'inline') return accepted;
+        const markerStart = state.bMarks[start] + state.tShift[start];
+        const tail = markerStart + opener.markup.length;
+        const lineEnd = state.eMarks[start];
+        const padding = /^[ \t]*/.exec(state.src.slice(tail, lineEnd))![0].length;
+        const from = tail + padding;
+        const physicalStart = state.src.lastIndexOf('\n', markerStart - 1) + 1;
+        const provesContent = state.src.slice(markerStart, tail) === opener.markup &&
+          from + inline.content.length <= lineEnd && state.src.startsWith(inline.content, from);
+        inline.meta = { ...inline.meta, inkoraHistoryAtxColumn: provesContent ? from - physicalStart : -1 };
+        return accepted;
+      }
       const historyTrimmedTail = state.env.inkoraImageHistoryTargets &&
         (name === 'paragraph' || name === 'lheading');
       for (const token of state.tokens.slice(before)) {
@@ -195,6 +210,23 @@ export function containerLine(
 
 export function mapInlineToken(source: string, lines: ReturnType<typeof lineTable>, token: Token, heading: boolean, occupied: PrefixSink): InlineInput {
   if (!token.map) throw Error('inline token 缺少块级行范围');
+  const atxColumn = token.meta?.inkoraHistoryAtxColumn;
+  if (atxColumn !== undefined) {
+    const line = lines[token.map[0]];
+    if (!Number.isInteger(atxColumn) || atxColumn < 0 || !line || token.map[1] !== token.map[0] + 1) {
+      throw Error('ATX 标题没有准确的原文正文范围');
+    }
+    const from = line.start + atxColumn + (line.start === 0 && line.text.startsWith('\uFEFF') ? 1 : 0);
+    const to = from + token.content.length;
+    if (to > line.contentEnd || source.slice(from, to) !== token.content) {
+      throw Error('ATX 标题正文与解析器接受的内容不一致');
+    }
+    if (from > line.start) occupied.push({ sourceStart: line.start, sourceEnd: from, role: 'block-prefix', syntax: 'block-prefix', visible: false });
+    if (to < line.contentEnd) occupied.push({ sourceStart: to, sourceEnd: line.contentEnd, role: 'block-suffix', syntax: 'heading-close', visible: false });
+    return { text: token.content, units: Array.from({ length: token.content.length }, (_, offset) => ({
+      start: from + offset, end: from + offset + 1,
+    })) };
+  }
   const desired = token.content.split('\n');
   const physical = lines.slice(token.map[0], token.map[1]).map((_, offset) =>
     containerLine(lines, token, token.map![0] + offset, occupied));

@@ -1923,8 +1923,13 @@ final class EditorWebViewTests: XCTestCase {
     try await verifyMathSaveAsImages(collides: false, olderSource: .imageInSetextWithTab)
   }
 
+  @MainActor
+  func testNativeMathSaveAsRestoresImageInATXWithTrailingTab() async throws {
+    try await verifyMathSaveAsImages(collides: false, olderSource: .imageInATXWithTab)
+  }
+
   private enum OlderMathImageSource {
-    case separateSetext, sharedReference, imageInSetext, imageInSetextWithTab
+    case separateSetext, sharedReference, imageInSetext, imageInSetextWithTab, imageInATXWithTab
 
     func applying(to raw: String, assetURI: String, currentURI: String) -> String {
       let image = "![managed](\(currentURI))"
@@ -1938,6 +1943,8 @@ final class EditorWebViewTests: XCTestCase {
         return raw.replacingOccurrences(of: image, with: "  \(image)\n===")
       case .imageInSetextWithTab:
         return raw.replacingOccurrences(of: image, with: "  \(image)\t\n===")
+      case .imageInATXWithTab:
+        return raw.replacingOccurrences(of: image, with: "## \(image)\t")
       }
     }
   }
