@@ -58,7 +58,16 @@ export interface EditorState {
   viewMode?: EditorViewMode;
 }
 
-type SnapshotOwnership = { readonly raw: string; readonly imageURIs: readonly string[] };
+interface BlockMathSaveAsReceipt {
+  readonly loadRequestID: string;
+  readonly draftVersion: number;
+}
+
+type SnapshotOwnership = {
+  readonly raw: string;
+  readonly imageURIs: readonly string[];
+  readonly blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+};
 
 export interface EditableState {
   dirty: boolean;
@@ -130,6 +139,7 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       text: string;
+      blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
     }
   | {
       protocolVersion: 1;
@@ -206,6 +216,7 @@ export type EditorMessage =
       revision: number;
       text: string;
       imageOwnership?: BridgeImageOwnershipProof;
+      blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
     }
   | {
       protocolVersion: 1;
@@ -225,6 +236,12 @@ export type EditorMessage =
       href: string;
       imageOwnership?: BridgeImageOwnershipProof;
     };
+
+function requireBlockMathSaveAsReceipt(value: unknown): BlockMathSaveAsReceipt {
+  if (!isRecord(value)) throw Error("Invalid block math Save As receipt");
+  return { loadRequestID: requireString(value, "loadRequestID"),
+    draftVersion: requireSafePosition(value, "draftVersion") };
+}
 
 export function decodeNativeCommand(serialized: string): NativeCommand {
   const value: unknown = JSON.parse(serialized);
@@ -298,6 +315,8 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         text: requireString(value, "text", true),
+        ...(value.blockMathSaveAsReceipt !== undefined
+          ? { blockMathSaveAsReceipt: requireBlockMathSaveAsReceipt(value.blockMathSaveAsReceipt) } : {}),
       };
     case "executeCommand": {
       const command = requireString(value, "command");
@@ -501,7 +520,8 @@ export class EditorProtocolSession {
     if (typeof source !== "string" && "error" in source) {
       return this.error("editor_not_ready", command.requestID, source.error);
     }
-    const captured = typeof source === "string" ? { raw: source, imageURIs: undefined } : source;
+    const captured = typeof source === "string"
+      ? { raw: source, imageURIs: undefined, blockMathSaveAsReceipt: undefined } : source;
     return {
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       type: "snapshotReady",
@@ -509,6 +529,7 @@ export class EditorProtocolSession {
       documentID: command.documentID,
       revision: this.state.revision,
       text: captured.raw,
+      ...(captured.blockMathSaveAsReceipt ? { blockMathSaveAsReceipt: captured.blockMathSaveAsReceipt } : {}),
       ...(captured.imageURIs ? {
         imageOwnership: {
           documentID: command.documentID,
@@ -523,7 +544,8 @@ export class EditorProtocolSession {
   markSaved(
     command: Extract<NativeCommand, { type: "markSaved" }>,
     editable: EditableState | (() => EditableState),
-    apply?: () => void,
+    apply?: () => boolean | void,
+    acceptedLoadRequestID?: string,
   ): EditorMessage {
     const duplicate = this.claimRequest(command.requestID);
     if (duplicate) return duplicate;
@@ -536,9 +558,16 @@ export class EditorProtocolSession {
     ) {
       return this.error("stale_revision", command.requestID, "Saved revision is ahead or mismatched");
     }
-    apply?.();
+    const receipt = command.blockMathSaveAsReceipt;
+    if (receipt && (receipt.loadRequestID !== acceptedLoadRequestID || command.revision !== this.state.revision)) {
+      return this.error("stale_revision", command.requestID, "Saved formula draft no longer belongs to the current load");
+    }
+    if (apply?.() === false) {
+      return this.error("command_rejected", command.requestID, "Saved formula draft has changed");
+    }
     this.state = {
       ...this.state,
+      revision: this.state.revision + (receipt ? 1 : 0),
       ...(typeof editable === "function" ? editable() : editable),
     };
     return this.stateChanged(command.requestID);

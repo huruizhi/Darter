@@ -68,17 +68,20 @@ struct BridgeSnapshot: Equatable {
   let revision: Int
   let text: String
   let imageOwnership: BridgeImageOwnershipProof?
+  let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
 
   init(
     documentID: String,
     revision: Int,
     text: String,
-    imageOwnership: BridgeImageOwnershipProof? = nil
+    imageOwnership: BridgeImageOwnershipProof? = nil,
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
   ) {
     self.documentID = documentID
     self.revision = revision
     self.text = text
     self.imageOwnership = imageOwnership
+    self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
   }
 
   func requireImageOwnership() throws -> BridgeImageOwnershipProof {
@@ -323,17 +326,53 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       saveAsLoadRequestID: forSaveAs ? acceptedLoadRequestID : nil)
   }
 
-  func confirmSaved(_ snapshot: BridgeSnapshot) {
+  func confirmSaved(_ snapshot: BridgeSnapshot, completion: ((Bool) -> Void)? = nil) {
+    if let receipt = snapshot.blockMathSaveAsReceipt {
+      guard receipt.loadRequestID == acceptedLoadRequestID,
+        snapshot.documentID == revisionTracker.documentID,
+        snapshot.revision == revisionTracker.latestRevision
+      else {
+        completion?(false)
+        return
+      }
+    }
+    let requestID = UUID().uuidString
+    if let completion {
+      stateRequests[requestID] = { [weak self] result in
+        guard let self, case .success(let state) = result,
+          snapshot.blockMathSaveAsReceipt?.loadRequestID == self.acceptedLoadRequestID,
+          state.documentID == snapshot.documentID,
+          self.revisionTracker.documentID == state.documentID,
+          state.revision == snapshot.revision + 1,
+          self.revisionTracker.latestRevision == state.revision
+        else {
+          completion(false)
+          return
+        }
+        self.currentDocument = LoadedDocument(
+          documentID: state.documentID, revision: state.revision, text: snapshot.text)
+        completion(true)
+      }
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: self?.requestTimeout ?? .seconds(2))
+        self?.stateRequests.removeValue(forKey: requestID)?(
+          .failure(EditorBridgeError.requestTimedOut))
+      }
+    }
     sendImmediately(
       .markSaved(
-        requestID: UUID().uuidString,
+        requestID: requestID,
         documentID: snapshot.documentID,
         revision: snapshot.revision,
-        text: snapshot.text
+        text: snapshot.text, blockMathSaveAsReceipt: snapshot.blockMathSaveAsReceipt
       )
     ) { [weak self] error in
       guard let self, let error else { return }
-      self.becomeUnavailable(error)
+      if completion != nil {
+        self.stateRequests.removeValue(forKey: requestID)?(.failure(error))
+      } else {
+        self.becomeUnavailable(error)
+      }
     }
   }
 
@@ -745,7 +784,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       event.documentID == documentID,
       let revision = event.revision,
       revision >= minimumRevision,
-      let text = event.text
+      let text = event.text,
+      event.blockMathSaveAsReceipt.map({
+        $0.loadRequestID == request.saveAsLoadRequestID && $0.loadRequestID == acceptedLoadRequestID
+      }) != false
     else {
       diagnostics.record(
         BridgeDiagnosticEvent(
@@ -759,7 +801,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       return
     }
     revisionTracker.observeSnapshot(documentID: documentID, revision: revision)
-    currentDocument = LoadedDocument(documentID: documentID, revision: revision, text: text)
+    if event.blockMathSaveAsReceipt == nil {
+      currentDocument = LoadedDocument(documentID: documentID, revision: revision, text: text)
+    }
     diagnostics.record(
       BridgeDiagnosticEvent(
         name: .snapshotSucceeded,
@@ -772,7 +816,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       .success(
         BridgeSnapshot(
           documentID: documentID, revision: revision, text: text,
-          imageOwnership: event.imageOwnership))
+          imageOwnership: event.imageOwnership, blockMathSaveAsReceipt: event.blockMathSaveAsReceipt
+        ))
     )
   }
 
@@ -782,6 +827,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       return
     }
     let error = EditorBridgeError.remote(code, action, message)
+    if let requestID = event.requestID, let callback = stateRequests.removeValue(forKey: requestID)
+    {
+      callback(.failure(error))
+      return
+    }
     if let requestID = event.requestID,
       let request = presentationRequests.removeValue(forKey: requestID)
     {

@@ -210,7 +210,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // the Web runtime drains compositionend and captures its revision.
     // An idle snapshot must not reset WebKit's native selection on focus restore.
     // If the client is unavailable, retain the existing conservative commit path.
-    let hasMarkedText = webView?.inputContext?.client.hasMarkedText() ?? true
+    let hasMarkedText = !forSaveAs && (webView?.inputContext?.client.hasMarkedText() ?? true)
     let restoreFocus = hasMarkedText && view.window?.firstResponder?.isKind(of: NSView.self) == true
     if hasMarkedText { view.window?.makeFirstResponder(nil) }
     bridge.requestVersionedSnapshot(forSaveAs: forSaveAs) { [weak self] result in
@@ -405,10 +405,21 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
   }
 
-  func confirmSaved(_ snapshot: BridgeSnapshot) {
-    bridge?.confirmSaved(snapshot)
+  func confirmSaved(_ snapshot: BridgeSnapshot, completion: ((Bool) -> Void)? = nil) {
+    guard let bridge else {
+      completion?(false)
+      return
+    }
+    if let completion {
+      bridge.confirmSaved(snapshot) { [weak self] accepted in
+        if accepted { self?.refreshImageDescriptors(using: snapshot) }
+        completion(accepted)
+      }
+    } else {
+      bridge.confirmSaved(snapshot)
+      refreshImageDescriptors(using: snapshot)
+    }
     publishDocumentPresentation()
-    refreshImageDescriptors(using: snapshot)
   }
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
@@ -1339,7 +1350,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           completion(.failure(EditorBridgeError.editorUnavailable))
           return
         }
-        bridge.requestVersionedSnapshot { [weak self, weak bridge] result in
+        bridge.requestVersionedSnapshot(forSaveAs: snapshot.blockMathSaveAsReceipt != nil) {
+          [weak self, weak bridge] result in
           guard let self, let bridge, self.documentEpoch == ownershipEpoch else {
             completion(.failure(EditorBridgeError.staleRevision))
             return

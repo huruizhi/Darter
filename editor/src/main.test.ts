@@ -854,10 +854,52 @@ it("只读公式草稿只在绑定当前加载的另存快照中提交", async (
   expect(document.activeElement).toBe(area);
   expect(area.value).toBe("x^2");
   expect(h.lastRevision()).toBe(0);
-  expect(snapshot("exact-save-as", "load-save-as")).toMatchObject({ type: "snapshotReady",
-    text: "正文\n\n$$\nx^2\n$$", revision: 1 });
+  const candidate = snapshot("exact-save-as", "load-save-as");
+  expect(candidate).toMatchObject({ type: "snapshotReady", text: "正文\n\n$$\nx^2\n$$",
+    revision: 0, blockMathSaveAsReceipt: { loadRequestID: "load-save-as" } });
+  expect(h.lastRevision()).toBe(0);
+  expect(document.activeElement).toBe(area);
   expect(snapshot("exact-save-as", "load-save-as")).toMatchObject({ type: "editorError", code: "request_conflict" });
-  expect(h.lastRevision()).toBe(1);
+  h.receive({ type: "markSaved", requestID: "copy-written", ...doc, text: candidate?.text,
+    blockMathSaveAsReceipt: candidate?.blockMathSaveAsReceipt });
+  expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 1, dirty: false, canUndo: true });
+  expect(document.querySelector(".block-math-editor")).toBeNull();
+});
+
+it("旧另存公式回执无法提交更新的草稿或重新加载的同一文档", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const raw = "$$\nx\n$$";
+  const binding = { documentID: "math-save-stale", revision: 0 };
+  function changeFormula(value: string) {
+    const area = document.activeElement as HTMLTextAreaElement;
+    area.value = value;
+    area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+    return area;
+  }
+  function open(loadID: string) {
+    h.receive({ type: "loadDocument", requestID: loadID, ...binding, text: raw });
+    document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+    return changeFormula("x^2");
+  }
+  open("old-save-load");
+  h.receive({ type: "createSnapshot", requestID: "prepare-save",
+    ...binding, saveAsLoadRequestID: "old-save-load" });
+  const candidate = h.sent.at(-1)!;
+  const acknowledge = (requestID: string) => {
+    h.receive({ type: "markSaved", requestID, ...binding, text: candidate.text,
+      blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt });
+    return h.sent.at(-1)!;
+  };
+  changeFormula("x^3");
+  const latest = changeFormula("x^2");
+  expect(acknowledge("old-draft")).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(document.activeElement).toBe(latest);
+  expect(h.lastRevision()).toBe(0);
+  const newArea = open("new-save-load");
+  expect(acknowledge("old-document")).toMatchObject({ type: "editorError", code: "stale_revision" });
+  expect(document.activeElement).toBe(newArea);
+  expect(h.lastRevision()).toBe(0);
 });
 
 it("公式可写状态只更新当前加载代际，状态变化时不提交公式", async () => {

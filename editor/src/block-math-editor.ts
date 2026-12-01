@@ -9,6 +9,7 @@ export function mountBlockMathEditor(
   range: BlockMathSource,
   actions: {
     readonly canEdit: () => boolean;
+    readonly canApply: (candidate: string) => boolean;
     readonly draft: (candidate: string) => void;
     readonly apply: (candidate: string, focusEditor: boolean) => boolean;
     readonly cancel: () => void;
@@ -95,6 +96,13 @@ export function mountBlockMathEditor(
     done.disabled = compositionPending() || containsFence(value);
     if (remove) remove.disabled = compositionPending();
   };
+  const previewForSaveAs = (): string | undefined => {
+    if (compositionPending()) return;
+    const value = kernel.getText();
+    if (containsFence(value)) return;
+    const text = candidate(value);
+    if (actions.canApply(text)) return text;
+  };
   const apply = (focusEditor = true, forSaveAs = false): boolean => {
     if (compositionPending() || (!forSaveAs && editingBlocked())) return false;
     const value = kernel.getText();
@@ -159,6 +167,7 @@ export function mountBlockMathEditor(
     range,
     focus: () => area.focus(),
     apply: () => apply(),
+    previewForSaveAs,
     applyForSaveAs: () => apply(false, true),
     destroy: () => {
       stopChanges();

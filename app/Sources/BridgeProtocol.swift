@@ -171,6 +171,16 @@ struct BridgeEditorState: Codable, Equatable {
   }
 }
 
+struct BridgeBlockMathSaveAsReceipt: Codable, Equatable {
+  let loadRequestID: String
+  let draftVersion: Int
+
+  func validate() throws {
+    guard !loadRequestID.isEmpty, (0...BridgeProtocolV1.maxSafeRevision).contains(draftVersion)
+    else { throw BridgeProtocolValidationError.missingField("blockMathSaveAsReceipt") }
+  }
+}
+
 struct BridgeNativeCommand: Codable, Equatable {
   let protocolVersion: Int
   let type: BridgeCommandType
@@ -197,6 +207,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyMathBlock: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
+  let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
 
   init(
     protocolVersion: Int,
@@ -219,7 +230,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
-    saveAsLoadRequestID: String? = nil
+    saveAsLoadRequestID: String? = nil,
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -246,6 +258,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyMathBlock = verifyMathBlock
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
+    self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
   }
 
   static func loadDocument(
@@ -302,7 +315,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     requestID: String,
     documentID: String,
     revision: Int,
-    text: String
+    text: String,
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -319,7 +333,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       title: nil,
       displayURL: nil,
       descriptors: nil,
-      rewrites: nil
+      rewrites: nil,
+      blockMathSaveAsReceipt: blockMathSaveAsReceipt
     )
   }
 
@@ -486,6 +501,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       }
     case .markSaved:
       try validateDocumentRevision()
+      try blockMathSaveAsReceipt?.validate()
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .executeCommand:
       try validateDocumentRevision()
@@ -633,6 +649,7 @@ struct BridgeEditorEvent: Codable, Equatable {
   let viewMode: BridgeEditorViewMode?
   let loadRequestID: String?
   let outcome: String?
+  let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
 
   init(
     protocolVersion: Int,
@@ -649,7 +666,8 @@ struct BridgeEditorEvent: Codable, Equatable {
     imageOwnership: BridgeImageOwnershipProof? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
     viewMode: BridgeEditorViewMode? = nil,
-    loadRequestID: String? = nil, outcome: String? = nil
+    loadRequestID: String? = nil, outcome: String? = nil,
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -668,6 +686,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     self.viewMode = viewMode
     self.loadRequestID = loadRequestID
     self.outcome = outcome
+    self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
   }
 
   func validate() throws {
@@ -702,6 +721,7 @@ struct BridgeEditorEvent: Codable, Equatable {
         throw BridgeProtocolValidationError.missingField("state.selection")
       }
     case .snapshotReady:
+      try blockMathSaveAsReceipt?.validate()
       guard let requestID, !requestID.isEmpty else {
         throw BridgeProtocolValidationError.missingField("requestID")
       }

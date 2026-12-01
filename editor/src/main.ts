@@ -987,9 +987,17 @@ window.darter = {
                 return;
               }
               const response = session.createSnapshot(command, () => {
-                const snapshot = captureRuntime?.snapshotText(command.saveAsLoadRequestID !== undefined);
-                if (!snapshot?.ok) return { error: snapshot?.message ?? "No document is loaded" };
+                const draft = command.saveAsLoadRequestID && captureRuntime?.prepareBlockMathSaveAs?.();
                 const ownership = captureRuntime?.captureImageOwnership();
+                if (draft) {
+                  if (!draft.ok) return { error: draft.message };
+                  if (!ownership) return { error: "Formula draft image ownership is unavailable" };
+                  // The formula candidate changes only its protected source bytes.
+                  return { raw: draft.value.raw, imageURIs: ownership.imageURIs,
+                    blockMathSaveAsReceipt: { loadRequestID: command.saveAsLoadRequestID!, draftVersion: draft.value.draftVersion } };
+                }
+                const snapshot = captureRuntime?.snapshotText();
+                if (!snapshot?.ok) return { error: snapshot?.message ?? "No document is loaded" };
                 if (!ownership || ownership.raw !== snapshot.value) {
                   return { error: "Image ownership changed while capturing the snapshot" };
                 }
@@ -1025,7 +1033,12 @@ window.darter = {
               session.markSaved(
                 command,
                 () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-                () => runtime?.markSaved(command.text),
+                () => {
+                  const draft = command.blockMathSaveAsReceipt;
+                  if (draft && !runtime?.commitBlockMathSaveAs?.(command.text, draft.draftVersion)) return false;
+                  runtime?.markSaved(command.text);
+                },
+                acceptedLoadRequestID,
               ),
             );
           } finally {

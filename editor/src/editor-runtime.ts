@@ -21,7 +21,7 @@ import {
 } from "./source-navigation";
 import { searchSource, type DirectedSelection, type SourceReplacementPlan, type SourceSearchResult, type SearchOptions } from "./source-search";
 import { indexVisualText, locateVisualMatch, mapVisualMatches, sameSearchResult, searchVisualText, type VisualSearchNavigation, type VisualSearchLocation } from "./visual-search";
-import { validateSourceReplacementPlan } from "./source-replacement";
+import { isWellFormed, validateSourceReplacementPlan } from "./source-replacement";
 import { buildSourceLedger, sourceToVisual } from "./source-ledger";
 import { SourceAuthoritySession } from "./source-authority";
 import type { ManagedImageInsertion, ManagedImageRewrite, RawSelection } from "./source-authority";
@@ -166,7 +166,9 @@ export interface EditorRuntime {
   enterSourceMode(): boolean;
   applySourceDraft(): boolean;
   cancelSourceDraft(): boolean;
-  snapshotText(forSaveAs?: boolean): SourceNavigationResult<string>;
+  snapshotText(): SourceNavigationResult<string>;
+  prepareBlockMathSaveAs?(): SourceNavigationResult<{ raw: string; draftVersion: number }> | undefined;
+  commitBlockMathSaveAs?(raw: string, draftVersion: number): boolean;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -189,6 +191,7 @@ export type RuntimeChangeListener = (
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
   private view: EditorView | undefined;
+  private blockMathDraftVersion = 0;
   private blockSource: ReturnType<typeof mountBlockSourceEditor> | ReturnType<typeof mountBlockMathEditor> | undefined;
   private sourcePreview: ReturnType<typeof mountSourceSplitPreview> | undefined;
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
@@ -338,11 +341,23 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : { ok: false, message: "该结果无法安全映射到当前原文" };
   }
 
-  snapshotText(forSaveAs = false): SourceNavigationResult<string> {
-    if (forSaveAs && this.options.allowsBlockMathEditing?.() === false &&
-        this.blockSource && "range" in this.blockSource && !this.blockSource.applyForSaveAs()) {
-      return { ok: false, message: "当前公式草稿无法安全提交，已保留草稿" };
-    }
+  prepareBlockMathSaveAs(): SourceNavigationResult<{ raw: string; draftVersion: number }> | undefined {
+    const source = this.blockSource;
+    if (!source || !("range" in source) || !this.session.draftDirty) return;
+    const raw = source.previewForSaveAs();
+    return raw === undefined
+      ? { ok: false, message: "当前公式草稿无法安全另存，已保留草稿" }
+      : { ok: true, value: { raw, draftVersion: this.blockMathDraftVersion } };
+  }
+
+  commitBlockMathSaveAs(raw: string, draftVersion: number): boolean {
+    const source = this.blockSource;
+    if (!source || !("range" in source) || draftVersion !== this.blockMathDraftVersion ||
+        source.previewForSaveAs() !== raw) return false;
+    return source.applyForSaveAs();
+  }
+
+  snapshotText(): SourceNavigationResult<string> {
     if (this.composing || !this.session.saveEligible) {
       const reason = this.session.draftDirty
         ? "源码草稿尚未提交"
@@ -468,6 +483,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const version = this.session.version;
     const doc = this.session.state.doc;
     if (!this.session.beginSource()) return false;
+    this.blockMathDraftVersion++;
     const owner = {};
     const selection = { ...this.session.rawSelection };
     const isCurrent = (): boolean => this.blockSource === source && this.view === view &&
@@ -492,7 +508,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     };
     const source = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
       canEdit,
+      canApply: candidate => isCurrent() && isWellFormed(candidate) && !/\r(?!\n)/.test(candidate) &&
+        !!matchBlockMathSource(candidate, range, raw.length),
       draft: candidate => {
+        if (candidate !== this.session.draft?.raw) this.blockMathDraftVersion++;
         this.session.updateDraft(candidate, selection);
         this.onChange(this.status, "status");
       },

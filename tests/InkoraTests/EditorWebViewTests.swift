@@ -1399,6 +1399,8 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: input), bom + Data(raw.utf8))
     XCTAssertEqual(document.fileURL, output)
     XCTAssertEqual(document.fileState, .current)
+    let persisted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(persisted.revision, 1)
     XCTAssertFalse(document.isDocumentEdited)
     XCTAssertEqual(document.bridgeRevision, 1)
 
@@ -1413,6 +1415,203 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(snapshot.text, "正文\r\n\r\n$$\r\nx^3\r\n$$\r\n")
     XCTAssertEqual(snapshot.revision, 2)
     XCTAssertTrue(document.isDocumentEdited)
+  }
+
+  @MainActor
+  func testNativeMathSaveAsUsesDistinctDestinationAcrossDiskStates() async throws {
+    let raw = "正文\r\n\r\n$$\r\nx\r\n$$\r\n"
+    let expected = "正文\r\n\r\n$$\r\nx^2\r\n$$\r\n"
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for scenario in ["writable", "without-notice", "external-change"] {
+      let input = root.appendingPathComponent(scenario + ".md")
+      let output = root.appendingPathComponent(scenario + "-copy.md")
+      try Data(raw.utf8).write(to: input)
+      let document = InkoraDocument()
+      try document.read(from: input, ofType: type)
+      document.fileURL = input
+      document.fileType = type
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      document.attachSidebarEditor(controller)
+      controller.loadViewIfNeeded()
+      defer { document.close() }
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      _ = try await waitForSnapshot(from: controller)
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('button[aria-label="编辑块公式"]').click();
+        document.activeElement.value = 'x^2';
+        document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        """)
+      let diskText = scenario == "external-change" ? "外部修改\r\n" + raw : raw
+      if scenario == "external-change" { try Data(diskText.utf8).write(to: input) }
+      if scenario != "writable" {
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: input.path)
+      }
+      if scenario == "external-change" { document.refreshFileState() }
+      XCTAssertEqual(document.fileState, scenario == "external-change" ? .externalChange : .current)
+      let error: Error? = await withCheckedContinuation { continuation in
+        document.save(to: output, ofType: type, for: .saveAsOperation) {
+          continuation.resume(returning: $0)
+        }
+      }
+      XCTAssertNil(error, scenario)
+      XCTAssertEqual(try Data(contentsOf: input), Data(diskText.utf8), scenario)
+      if error == nil {
+        XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8), scenario)
+        let snapshot = try await requestSnapshot(from: controller)
+        XCTAssertEqual(snapshot.text, expected, scenario)
+        XCTAssertEqual(snapshot.revision, 1, scenario)
+      }
+    }
+  }
+
+  @MainActor
+  func testNativeMathSaveAsCancellationAndWriteFailureKeepLiveDraft() async throws {
+    let raw = "正文\n\n$$\nx\n$$\n"
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for cancelPreparation in [true, false] {
+      let input = root.appendingPathComponent("original-\(cancelPreparation).md")
+      let output = root.appendingPathComponent("copy-\(cancelPreparation).md")
+      try Data(raw.utf8).write(to: input)
+      let document = InkoraDocument(
+        snapshotRequester: { $0(.failure(EditorBridgeError.editorUnavailable)) },
+        dataWriter: MathSaveFailingWriter())
+      try document.read(from: input, ofType: type)
+      document.fileURL = input
+      document.fileType = type
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      document.attachSidebarEditor(controller)
+      controller.loadViewIfNeeded()
+      defer { document.close() }
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      _ = try await waitForSnapshot(from: controller)
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('button[aria-label="编辑块公式"]').click();
+        window.originalFormulaArea = document.activeElement;
+        window.originalFormulaArea.value = 'x^2';
+        window.originalFormulaArea.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        window.originalFormulaArea.setSelectionRange(1, 3, 'backward');
+        """)
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: input.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .readOnly)
+      var receivedCandidate = false
+      document.configureImageSavePreparer { _, snapshot, completion in
+        receivedCandidate = true
+        XCTAssertEqual(snapshot.text, "正文\n\n$$\nx^2\n$$\n")
+        XCTAssertEqual(snapshot.revision, 0)
+        completion(cancelPreparation ? .failure(CocoaError(.userCancelled)) : .success(nil))
+      }
+      let error: Error? = await withCheckedContinuation { continuation in
+        document.save(to: output, ofType: type, for: .saveAsOperation) {
+          continuation.resume(returning: $0)
+        }
+      }
+      XCTAssertNotNil(error)
+      XCTAssertTrue(receivedCandidate)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+      XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+      XCTAssertEqual(document.text, raw)
+      XCTAssertEqual(document.bridgeRevision, 0)
+      XCTAssertFalse(document.isDocumentEdited)
+      let focus = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const area = window.originalFormulaArea;
+          return document.activeElement === area && area.isConnected && area.value === 'x^2' &&
+            area.selectionStart === 1 && area.selectionEnd === 3 && area.selectionDirection === 'backward';
+        })()
+        """)
+      XCTAssertEqual(focus as? Bool, true)
+      _ = try await web.evaluateJavaScript(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"
+      )
+      let unchanged = try await requestSnapshot(from: controller)
+      XCTAssertEqual(unchanged.text, raw)
+      XCTAssertEqual(unchanged.revision, 0)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+    }
+  }
+
+  @MainActor
+  func testNativeMathSaveAsRevalidatesDraftAfterPreparationAndCanRetry() async throws {
+    let raw = "正文\n\n$$\nx\n$$\n"
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let input = root.appendingPathComponent("原稿.md")
+    let output = root.appendingPathComponent("副本.md")
+    try Data(raw.utf8).write(to: input)
+    let document = InkoraDocument()
+    try document.read(from: input, ofType: type)
+    document.fileURL = input
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    defer { document.close() }
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('button[aria-label=\"编辑块公式\"]').click()")
+    func change(_ formula: String) async throws {
+      _ = try await web.evaluateJavaScript(
+        """
+        document.activeElement.value = '\(formula)';
+        document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        """)
+    }
+    try await change("x^2")
+    var finishPreparation: ((Result<DocumentImageSavePreparation?, Error>) -> Void)?
+    let prepared = expectation(description: "pause save preparation")
+    document.configureImageSavePreparer { _, snapshot, completion in
+      XCTAssertEqual(snapshot.text, "正文\n\n$$\nx^2\n$$\n")
+      finishPreparation = completion
+      prepared.fulfill()
+    }
+    var saveError: Error?
+    let rejected = expectation(description: "reject stale formula candidate")
+    document.save(to: output, ofType: type, for: .saveAsOperation) { error in
+      saveError = error
+      rejected.fulfill()
+    }
+    await fulfillment(of: [prepared], timeout: 5)
+    let finish = try XCTUnwrap(finishPreparation)
+    try await change("x^3")
+    finish(.success(nil))
+    await fulfillment(of: [rejected], timeout: 5)
+    XCTAssertNotNil(saveError)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    let draft = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor textarea').value")
+    XCTAssertEqual(draft as? String, "x^3")
+
+    document.configureImageSavePreparer(nil)
+    let retryError: Error? = await withCheckedContinuation { continuation in
+      document.save(to: output, ofType: type, for: .saveAsOperation) {
+        continuation.resume(returning: $0)
+      }
+    }
+    XCTAssertNil(retryError)
+    guard retryError == nil else { return }
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, "正文\n\n$$\nx^3\n$$\n")
+    XCTAssertEqual(snapshot.revision, 1)
+    XCTAssertEqual(try Data(contentsOf: output), Data(snapshot.text.utf8))
+    XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
   }
 
   @MainActor
@@ -4325,6 +4524,12 @@ final class EditorWebViewTests: XCTestCase {
       return editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent;
     })()
     """
+  }
+}
+
+private struct MathSaveFailingWriter: DocumentDataWriting {
+  func write(_ data: Data, to url: URL) throws {
+    throw CocoaError(.fileWriteNoPermission)
   }
 }
 

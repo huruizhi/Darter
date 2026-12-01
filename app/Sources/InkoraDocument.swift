@@ -467,17 +467,18 @@ final class InkoraDocument: NSDocument {
     // the original again, after the asynchronous snapshot and before writing.
     // This override is nonisolated, so read the lock-guarded storage directly.
     if let encodingError = encodingErrorStorage.get() { throw encodingError }
-    if Self.containsBareCR(textStorage.get()) { throw DocumentFileState.bareCR }
+    let text = saveOperation == .saveAsOperation ? textStorage.textForWriting() : textStorage.get()
+    if Self.containsBareCR(text) { throw DocumentFileState.bareCR }
     if saveOperation == .saveOperation,
       let original = absoluteOriginalContentsURL, original == fileURL
     {
       try validateOriginalForSaving()
     }
-    try dataWriter.write(encodedDocumentData(), to: url)
+    try dataWriter.write(encodedDocumentData(text), to: url)
   }
 
-  private func encodedDocumentData() -> Data {
-    let body = Data(textStorage.get().utf8)
+  private func encodedDocumentData(_ text: String? = nil) -> Data {
+    let body = Data((text ?? textStorage.get()).utf8)
     guard bomStorage.get() else { return body }
     return Self.utf8BOM + body
   }
@@ -629,12 +630,12 @@ final class InkoraDocument: NSDocument {
     super.canClose(withDelegate: delegate, shouldClose: shouldClose, contextInfo: contextInfo)
   }
 
-  private func snapshotRequester(for save: PendingSave) -> SnapshotRequester? {
-    guard fileState == .readOnly, save.operation == .saveAsOperation,
-      let original = fileURL, let editorViewController,
+  private func isDifferentSaveAsDestination(_ save: PendingSave) -> Bool {
+    guard save.operation == .saveAsOperation,
+      let original = fileURL,
       original.standardizedFileURL.resolvingSymlinksInPath()
         != save.url.standardizedFileURL.resolvingSymlinksInPath()
-    else { return snapshotRequester }
+    else { return false }
     // The same existing file can also be addressed through an alias or with
     // different case on a case-insensitive volume.
     let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
@@ -643,9 +644,16 @@ final class InkoraDocument: NSDocument {
       let destination = (try? save.url.resourceValues(forKeys: keys))?.fileResourceIdentifier
         as? NSObject, source == destination
     {
-      return snapshotRequester
+      return false
     }
-    return editorViewController.requestSaveAsSnapshot
+    return true
+  }
+
+  private func snapshotRequester(for save: PendingSave) -> SnapshotRequester? {
+    if isDifferentSaveAsDestination(save), let editorViewController {
+      return editorViewController.requestSaveAsSnapshot
+    }
+    return snapshotRequester
   }
 
   private func processNextSave() {
@@ -688,7 +696,7 @@ final class InkoraDocument: NSDocument {
           if plan?.managedPlan?.rewrites.isEmpty == false {
             self.requestSnapshotForSave(save, using: snapshotRequester)
           } else {
-            self.acceptSnapshotForSave(snapshot, for: save)
+            self.completeSavePreparation(snapshot, for: save, using: snapshotRequester)
           }
         case .failure(let error):
           self.finishCurrentSave(error)
@@ -696,7 +704,26 @@ final class InkoraDocument: NSDocument {
       }
       return
     }
-    acceptSnapshotForSave(snapshot, for: save)
+    completeSavePreparation(snapshot, for: save, using: snapshotRequester)
+  }
+
+  private func completeSavePreparation(
+    _ snapshot: BridgeSnapshot, for save: PendingSave, using snapshotRequester: SnapshotRequester
+  ) {
+    guard snapshot.blockMathSaveAsReceipt != nil else {
+      acceptSnapshotForSave(snapshot, for: save)
+      return
+    }
+    // A permission or save panel may have remained open while the author
+    // edited or switched documents. Recheck the exact draft before writing.
+    snapshotRequester { [weak self] result in
+      guard let self else { return }
+      guard case .success(let current) = result, current == snapshot else {
+        self.finishCurrentSave(EditorBridgeError.staleRevision)
+        return
+      }
+      self.acceptSnapshotForSave(snapshot, for: save)
+    }
   }
 
   private func requestSnapshotForSave(
@@ -715,7 +742,7 @@ final class InkoraDocument: NSDocument {
   }
 
   private func acceptSnapshotForSave(_ snapshot: BridgeSnapshot, for save: PendingSave) {
-    textStorage.set(snapshot.text)
+    if snapshot.blockMathSaveAsReceipt == nil { textStorage.set(snapshot.text) }
     if save.url == fileURL {
       refreshFileState()
       if fileState != .current && fileState != .moved {
@@ -734,6 +761,14 @@ final class InkoraDocument: NSDocument {
     if save.url == fileURL {
       do { try validateOriginalForSaving() } catch {
         finishCurrentSave(error)
+        return
+      }
+    }
+    if snapshot.blockMathSaveAsReceipt != nil {
+      guard isDifferentSaveAsDestination(save), snapshot.documentID == bridgeDocumentID,
+        snapshot.revision == bridgeRevision, editorViewController?.document === self
+      else {
+        finishCurrentSave(EditorBridgeError.staleRevision)
         return
       }
     }
@@ -782,12 +817,16 @@ final class InkoraDocument: NSDocument {
         return
       }
     }
+    if snapshot.blockMathSaveAsReceipt != nil {
+      textStorage.setSaveCandidate(snapshot.text)
+    }
     super.save(
       to: save.url,
       ofType: save.typeName,
       for: save.operation
     ) { [weak self] error in
       guard let self else { return }
+      self.textStorage.setSaveCandidate(nil)
       if error == nil {
         if let session = self.localImageSession {
           if let plan = self.preparedImageSave?.managedPlan {
@@ -808,13 +847,34 @@ final class InkoraDocument: NSDocument {
         self.retireRecovery()
         self.missingOriginal = false
         if let committed = try? DocumentDiskVersion(url: save.url),
-          committed.data == self.encodedDocumentData()
+          committed.data == self.encodedDocumentData(snapshot.text)
         {
           self.diskVersion = committed
         }
         self.refreshFileState()
+        if snapshot.blockMathSaveAsReceipt != nil,
+          snapshot.documentID == self.bridgeDocumentID,
+          let controller = self.editorViewController, controller.document === self
+        {
+          controller.confirmSaved(snapshot) { [weak self] accepted in
+            guard let self else { return }
+            if snapshot.documentID == self.bridgeDocumentID,
+              self.editorViewController === controller
+            {
+              if accepted {
+                self.textStorage.set(snapshot.text)
+              } else {
+                self.synchronizeEditedState(self.bridgeRevision > snapshot.revision)
+              }
+            }
+            self.finishCurrentSave(nil)
+          }
+          return
+        }
         self.synchronizeEditedState(self.bridgeRevision > snapshot.revision)
-        self.editorViewController?.confirmSaved(snapshot)
+        if snapshot.blockMathSaveAsReceipt == nil {
+          self.editorViewController?.confirmSaved(snapshot)
+        }
       }
       self.finishCurrentSave(error)
     }
@@ -1134,9 +1194,18 @@ final class InkoraDocument: NSDocument {
 private final class DocumentTextStorage: @unchecked Sendable {
   private let lock = NSLock()
   private var text = ""
+  private var saveCandidate: String?
 
   func get() -> String {
     lock.withLock { text }
+  }
+
+  func textForWriting() -> String {
+    lock.withLock { saveCandidate ?? text }
+  }
+
+  func setSaveCandidate(_ candidate: String?) {
+    lock.withLock { saveCandidate = candidate }
   }
 
   func set(_ updatedText: String) {

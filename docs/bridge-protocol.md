@@ -82,7 +82,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。
 
-只读文件已有未提交公式草稿时，用户明确另存到另一个文件，Native 可以为该次 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 在当前文档、加载代际和 request ID 均通过校验后，用现有编辑器完成一次公式草稿，再生成快照。普通保存、恢复和关闭快照继续拒绝未提交草稿。Native 保留原路径的写入防护，成功写盘后才确认保存点。
+用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。写盘成功后，`markSaved` 携带回执，Web 仅在文档、加载代际、内容修订和草稿版本仍匹配时提交草稿并确认保存点。普通保存、恢复和关闭快照继续拒绝未提交草稿。
 
 ### `markSaved`
 
