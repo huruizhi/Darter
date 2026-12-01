@@ -58,3 +58,17 @@ export function eolForLine(
   if (before < 0) return fallback;
   return source[before - 1] === '\r' ? '\r\n' : '\n';
 }
+
+// Container ranges can own trailing blank lines. Preserve them outside a
+// new block without scanning the entire owner (for example a long fence).
+export function topLevelBlockContentEnd(raw: string, owner: NativeRange): number {
+  let end = owner.end;
+  let cursor = end;
+  while (cursor > owner.start) {
+    while (cursor > owner.start && (raw[cursor - 1] === ' ' || raw[cursor - 1] === '\t')) cursor--;
+    if (cursor === owner.start || raw[cursor - 1] !== '\n') break;
+    cursor -= raw[cursor - 2] === '\r' ? 2 : 1;
+    end = cursor;
+  }
+  return end;
+}

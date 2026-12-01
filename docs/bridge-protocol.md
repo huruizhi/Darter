@@ -64,7 +64,7 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 }
 ```
 
-基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。分栏中执行 `sourceMode` 只关闭预览，保留源码草稿和有向选区。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`insertCodeBlock`、`insertMathBlock`、`insertHorizontalRule`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
+基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。分栏中执行 `sourceMode` 只关闭预览，保留源码草稿和有向选区。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`insertCodeBlock`、`insertMathBlock`、`insertHorizontalRule`、`insertMermaid`、`find`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
 
@@ -75,6 +75,8 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状态变化时向同一文档和加载代际发送 `setBlockMathEditingAllowed`。权限更新独立于内容修订，仍使用 Bridge 的 request ID 去重。已打开的公式草稿在完成或显式删除前再次检查当前权限，Escape 仍可取消。
 
 「水平分隔线」使用 `insertHorizontalRule`。展开「插入」菜单及派发动作时发送可选的 `queryState(verifyHorizontalRule: true)` 验证落点，普通状态消息复用当前选区已有的证明。该动作共用同一磁盘写权限、焦点、修订和有向原文选区检查。成功时一次提交分隔线与必需的换行，光标留在分隔线后，撤销恢复原字节及有向选区。
+
+「Mermaid 图表」使用 `insertMermaid` 和可选的 `queryState(verifyMermaid: true)`，沿用可视块插入的写权限、焦点、修订和有向 UTF-16 选区校验。焦点在已有代码块或受保护块时拒绝。验证落点后一次提交带 `mermaid` 语言标记的闭合围栏和流程图示例，光标进入新代码块。撤销恢复原文与有向选区。图表由现有本地渲染器派生，渲染状态独立于文档修订和历史。
 
 `queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。Web 执行时再核对焦点、组合输入和端点。
 

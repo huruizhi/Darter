@@ -470,7 +470,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func refreshEditorCommands(
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
-    verifyHorizontalRule: Bool = false,
+    verifyHorizontalRule: Bool = false, verifyMermaid: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -479,7 +479,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     bridge.requestState(
       verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
-      verifyHorizontalRule: verifyHorizontalRule
+      verifyHorizontalRule: verifyHorizontalRule, verifyMermaid: verifyMermaid
     ) { _ in
       completion()
     }
@@ -511,7 +511,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let epoch = documentEpoch
     bridge?.requestState(
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
-      verifyHorizontalRule: command == .insertHorizontalRule
+      verifyHorizontalRule: command == .insertHorizontalRule,
+      verifyMermaid: command == .insertMermaid
     ) {
       [weak self] result in
       guard let self, self.documentEpoch == epoch,

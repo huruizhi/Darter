@@ -343,10 +343,10 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
 }
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
-  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule">;
+  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" | "verifyMermaid">;
 
 function availableEditorCommands({
-  verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false,
+  verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
 }: CommandVerification = {}): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
@@ -370,7 +370,7 @@ function availableEditorCommands({
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
-    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule),
+    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid),
     ...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
@@ -411,7 +411,7 @@ function performEditorAction(command: EditorCommand): boolean {
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
-  if (command === "insertMathBlock" || command === "insertHorizontalRule") {
+  if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid") {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualInsertion(command);
@@ -858,7 +858,7 @@ function postToNative(
   // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
   if (message.type === "stateChanged") {
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
-    if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule) &&
+    if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule || verification?.verifyMermaid) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
