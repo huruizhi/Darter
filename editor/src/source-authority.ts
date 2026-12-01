@@ -1241,6 +1241,9 @@ export class SourceAuthoritySession {
       if (sourceIndex < 0 || shifts[sourceIndex] === undefined) return { ...span };
       return { ...span, visualStart: span.visualStart + shifts[sourceIndex], visualEnd: span.visualEnd + shifts[sourceIndex] };
     });
+    // Reuse the translated code-block spans when a writable paragraph is
+    // projected at EOF, without scanning the entire ledger for each span.
+    const translatedBySpan = new Map(base.spans.map((span, index) => [span, translatedSpans[index]]));
     const anchorSpans: LedgerSpan[] = projection.anchors.map(anchor => ({
       sourceStart: anchor.raw,
       sourceEnd: anchor.raw,
@@ -1259,7 +1262,7 @@ export class SourceAuthoritySession {
       blocks: base.blocks.map((block, index) => ({
         ...block,
         range: ranges[index] ?? block.range,
-        spans: block.spans.map(span => translatedSpans[base.spans.indexOf(span)] ?? span),
+        spans: block.spans.map(span => translatedBySpan.get(span) ?? span),
       })),
       links: base.links.map(link => {
         const sourceIndex = parsed.ranges.findIndex(range =>

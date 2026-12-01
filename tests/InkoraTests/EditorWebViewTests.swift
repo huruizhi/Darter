@@ -1385,8 +1385,14 @@ final class EditorWebViewTests: XCTestCase {
     guard ProcessInfo.processInfo.environment["INKORA_HORIZONTAL_RULE_PROBE"] == "1" else {
       throw XCTSkip("使用显式性能探测")
     }
+    try await measureHorizontalRuleProof("before-body", followingSource: "\n\n正文")
+    try await measureHorizontalRuleProof("at-eof", followingSource: "")
+  }
+
+  @MainActor
+  private func measureHorizontalRuleProof(_ label: String, followingSource: String) async throws {
     for lines in [100, 20_000, 60_000] {
-      let raw = "```js\nabc\n" + String(repeating: "\n", count: lines) + "```\n\n正文"
+      let raw = "```js\nabc\n" + String(repeating: "\n", count: lines) + "```" + followingSource
       let (document, controller, web) = try await loadedEditor(initialText: raw)
       let before = try await requestSnapshot(from: controller)
       var durations: [Duration] = []
@@ -1405,7 +1411,7 @@ final class EditorWebViewTests: XCTestCase {
         XCTAssertTrue(controller.canPerformEditorCommand(.insertHorizontalRule))
       }
       let median = durations.sorted()[durations.count / 2]
-      print("HORIZONTAL RULE PERF \(lines) blank lines: \(median)")
+      print("HORIZONTAL RULE PERF \(label) \(lines) blank lines: \(median)")
       let after = try await requestSnapshot(from: controller)
       XCTAssertEqual(after.revision, before.revision)
       XCTAssertTrue(Data(after.text.utf8) == Data(raw.utf8))
