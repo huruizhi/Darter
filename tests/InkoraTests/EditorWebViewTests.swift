@@ -1631,7 +1631,7 @@ final class EditorWebViewTests: XCTestCase {
     document.fileURL = input
     document.fileType = type
     let controller = EditorViewController(
-      document: document, resourceBundle: Bundle(for: Self.self))
+      document: document, resourceBundle: Bundle(for: Self.self), requestTimeout: .seconds(1))
     document.attachSidebarEditor(controller)
     controller.loadViewIfNeeded()
     defer { document.close() }
@@ -1669,6 +1669,7 @@ final class EditorWebViewTests: XCTestCase {
     _ = try await web.evaluateJavaScript(
       """
       changeFormula('x^3');
+      window.staleMathReceipt = window.heldMathReceipt;
       window.darter.receive(window.heldMathReceipt);
       window.darter.receive(window.heldMathReceipt);
       """)
@@ -1695,13 +1696,40 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: output), Data(written.utf8))
     _ = try await web.evaluateJavaScript(
       "document.querySelector('button[aria-label=\"编辑块公式\"]').click(); changeFormula('x^3')")
-    let retryError = await save(retry, .saveAsOperation)
+    _ = try await web.evaluateJavaScript(
+      "window.holdMathReceipt = true; delete window.heldMathReceipt; true")
+    let retried = expectation(description: "late valid retry receipt")
+    var retryFinished = false
+    var retryError: Error?
+    document.save(to: retry, ofType: type, for: .saveAsOperation) { error in
+      retryError = error
+      retryFinished = true
+      retried.fulfill()
+    }
+    _ = try await waitForJavaScriptValue(in: web, script: "!!window.heldMathReceipt") {
+      $0 as? Bool == true
+    }
+    try await Task.sleep(for: .milliseconds(1200))
+    XCTAssertFalse(retryFinished)
+    XCTAssertEqual(document.fileURL, input)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    _ = try await web.evaluateJavaScript("window.darter.receive(window.heldMathReceipt); true")
+    await fulfillment(of: [retried], timeout: 5)
     XCTAssertNil(retryError)
     guard retryError == nil else { return }
     XCTAssertEqual(document.fileURL, retry)
     XCTAssertEqual(try Data(contentsOf: output), Data(written.utf8))
     XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
-    XCTAssertEqual(try Data(contentsOf: retry), Data("正文\n\n$$\nx^3\n$$\n".utf8))
+    _ = try await web.evaluateJavaScript(
+      "window.darter.receive(window.staleMathReceipt); window.darter.receive(window.heldMathReceipt); true"
+    )
+    let retriedSnapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(retriedSnapshot.text, "正文\n\n$$\nx^3\n$$\n")
+    XCTAssertEqual(retriedSnapshot.revision, 1)
+    XCTAssertFalse(document.isDocumentEdited)
+    let adoptedSaveError = await save(retry, .saveOperation)
+    XCTAssertNil(adoptedSaveError)
+    XCTAssertEqual(try Data(contentsOf: retry), Data(retriedSnapshot.text.utf8))
   }
 
   @MainActor

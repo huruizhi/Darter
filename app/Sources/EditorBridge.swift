@@ -241,6 +241,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private var sentBlockMathEditingAllowed: Bool?
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
+  private var pendingFormulaSaveConfirmationID: String?
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
   private let maximumSnapshotAttempts = 3
@@ -305,6 +306,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     if currentDocument != nil { failEditorCommands(EditorBridgeError.staleRevision) }
     revisionTracker.beginDocument(documentID: documentID, revision: revision)
     currentDocument = LoadedDocument(documentID: documentID, revision: revision, text: text)
+    if let requestID = pendingFormulaSaveConfirmationID {
+      stateRequests.removeValue(forKey: requestID)?(.failure(EditorBridgeError.staleRevision))
+    }
     if lifecycle == .ready {
       sendCurrentDocument { [weak self] error in
         guard let self, let error else { return }
@@ -359,7 +363,15 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
     let requestID = UUID().uuidString
     if let completion {
+      guard pendingFormulaSaveConfirmationID == nil else {
+        completion(false)
+        return
+      }
+      pendingFormulaSaveConfirmationID = requestID
+      // WebKit can still apply this write after a local request timer expires.
+      // Keep its callback until the receipt, evaluation failure or load change.
       stateRequests[requestID] = { [weak self] result in
+        self?.pendingFormulaSaveConfirmationID = nil
         guard let self, case .success(let state) = result,
           snapshot.blockMathSaveAsReceipt?.loadRequestID == self.acceptedLoadRequestID,
           state.documentID == snapshot.documentID,
@@ -373,11 +385,6 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         self.currentDocument = LoadedDocument(
           documentID: state.documentID, revision: state.revision, text: snapshot.text)
         completion(true)
-      }
-      Task { @MainActor [weak self] in
-        try? await Task.sleep(for: self?.requestTimeout ?? .seconds(2))
-        self?.stateRequests.removeValue(forKey: requestID)?(
-          .failure(EditorBridgeError.requestTimedOut))
       }
     }
     sendImmediately(
