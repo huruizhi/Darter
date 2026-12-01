@@ -31,7 +31,7 @@ enum BridgeEditorCommand: String, Codable {
   case undo
   case redo
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
-  case insertTable, insertImage, find, toggleOutline
+  case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
   case insertLink, insertCodeBlock
   case formatBold, formatItalic, formatStrike, formatInlineCode

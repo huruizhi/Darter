@@ -17,7 +17,7 @@ final class BridgeProtocolTests: XCTestCase {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
       "insertTable", "insertImage",
-      "find", "toggleOutline", "readingWidth760", "readingWidth900",
+      "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
     ] {
       let command = try XCTUnwrap(BridgeEditorCommand(rawValue: name))
       let payload = BridgeNativeCommand.execute(

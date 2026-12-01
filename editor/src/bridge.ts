@@ -13,7 +13,7 @@ export const EDITOR_COMMANDS = [
   ...VISUAL_FORMAT_COMMANDS,
   ...VISUAL_INSERTION_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-  "insertTable", "insertImage", "find", "toggleOutline", "readingWidth760", "readingWidth900",
+  "insertTable", "insertImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 

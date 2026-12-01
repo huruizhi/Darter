@@ -863,6 +863,212 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testEditMenuOpensAndRefocusesReplaceInTheTargetDocument() async throws {
+    let raw = "# 保留标题\r\n\r\n正文\n"
+    let (document, controller, webView) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherController, otherView) = try await loadedEditor(initialText: "另一个文档\n")
+    let app = NSApplication.shared
+    let mainMenu = NSMenu()
+    let editMenu = NSMenu(title: "Edit")
+    let editItem = mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+    editItem.submenu = editMenu
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: mainMenu, editMenu: editMenu)
+
+    defer {
+      otherDocument.close()
+      document.close()
+    }
+    webView.setFrameSize(NSSize(width: 900, height: 650))
+    otherView.setFrameSize(NSSize(width: 900, height: 650))
+
+    let findItem = try XCTUnwrap(editMenu.item(withTitle: "查找…"))
+    XCTAssertNil(findItem.target)
+    try await waitForEditorCommand(.find, enabled: true, in: controller)
+    // Supply the document responder in the hostless test and let AppKit match ⌘F.
+    findItem.target = controller
+    let commandF = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+        windowNumber: 0, context: nil, characters: "f",
+        charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+    XCTAssertTrue(mainMenu.performKeyEquivalent(with: commandF))
+    let focusedMode = """
+      (() => {
+        const panels = document.querySelectorAll('.search-panel:not([hidden])');
+        if (panels.length !== 1 || document.activeElement !== panels[0].querySelector('.search-panel-query')) {
+          return null;
+        }
+        return panels[0].querySelector('.search-panel-mode').value;
+      })()
+      """
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "find"
+    }
+
+    let replaceItem = try XCTUnwrap(editMenu.item(withTitle: "替换…"))
+    let replaceAction = try XCTUnwrap(replaceItem.action)
+    XCTAssertNil(replaceItem.target)
+    XCTAssertEqual(replaceItem.keyEquivalent, "")
+    editMenu.update()
+    XCTAssertFalse(replaceItem.isEnabled)
+    XCTAssertTrue(controller.validateUserInterfaceItem(replaceItem))
+    let revision = document.bridgeRevision
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+
+    // Repeat from Replace with focus on the other input and retain the same panel and values.
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const replacement = document.querySelector('.search-panel-replacement');
+        replacement.value = 'beta';
+        replacement.dispatchEvent(new Event('input', {bubbles:true}));
+        replacement.focus();
+      })()
+      """)
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    let replacement = try await webView.evaluateJavaScript(
+      "document.querySelector('.search-panel-replacement').value")
+    XCTAssertEqual(replacement as? String, "beta")
+    XCTAssertTrue(mainMenu.performKeyEquivalent(with: commandF))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "find"
+    }
+    let closePanel = "document.querySelector('.search-panel-close').click()"
+    let panelHidden = "document.querySelector('.search-panel').hidden"
+    _ = try await webView.evaluateJavaScript(closePanel)
+    let firstPanelHidden = try await webView.evaluateJavaScript(panelHidden)
+    XCTAssertEqual(firstPanelHidden as? Bool, true)
+
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+    controller.performEditorCommand(.sourceMode)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!!document.querySelector('textarea#editor')"
+    ) {
+      $0 as? Bool == true
+    }
+    _ = try await webView.evaluateJavaScript(
+      "document.querySelector('textarea#editor').setSelectionRange(2, 6, 'backward')")
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    _ = try await webView.evaluateJavaScript(closePanel)
+    let selection = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const area = document.querySelector('textarea#editor');
+        return area.selectionStart === 2 && area.selectionEnd === 6 && area.selectionDirection === 'backward';
+      })()
+      """)
+    XCTAssertEqual(selection as? Bool, true)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision)
+    try await waitForEditorCommand(.undo, enabled: false, in: controller)
+
+    XCTAssertTrue(otherController.validateUserInterfaceItem(replaceItem))
+    XCTAssertTrue(app.sendAction(replaceAction, to: otherController, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: otherView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    let inactivePanelHidden = try await webView.evaluateJavaScript(panelHidden)
+    XCTAssertEqual(inactivePanelHidden as? Bool, true)
+  }
+
+  @MainActor
+  func testEditMenuReplacementUsesDocumentHistoryAndSave() async throws {
+    let markdownType = "net.daringfireball.markdown"
+    let bom = "\u{FEFF}"
+    let raw = "# 保留标题\r\n\r\nalpha alpha alpha\n"
+    let afterOne = "# 保留标题\r\n\r\nalpha beta alpha\n"
+    let afterAll = "# 保留标题\r\n\r\nbeta beta beta\n"
+    var controller: EditorViewController!
+    let document = InkoraDocument(snapshotRequester: { controller.requestSnapshot(completion: $0) })
+    defer { document.close() }
+    try document.read(from: Data((bom + raw).utf8), ofType: markdownType)
+    controller = EditorViewController(document: document, resourceBundle: Bundle(for: Self.self))
+    controller.loadViewIfNeeded()
+    let webView = try XCTUnwrap(controller.view as? WKWebView)
+    let original = try await waitForSnapshot(from: controller)
+    XCTAssertEqual(original.text, raw)
+
+    let menu = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: NSMenu(), editMenu: menu)
+    let item = try XCTUnwrap(menu.item(withTitle: "替换…"))
+    try await waitForEditorCommand(.showReplace, enabled: true, in: controller)
+    let action = try XCTUnwrap(item.action)
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!document.querySelector('.search-panel-replacement-controls').hidden"
+    ) { $0 as? Bool == true }
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        for (const [selector, text] of [['query', 'alpha'], ['replacement', 'beta']]) {
+          const input = document.querySelector(`.search-panel-${selector}`);
+          input.value = text;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+      })()
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelectorAll('.search-panel-match-button').length"
+    ) { $0 as? Int == 3 }
+    _ = try await webView.evaluateJavaScript(
+      """
+      document.querySelectorAll('.search-panel-match-button')[1].click();
+      document.querySelector('.search-panel-replace-selected').click();
+      """)
+    let single = try await requestSnapshot(from: controller)
+    XCTAssertEqual(single.text, afterOne)
+    XCTAssertEqual(single.revision, original.revision + 1)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelectorAll('.search-panel-match-button').length"
+    ) { $0 as? Int == 2 }
+    _ = try await webView.evaluateJavaScript(
+      """
+      document.querySelector('.search-panel-replace-all').click();
+      document.querySelector('.search-panel-close').click();
+      """)
+    let all = try await requestSnapshot(from: controller)
+    XCTAssertEqual(all.text, afterAll)
+    XCTAssertEqual(all.revision, original.revision + 2)
+
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.performEditorCommand(.undo)
+    let undone = try await requestText(from: controller)
+    XCTAssertEqual(undone, afterOne)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    controller.performEditorCommand(.redo)
+    let redone = try await requestText(from: controller)
+    XCTAssertEqual(redone, afterAll)
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("替换.md")
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: markdownType, for: .saveAsOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let expectedBytes = Data((bom + afterAll).utf8)
+    XCTAssertEqual(try Data(contentsOf: url), expectedBytes)
+    let reopened = InkoraDocument()
+    defer { reopened.close() }
+    try reopened.read(from: url, ofType: markdownType)
+    XCTAssertEqual(try reopened.data(ofType: markdownType), expectedBytes)
+  }
+
+  @MainActor
   func testTechnicalPreviewsRenderOfflineWithoutChangingSnapshot() async throws {
     let raw =
       "# 技术文档\n\n正文[^note]\n\n$$\nE = mc^2\n$$\n\n```mermaid\nflowchart LR\nA[想法] --> B[草稿]\n```\n\n[^note]: **脚注**内容\n\n> $$\n> E=mc^2\n> $$\n\n- $$\n  E=mc^2\n  $$\n"
