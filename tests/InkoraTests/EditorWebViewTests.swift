@@ -1191,6 +1191,7 @@ final class EditorWebViewTests: XCTestCase {
   func testNativeMathMenuRejectsStaleSelectionAndInactiveEditor() async throws {
     let raw = "# 甲标题\r\n\r\n乙正文\r\n"
     let (document, controller, web) = try await loadedEditor(initialText: raw)
+    document.attachSidebarEditor(controller)
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
     menus.install(in: mainMenu, editMenu: NSMenu())
