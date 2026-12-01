@@ -369,6 +369,546 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testShiftedFormatMenuShortcutsMatchAppKitKeyEvents() throws {
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let recorder = EditorMenuShortcutRecorder()
+    for item in format.items where !item.isSeparatorItem {
+      item.target = recorder
+      item.action = #selector(EditorMenuShortcutRecorder.record(_:))
+    }
+    let shortcuts: [(String, UInt16, BridgeEditorCommand)] = [
+      ("X", 7, .formatStrike), ("&", 26, .formatOrderedList), ("*", 28, .formatBulletList),
+      (">", 47, .formatQuote),
+    ]
+    for (character, keyCode, command) in shortcuts {
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+          timestamp: 0, windowNumber: 0, context: nil, characters: character,
+          charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode))
+      XCTAssertTrue(format.performKeyEquivalent(with: event))
+      XCTAssertEqual(recorder.commands.last, command.rawValue)
+    }
+  }
+
+  @MainActor
+  func testInsertMenuShortcutsDispatchOnce() throws {
+    _ = NSApplication.shared
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let recorder = EditorMenuShortcutRecorder()
+    let shortcuts: [(String, String, String, UInt16, NSEvent.ModifierFlags, BridgeEditorCommand)] =
+      [
+        ("表格", "†", "t", 17, [.command, .option], .insertTable),
+        ("图片…", "I", "I", 34, [.command, .shift], .insertImage),
+        ("链接…", "k", "k", 40, [.command], .insertLink),
+        ("代码块", "ç", "c", 8, [.command, .option], .insertCodeBlock),
+      ]
+    XCTAssertEqual(insert.items.map(\.title), shortcuts.map { $0.0 })
+    for item in insert.items {
+      XCTAssertNil(item.target)
+      XCTAssertEqual(item.action, #selector(EditorViewController.inkoraEditorAction(_:)))
+      item.target = recorder
+      item.action = #selector(EditorMenuShortcutRecorder.record(_:))
+    }
+    for (title, character, unmodified, keyCode, modifiers, command) in shortcuts {
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: modifiers,
+          timestamp: 0, windowNumber: 0, context: nil, characters: character,
+          charactersIgnoringModifiers: unmodified, isARepeat: false, keyCode: keyCode))
+      let count = recorder.commands.count
+      XCTAssertTrue(insert.performKeyEquivalent(with: event), title)
+      XCTAssertEqual(Array(recorder.commands.dropFirst(count)), [command.rawValue])
+    }
+  }
+
+  @MainActor
+  func testNativeInsertMenuPreservesSelectionAndSavedMarkdownBytes() async throws {
+    let type = "net.daringfireball.markdown"
+    let suffix = "\r\n\r\n__保留__  \n"
+    let raw = "前😀中文后\r\n\r\n代码" + suffix
+    let linked = "前😀[中文](./target)后\r\n\r\n"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    var snapshotController: EditorViewController?
+    let document = InkoraDocument(snapshotRequester: { completion in
+      snapshotController!.requestSnapshot(completion: completion)
+    })
+    try document.read(from: bom + Data(raw.utf8), ofType: type)
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    snapshotController = controller
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let link = try XCTUnwrap(insert.item(withTitle: "链接…"))
+    let code = try XCTUnwrap(insert.item(withTitle: "代码块"))
+    let table = try XCTUnwrap(insert.item(withTitle: "表格"))
+    let image = try XCTUnwrap(insert.item(withTitle: "图片…"))
+    XCTAssertFalse(controller.validateUserInterfaceItem(link))
+    XCTAssertFalse(controller.validateUserInterfaceItem(code))
+
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    let initial = try await waitForSnapshot(from: controller)
+    try await waitForEditorCommand(.insertTable, enabled: true, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(image))
+    controller.inkoraEditorAction(table)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.inkora-table-size-dialog[open]')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.table-size-actions button[type=button]').click()")
+
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      const text = editor.querySelector('p').firstChild;
+      getSelection().setBaseAndExtent(text, 5, text, 3);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    let linkFocused = "document.activeElement?.classList.contains('link-editor-href')"
+    try await waitForEditorCommand(.insertLink, enabled: true, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(link))
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel').click()")
+    let restored = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const selection = getSelection();
+        return document.activeElement.id === 'editor' && selection.anchorOffset === 5 &&
+          selection.focusOffset === 3 && selection.getRangeAt(0).cloneContents().textContent === '中文';
+      })()
+      """)
+    XCTAssertEqual(restored as? Bool, true)
+    let cancelled = try await requestSnapshot(from: controller)
+    XCTAssertEqual(cancelled.text, raw)
+    XCTAssertEqual(cancelled.revision, initial.revision)
+
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.link-editor-href').value = './target';
+      document.querySelector('.link-editor-save').click();
+      """)
+    _ = try await waitForJavaScriptValue(in: web, script: "!!document.querySelector('#editor a')") {
+      $0 as? Bool == true
+    }
+    let created = try await requestSnapshot(from: controller)
+    XCTAssertEqual(created.text, linked + "代码" + suffix)
+    XCTAssertEqual(created.revision, initial.revision + 1)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const text = document.querySelectorAll('#editor p')[1].firstChild;
+        getSelection().setBaseAndExtent(text, 2, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    try await waitForEditorCommand(.insertCodeBlock, enabled: true, in: controller)
+    controller.inkoraEditorAction(code)
+    let fenceVisible = "document.querySelector('#editor pre code')?.textContent === '代码'"
+    _ = try await waitForJavaScriptValue(in: web, script: fenceVisible) { $0 as? Bool == true }
+    let fenced = try await requestSnapshot(from: controller)
+    XCTAssertEqual(fenced.text, linked + "```\r\n代码\r\n```" + suffix)
+    XCTAssertEqual(fenced.revision, initial.revision + 2)
+    try await waitForEditorCommand(.insertLink, enabled: false, in: controller)
+    try await waitForEditorCommand(.insertCodeBlock, enabled: false, in: controller)
+
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.text, created.text)
+    controller.inkoraRedo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: fenceVisible) { $0 as? Bool == true }
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, fenced.text)
+    XCTAssertEqual(redone.revision, initial.revision + 4)
+    let inserted = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const selection = getSelection();
+        selection.collapse(selection.anchorNode, selection.anchorOffset);
+        return document.execCommand('insertText', false, '新');
+      })()
+      """)
+    XCTAssertEqual(inserted as? Bool, true)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor pre code')?.textContent === '代码新'"
+    ) { $0 as? Bool == true }
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("insert-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveAsOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let saved = try Data(contentsOf: url)
+    XCTAssertEqual(saved, bom + Data((linked + "```\r\n代码新\r\n```" + suffix).utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), saved)
+    reopened.close()
+  }
+
+  @MainActor
+  func testNativeInsertMenuEditsImageLinkAndReopensExactMarkdown() async throws {
+    let type = "net.daringfireball.markdown"
+    let suffix = "\r\n\r\n~~~~~swift\r\nlet x = 1\r\n~~~~~\r\n\r\n__保留__  \n"
+    let raw = "[![pic](./picture.png)](./old)" + suffix
+    let expected = "[![pic](./picture.png)](./new)" + suffix
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let url = scratch.appendingPathComponent("image-link.md")
+    try (bom + Data(raw.utf8)).write(to: url)
+    var snapshotController: EditorViewController?
+    let document = InkoraDocument(snapshotRequester: { completion in
+      snapshotController!.requestSnapshot(completion: completion)
+    })
+    document.configureRecovery(
+      store: RecoveryStore(directory: scratch.appendingPathComponent("Recovery")))
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    snapshotController = controller
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    let initial = try await waitForSnapshot(from: controller)
+
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let link = try XCTUnwrap(insert.item(withTitle: "链接…"))
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        const paragraph = editor.querySelector('p');
+        editor.focus();
+        getSelection().setBaseAndExtent(paragraph, 1, paragraph, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    let linkFocused =
+      "document.activeElement?.matches('.link-editor-href') && document.activeElement.value === './old'"
+    try await waitForEditorCommand(.insertLink, enabled: true, in: controller)
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel').click()")
+    let restored = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        const selection = getSelection();
+        const direction = document.createRange();
+        direction.setStart(selection.anchorNode, selection.anchorOffset);
+        direction.setEnd(selection.focusNode, selection.focusOffset);
+        return document.activeElement === editor && direction.collapsed &&
+          !!selection.getRangeAt(0).cloneContents().querySelector('.image-node');
+      })()
+      """)
+    XCTAssertEqual(restored as? Bool, true)
+    let cancelled = try await requestSnapshot(from: controller)
+    XCTAssertEqual(cancelled.text, raw)
+    XCTAssertEqual(cancelled.revision, initial.revision)
+
+    controller.inkoraEditorAction(link)
+    _ = try await waitForJavaScriptValue(in: web, script: linkFocused) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.link-editor-href').value = './new';
+      document.querySelector('.link-editor-save').click();
+      """)
+    let edited = try await requestSnapshot(from: controller)
+    XCTAssertEqual(edited.text, expected)
+    XCTAssertEqual(edited.revision, initial.revision + 1)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.text, raw)
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, expected)
+
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let saved = try Data(contentsOf: url)
+    XCTAssertEqual(saved, bom + Data(expected.utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), saved)
+    reopened.close()
+  }
+
+  @MainActor
+  func testNativeFormatMenuPreservesReverseSelectionHistoryAndSavedBytes() async throws {
+    let type = "net.daringfireball.markdown"
+    let suffix = "\r\n__保留__  \n"
+    let original = "中文正文\r\n" + suffix
+    let boldText = "**中文**正文\r\n" + suffix
+    let expected = "## **中文新**正文\r\n" + suffix
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    var snapshotController: EditorViewController?
+    let document = InkoraDocument(snapshotRequester: { completion in
+      snapshotController!.requestSnapshot(completion: completion)
+    })
+    try document.read(from: bom + Data(original.utf8), ofType: type)
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    snapshotController = controller
+    controller.loadViewIfNeeded()
+    let webView = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let (otherDocument, otherController, _) = try await loadedEditor(initialText: "其他文档\n")
+    let before = document.bridgeRevision
+    let otherRevision = otherDocument.bridgeRevision
+
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    XCTAssertEqual(
+      format.items.filter { !$0.isSeparatorItem }.map(\.title),
+      [
+        "粗体", "斜体", "删除线", "行内代码", "正文", "一级标题", "二级标题", "三级标题",
+        "四级标题", "五级标题", "六级标题", "有序列表", "无序列表", "引用",
+      ])
+    let bold = try XCTUnwrap(format.item(withTitle: "粗体"))
+    let heading = try XCTUnwrap(format.item(withTitle: "二级标题"))
+    XCTAssertNil(bold.target)
+    XCTAssertNil(heading.target)
+    XCTAssertEqual(bold.keyEquivalent, "b")
+    XCTAssertEqual(bold.keyEquivalentModifierMask, [.command])
+    XCTAssertEqual(heading.keyEquivalent, "2")
+    XCTAssertEqual(heading.keyEquivalentModifierMask, [.command, .option])
+
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const view = document.querySelector('#editor');
+        view.focus();
+        const text = view.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, 2, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(bold))
+    controller.inkoraEditorAction(bold)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!!document.querySelector('#editor strong')"
+    ) {
+      $0 as? Bool == true
+    }
+    let formatted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(formatted.text, boldText)
+    XCTAssertEqual(formatted.revision, before + 1)
+    let reverseSelection = """
+      (() => {
+        const selection = getSelection();
+        const range = document.createRange();
+        range.setStart(selection.anchorNode, selection.anchorOffset);
+        range.setEnd(selection.focusNode, selection.focusOffset);
+        return range.collapsed && selection.getRangeAt(0).cloneContents().textContent === '中文';
+      })()
+      """
+    let reverse = try await webView.evaluateJavaScript(reverseSelection)
+    XCTAssertEqual(reverse as? Bool, true)
+
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.text, original)
+    XCTAssertEqual(undone.revision, before + 2)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, boldText)
+    XCTAssertEqual(redone.revision, before + 3)
+
+    let restoredSelection = try await webView.evaluateJavaScript(reverseSelection)
+    XCTAssertEqual(restoredSelection as? Bool, true)
+    let inserted = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const selection = getSelection();
+        selection.collapse(selection.anchorNode, selection.anchorOffset);
+        return document.execCommand('insertText', false, '新');
+      })()
+      """)
+    XCTAssertEqual(inserted as? Bool, true)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelector('#editor p')?.textContent === '中文新正文'"
+    ) { $0 as? Bool == true }
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(heading))
+    controller.inkoraEditorAction(heading)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelector('#editor h2')?.textContent === '中文新正文'"
+    ) { $0 as? Bool == true }
+    let final = try await requestSnapshot(from: controller)
+    XCTAssertEqual(final.text, expected)
+    XCTAssertEqual(final.revision, before + 5)
+    let other = try await requestSnapshot(from: otherController)
+    XCTAssertEqual(other.text, "其他文档\n")
+    XCTAssertEqual(other.revision, otherRevision)
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("formats-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveAsOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let saved = try Data(contentsOf: url)
+    XCTAssertEqual(saved, bom + Data(expected.utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), saved)
+    reopened.close()
+  }
+
+  @MainActor
+  func testFormatMenuClearsProofAfterMovingToAnUnsupportedSelection() async throws {
+    let (document, controller, webView) = try await loadedEditor(initialText: "a\nb\n")
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let code = try XCTUnwrap(format.item(withTitle: "行内代码"))
+
+    try await selectFirstParagraph(in: webView, anchor: 1, head: 0)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(code))
+    try await selectFirstParagraph(in: webView, anchor: 2, head: 1)
+    try await waitForEditorCommand(.formatInlineCode, enabled: false, in: controller)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(code))
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, document.text)
+  }
+
+  @MainActor
+  func testScopedMenuQueriesAndActionsOnLargeChineseDocuments() async throws {
+    let mainMenu = NSMenu()
+    let edit = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: edit)
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let find = try XCTUnwrap(edit.item(withTitle: "查找…"))
+    let table = try XCTUnwrap(insert.item(withTitle: "表格"))
+    let bold = try XCTUnwrap(format.item(withTitle: "粗体"))
+    for bytes in [251_600, 370_000] {
+      let paragraph = String(repeating: "中文原文编辑格式", count: 4) + "\r\n\r\n"
+      let raw = String(repeating: paragraph, count: bytes / 100)
+      XCTAssertEqual(raw.utf8.count, bytes)
+      let (document, controller, webView) = try await loadedEditor(initialText: raw)
+      XCTAssertNil(webView.window)
+      let revision = document.bridgeRevision
+
+      @MainActor
+      func timed(_ name: String, _ action: () async throws -> Void) async rethrows {
+        let start = ContinuousClock.now
+        try await action()
+        let elapsed = start.duration(to: .now)
+        print("Format query \(bytes) B \(name) \(elapsed)")
+        XCTAssertLessThan(elapsed, .seconds(5), "\(name) \(bytes) B")
+      }
+
+      try await selectFirstParagraph(in: webView, anchor: 6, head: 2)
+      try await timed("find") {
+        await refreshMenu(edit, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(find))
+        XCTAssertFalse(controller.validateUserInterfaceItem(bold))
+        controller.inkoraEditorAction(find)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "document.activeElement.matches('.search-panel-query')"
+        ) { $0 as? Bool == true }
+      }
+      _ = try await webView.evaluateJavaScript(
+        "document.querySelector('.search-panel-close').click()")
+
+      try await selectFirstParagraph(in: webView, anchor: 9, head: 5)
+      try await timed("insert table dialog") {
+        await refreshMenu(insert, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(table))
+        XCTAssertFalse(controller.validateUserInterfaceItem(bold))
+        controller.inkoraEditorAction(table)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "!!document.querySelector('.inkora-table-size-dialog')"
+        ) { $0 as? Bool == true }
+      }
+      _ = try await webView.evaluateJavaScript(
+        "document.querySelector('.inkora-table-size-dialog').dispatchEvent(new Event('cancel', {cancelable: true}))"
+      )
+      XCTAssertEqual(document.bridgeRevision, revision)
+
+      try await selectFirstParagraph(in: webView, anchor: 6, head: 2)
+      await timed("format menu") {
+        await refreshMenu(format, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(bold))
+      }
+      try await timed("bold") {
+        controller.inkoraEditorAction(bold)
+        _ = try await waitForJavaScriptValue(
+          in: webView, script: "document.querySelector('#editor strong')?.textContent === '原文编辑'"
+        ) { $0 as? Bool == true }
+      }
+      let committed = try await requestSnapshot(from: controller)
+      XCTAssertEqual(committed.revision, revision + 1)
+      XCTAssertEqual(committed.text, String(raw.prefix(2)) + "**原文编辑**" + String(raw.dropFirst(6)))
+    }
+  }
+
+  @MainActor
+  private func refreshMenu(
+    _ menu: NSMenu, using menus: EditorCommandMenus, in controller: EditorViewController
+  ) async {
+    await withCheckedContinuation { continuation in
+      menus.refreshCommands(in: menu, using: controller) { continuation.resume() }
+    }
+  }
+
+  @MainActor
+  private func selectFirstParagraph(in webView: WKWebView, anchor: Int, head: Int) async throws {
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const view = document.querySelector('#editor'); view.focus();
+        const text = view.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, \(anchor), text, \(head));
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+  }
+
+  @MainActor
   func testNativePresentationMenusReachOnlyTheirDocumentAndPreserveSnapshot() async throws {
     let raw = "\u{FEFF}# 标题\r\n\r\n正文。\r\n"
     let first = InkoraDocument()
@@ -523,6 +1063,212 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(otherSnapshot, "其他文档\n")
     XCTAssertEqual(first.bridgeRevision, revision)
     XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+  }
+
+  @MainActor
+  func testEditMenuOpensAndRefocusesReplaceInTheTargetDocument() async throws {
+    let raw = "# 保留标题\r\n\r\n正文\n"
+    let (document, controller, webView) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherController, otherView) = try await loadedEditor(initialText: "另一个文档\n")
+    let app = NSApplication.shared
+    let mainMenu = NSMenu()
+    let editMenu = NSMenu(title: "Edit")
+    let editItem = mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+    editItem.submenu = editMenu
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: mainMenu, editMenu: editMenu)
+
+    defer {
+      otherDocument.close()
+      document.close()
+    }
+    webView.setFrameSize(NSSize(width: 900, height: 650))
+    otherView.setFrameSize(NSSize(width: 900, height: 650))
+
+    let findItem = try XCTUnwrap(editMenu.item(withTitle: "查找…"))
+    XCTAssertNil(findItem.target)
+    try await waitForEditorCommand(.find, enabled: true, in: controller)
+    // Supply the document responder in the hostless test and let AppKit match ⌘F.
+    findItem.target = controller
+    let commandF = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+        windowNumber: 0, context: nil, characters: "f",
+        charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+    XCTAssertTrue(mainMenu.performKeyEquivalent(with: commandF))
+    let focusedMode = """
+      (() => {
+        const panels = document.querySelectorAll('.search-panel:not([hidden])');
+        if (panels.length !== 1 || document.activeElement !== panels[0].querySelector('.search-panel-query')) {
+          return null;
+        }
+        return panels[0].querySelector('.search-panel-mode').value;
+      })()
+      """
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "find"
+    }
+
+    let replaceItem = try XCTUnwrap(editMenu.item(withTitle: "替换…"))
+    let replaceAction = try XCTUnwrap(replaceItem.action)
+    XCTAssertNil(replaceItem.target)
+    XCTAssertEqual(replaceItem.keyEquivalent, "")
+    editMenu.update()
+    XCTAssertFalse(replaceItem.isEnabled)
+    XCTAssertTrue(controller.validateUserInterfaceItem(replaceItem))
+    let revision = document.bridgeRevision
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+
+    // Repeat from Replace with focus on the other input and retain the same panel and values.
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const replacement = document.querySelector('.search-panel-replacement');
+        replacement.value = 'beta';
+        replacement.dispatchEvent(new Event('input', {bubbles:true}));
+        replacement.focus();
+      })()
+      """)
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    let replacement = try await webView.evaluateJavaScript(
+      "document.querySelector('.search-panel-replacement').value")
+    XCTAssertEqual(replacement as? String, "beta")
+    XCTAssertTrue(mainMenu.performKeyEquivalent(with: commandF))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "find"
+    }
+    let closePanel = "document.querySelector('.search-panel-close').click()"
+    let panelHidden = "document.querySelector('.search-panel').hidden"
+    _ = try await webView.evaluateJavaScript(closePanel)
+    let firstPanelHidden = try await webView.evaluateJavaScript(panelHidden)
+    XCTAssertEqual(firstPanelHidden as? Bool, true)
+
+    try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+    controller.performEditorCommand(.sourceMode)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!!document.querySelector('textarea#editor')"
+    ) {
+      $0 as? Bool == true
+    }
+    _ = try await webView.evaluateJavaScript(
+      "document.querySelector('textarea#editor').setSelectionRange(2, 6, 'backward')")
+    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    _ = try await webView.evaluateJavaScript(closePanel)
+    let selection = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        const area = document.querySelector('textarea#editor');
+        return area.selectionStart === 2 && area.selectionEnd === 6 && area.selectionDirection === 'backward';
+      })()
+      """)
+    XCTAssertEqual(selection as? Bool, true)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision)
+    try await waitForEditorCommand(.undo, enabled: false, in: controller)
+
+    XCTAssertTrue(otherController.validateUserInterfaceItem(replaceItem))
+    XCTAssertTrue(app.sendAction(replaceAction, to: otherController, from: replaceItem))
+    _ = try await waitForJavaScriptValue(in: otherView, script: focusedMode) {
+      $0 as? String == "replace"
+    }
+    let inactivePanelHidden = try await webView.evaluateJavaScript(panelHidden)
+    XCTAssertEqual(inactivePanelHidden as? Bool, true)
+  }
+
+  @MainActor
+  func testEditMenuReplacementUsesDocumentHistoryAndSave() async throws {
+    let markdownType = "net.daringfireball.markdown"
+    let bom = "\u{FEFF}"
+    let raw = "# 保留标题\r\n\r\nalpha alpha alpha\n"
+    let afterOne = "# 保留标题\r\n\r\nalpha beta alpha\n"
+    let afterAll = "# 保留标题\r\n\r\nbeta beta beta\n"
+    var controller: EditorViewController!
+    let document = InkoraDocument(snapshotRequester: { controller.requestSnapshot(completion: $0) })
+    defer { document.close() }
+    try document.read(from: Data((bom + raw).utf8), ofType: markdownType)
+    controller = EditorViewController(document: document, resourceBundle: Bundle(for: Self.self))
+    controller.loadViewIfNeeded()
+    let webView = try XCTUnwrap(controller.view as? WKWebView)
+    let original = try await waitForSnapshot(from: controller)
+    XCTAssertEqual(original.text, raw)
+
+    let menu = NSMenu()
+    let commandMenus = EditorCommandMenus()
+    commandMenus.install(in: NSMenu(), editMenu: menu)
+    let item = try XCTUnwrap(menu.item(withTitle: "替换…"))
+    try await waitForEditorCommand(.showReplace, enabled: true, in: controller)
+    let action = try XCTUnwrap(item.action)
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "!document.querySelector('.search-panel-replacement-controls').hidden"
+    ) { $0 as? Bool == true }
+    _ = try await webView.evaluateJavaScript(
+      """
+      (() => {
+        for (const [selector, text] of [['query', 'alpha'], ['replacement', 'beta']]) {
+          const input = document.querySelector(`.search-panel-${selector}`);
+          input.value = text;
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+      })()
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelectorAll('.search-panel-match-button').length"
+    ) { $0 as? Int == 3 }
+    _ = try await webView.evaluateJavaScript(
+      """
+      document.querySelectorAll('.search-panel-match-button')[1].click();
+      document.querySelector('.search-panel-replace-selected').click();
+      """)
+    let single = try await requestSnapshot(from: controller)
+    XCTAssertEqual(single.text, afterOne)
+    XCTAssertEqual(single.revision, original.revision + 1)
+    _ = try await waitForJavaScriptValue(
+      in: webView, script: "document.querySelectorAll('.search-panel-match-button').length"
+    ) { $0 as? Int == 2 }
+    _ = try await webView.evaluateJavaScript(
+      """
+      document.querySelector('.search-panel-replace-all').click();
+      document.querySelector('.search-panel-close').click();
+      """)
+    let all = try await requestSnapshot(from: controller)
+    XCTAssertEqual(all.text, afterAll)
+    XCTAssertEqual(all.revision, original.revision + 2)
+
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.performEditorCommand(.undo)
+    let undone = try await requestText(from: controller)
+    XCTAssertEqual(undone, afterOne)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    controller.performEditorCommand(.redo)
+    let redone = try await requestText(from: controller)
+    XCTAssertEqual(redone, afterAll)
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("替换.md")
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: markdownType, for: .saveAsOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let expectedBytes = Data((bom + afterAll).utf8)
+    XCTAssertEqual(try Data(contentsOf: url), expectedBytes)
+    let reopened = InkoraDocument()
+    defer { reopened.close() }
+    try reopened.read(from: url, ofType: markdownType)
+    XCTAssertEqual(try reopened.data(ofType: markdownType), expectedBytes)
   }
 
   @MainActor
@@ -1101,6 +1847,49 @@ final class EditorWebViewTests: XCTestCase {
       )
     )
     XCTAssertEqual(completions, ["undo", "redo"])
+  }
+
+  @MainActor
+  func testQueuedFormatRejectsChangedRevisionOrFocusBeforeSending() throws {
+    for revisionAfterUndo in [0, 1] {
+      let delegate = RecordingBridgeDelegate()
+      var scripts: [String] = []
+      let bridge = EditorBridge(
+        delegate: delegate,
+        evaluator: { script, completion in
+          scripts.append(script)
+          completion(nil)
+        })
+      bridge.loadDocument(documentID: "format-doc", revision: 0, text: "中文")
+      bridge.receiveEditorEvent(readyEvent())
+      bridge.receiveEditorEvent(
+        stateEvent(documentID: "format-doc", revision: 0, canUndo: true, canRedo: false))
+      bridge.executeEditorCommand(.undo)
+      let undo = try XCTUnwrap(
+        try scripts.compactMap(decodeBridgeCommand).first {
+          $0.type == .executeCommand
+        })
+      var hasFocus = true
+      var formatError: Error?
+      bridge.executeSelectionCommand(
+        .formatBold,
+        at: BridgeEditorState(
+          documentID: "format-doc", revision: 0, dirty: false, canUndo: true, canRedo: false,
+          selectionAnchor: 2, selectionHead: 0),
+        isCurrent: { hasFocus }, completion: { formatError = $0 })
+      // Reject loss of focus at the same revision and loss of revision with focus retained.
+      hasFocus = revisionAfterUndo != 0
+      bridge.receiveEditorEvent(
+        stateEvent(
+          requestID: undo.requestID, documentID: "format-doc", revision: revisionAfterUndo,
+          canUndo: false, canRedo: true))
+      guard case .staleRevision? = formatError as? EditorBridgeError else {
+        XCTFail("Expected stale format request to be rejected")
+        return
+      }
+      XCTAssertEqual(
+        try scripts.compactMap(decodeBridgeCommand).filter { $0.type == .executeCommand }, [undo])
+    }
   }
 
   @MainActor
@@ -2286,6 +3075,14 @@ final class EditorWebViewTests: XCTestCase {
       return editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent;
     })()
     """
+  }
+}
+
+private final class EditorMenuShortcutRecorder: NSObject {
+  private(set) var commands: [String] = []
+
+  @objc func record(_ item: NSMenuItem) {
+    if let command = item.representedObject as? String { commands.append(command) }
   }
 }
 

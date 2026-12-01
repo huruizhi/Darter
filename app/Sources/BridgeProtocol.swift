@@ -31,10 +31,29 @@ enum BridgeEditorCommand: String, Codable {
   case undo
   case redo
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
-  case insertTable, insertImage, find, toggleOutline
+  case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
+  case insertLink, insertCodeBlock
+  case formatBold, formatItalic, formatStrike, formatInlineCode
+  case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
+    formatHeading5, formatHeading6
+  case formatOrderedList, formatBulletList, formatQuote
 
   var isHistory: Bool { self == .undo || self == .redo }
+  var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
+  var requiresEditorCommandFocus: Bool {
+    self == .insertLink || self == .insertCodeBlock || isVisualFormat
+  }
+
+  var isVisualFormat: Bool {
+    switch self {
+    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .formatParagraph,
+      .formatHeading1, .formatHeading2, .formatHeading3, .formatHeading4, .formatHeading5,
+      .formatHeading6, .formatOrderedList, .formatBulletList, .formatQuote:
+      true
+    default: false
+    }
+  }
 }
 
 enum BridgeEditorViewMode: String, Codable {
@@ -158,6 +177,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let rewrites: [BridgeImageRewrite]?
   let loadRequestID: String?
   let observeCommands: Bool?
+  let verifyFormats: Bool?
 
   init(
     protocolVersion: Int,
@@ -178,7 +198,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     imageOwnership: BridgeImageOwnershipProof? = nil,
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
-    observeCommands: Bool? = nil, loadRequestID: String? = nil
+    observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -200,6 +220,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.rewrites = rewrites
     self.observeCommands = observeCommands
     self.loadRequestID = loadRequestID
+    self.verifyFormats = verifyFormats
   }
 
   static func loadDocument(
@@ -299,7 +320,9 @@ struct BridgeNativeCommand: Codable, Equatable {
     )
   }
 
-  static func queryState(requestID: String, observeCommands: Bool = false) -> Self {
+  static func queryState(
+    requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false
+  ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
       type: .queryState,
@@ -316,7 +339,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: nil,
       descriptors: nil,
       rewrites: nil,
-      observeCommands: observeCommands ? true : nil
+      observeCommands: observeCommands ? true : nil,
+      verifyFormats: verifyFormats ? true : nil
     )
   }
 
@@ -429,8 +453,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .executeCommand:
       try validateDocumentRevision()
-      guard command != nil else { throw BridgeProtocolValidationError.missingField("command") }
-      if command == .insertTable {
+      guard let command else { throw BridgeProtocolValidationError.missingField("command") }
+      if command.bindsSelection {
         guard let selectionAnchor, let selectionHead,
           selectionAnchor >= 0, selectionAnchor <= BridgeProtocolV1.maxSafeRevision,
           selectionHead >= 0, selectionHead <= BridgeProtocolV1.maxSafeRevision

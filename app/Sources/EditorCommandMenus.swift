@@ -4,14 +4,22 @@ final class EditorViewMenu: NSMenu {}
 
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
+  private weak var formatMenu: NSMenu?
+
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
     addEditorAction("查找…", .find, to: editMenu, key: "f")
+    addEditorAction("替换…", .showReplace, to: editMenu)
     editMenu.delegate = self
+
+    installFormatMenu(in: mainMenu)
 
     let insertMenu = NSMenu(title: "插入")
     addEditorAction("表格", .insertTable, to: insertMenu, key: "t", modifiers: [.command, .option])
-    addEditorAction("图片…", .insertImage, to: insertMenu, key: "i", modifiers: [.command, .shift])
+    addEditorAction("图片…", .insertImage, to: insertMenu, key: "I", modifiers: [.command, .shift])
+    addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
+    addEditorAction(
+      "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
     insertItem.submenu = insertMenu
     insertMenu.delegate = self
@@ -42,6 +50,33 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     viewMenu.delegate = self
     mainMenu.addItem(viewItem)
 
+  }
+
+  private func installFormatMenu(in mainMenu: NSMenu) {
+    let menu = NSMenu(title: "格式")
+    addEditorAction("粗体", .formatBold, to: menu, key: "b")
+    addEditorAction("斜体", .formatItalic, to: menu, key: "i")
+    // AppKit matches the shifted characters produced by these key equivalents.
+    addEditorAction("删除线", .formatStrike, to: menu, key: "X", modifiers: [.command, .shift])
+    addEditorAction("行内代码", .formatInlineCode, to: menu, key: "e")
+    menu.addItem(.separator())
+    let textStyles: [(String, BridgeEditorCommand)] = [
+      ("正文", .formatParagraph), ("一级标题", .formatHeading1), ("二级标题", .formatHeading2),
+      ("三级标题", .formatHeading3), ("四级标题", .formatHeading4), ("五级标题", .formatHeading5),
+      ("六级标题", .formatHeading6),
+    ]
+    for (key, (title, command)) in textStyles.enumerated() {
+      addEditorAction(title, command, to: menu, key: String(key), modifiers: [.command, .option])
+    }
+    menu.addItem(.separator())
+    addEditorAction("有序列表", .formatOrderedList, to: menu, key: "&", modifiers: [.command, .shift])
+    addEditorAction("无序列表", .formatBulletList, to: menu, key: "*", modifiers: [.command, .shift])
+    addEditorAction("引用", .formatQuote, to: menu, key: ">", modifiers: [.command, .shift])
+    let item = NSMenuItem(title: "格式", action: nil, keyEquivalent: "")
+    item.submenu = menu
+    formatMenu = menu
+    menu.delegate = self
+    mainMenu.addItem(item)
   }
 
   private func addEditorAction(
@@ -75,7 +110,16 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
         forAction: #selector(EditorViewController.inkoraEditorAction(_:))) as? EditorViewController,
       !(menu is EditorViewMenu) || controller.isViewMenuTarget
     else { return }
-    controller.refreshEditorCommands { [weak menu] in menu?.update() }
+    refreshCommands(in: menu, using: controller)
+  }
+
+  func refreshCommands(
+    in menu: NSMenu, using controller: EditorViewController, completion: @escaping () -> Void = {}
+  ) {
+    controller.refreshEditorCommands(verifyFormats: menu === formatMenu) { [weak menu] in
+      menu?.update()
+      completion()
+    }
   }
 
 }

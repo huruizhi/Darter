@@ -471,12 +471,13 @@ function matchingStructuralPlan(
   target: PMNode,
   candidates: Array<{ patches: NativePatch[]; description: string }>,
   listLayout = false,
+  parseCandidate = parse,
 ): LegacyNativePlan | null {
   const matches = candidates.map(candidate => ({
     ...candidate,
     raw: applyNativePatches(source, candidate.patches),
   })).filter(candidate => {
-    try { const parsed = parse(candidate.raw); return parsed.doc.eq(target) || (listLayout && !parsed.issues.length && sameListContent(parsed.doc, target)); } catch { return false; }
+    try { const parsed = parseCandidate(candidate.raw); return parsed.doc.eq(target) || (listLayout && !parsed.issues.length && sameListContent(parsed.doc, target)); } catch { return false; }
   });
   const unique = matches.filter((candidate, index, all) =>
     all.findIndex(value => value.raw === candidate.raw) === index);
@@ -495,6 +496,7 @@ function structuralPlan(
   ranges: readonly NativeRange[],
   position: SourcePosition,
   fallbackEol: '\r\n' | '\n',
+  parseCandidate: typeof parse,
 ): NativePlan | null {
   if (!tr.steps.some(step => step.toJSON().stepType === 'replaceAround')) return null;
   const selected = ranges.filter(range => {
@@ -510,6 +512,27 @@ function structuralPlan(
   const eol = eolForLine(source, from, fallbackEol);
   const candidates: Array<{ patches: NativePatch[]; description: string }> = [];
   const add = (patches: NativePatch[], description: string) => candidates.push({ patches, description });
+
+  const targetPosition = active.length === 1 ? tr.mapping.map(active[0].pos, -1) : -1;
+  const targetTop = targetPosition >= 0 ? tr.doc.nodeAt(targetPosition) : null;
+  // 单一顶层段落变为同位置的标题或容器时，目标节点已确定原文前缀的种类。
+  // 候选仍须整文重解析并精确匹配，复杂结构继续用通用规划。
+  if (active.length === 1 && active[0].kind === 'paragraph' &&
+      state.doc.childCount === tr.doc.childCount && targetTop) {
+    const kind = targetTop.type.name;
+    if (kind === 'heading') {
+      add([{ from, to: from, insert: '#'.repeat(targetTop.attrs.level) + ' ' }], 'paragraph to heading');
+    } else if (kind === 'blockquote' || kind === 'bullet_list' || kind === 'ordered_list') {
+      add(lineStarts(source, from, to).map((start, index) => ({
+        from: start, to: start, insert: kind === 'blockquote' ? '> ' : kind === 'bullet_list' ? '- ' : (index + 1) + '. ',
+      })), 'wrap paragraph');
+    }
+    if (candidates.length) {
+      const plan = matchingStructuralPlan(source, tr.doc, candidates, false, parseCandidate);
+      if (plan) return plan;
+      candidates.length = 0;
+    }
+  }
 
   for (let level = 1; level <= 6; level++) add([{ from, to: from, insert: `${'#'.repeat(level)} ` }], 'paragraph to heading');
   const atx = /^( {0,3}#{1,6})(?:[\t ]+|$)/.exec(raw);
@@ -541,10 +564,6 @@ function structuralPlan(
     }
   }
 
-  const targetPosition = active.length === 1
-    ? tr.mapping.map(active[0].pos, -1)
-    : -1;
-  const targetTop = targetPosition >= 0 ? tr.doc.nodeAt(targetPosition) : null;
   if (active.length === 1 && targetTop?.type.name === 'code_block') {
     const language = targetTop.attrs.language ? String(targetTop.attrs.language) : '';
     const preferredFence = String(targetTop.attrs.fence || '```');
@@ -569,7 +588,7 @@ function structuralPlan(
       { from, to: openingEnd, insert: '' },
     ], 'code block to paragraph');
   }
-  return matchingStructuralPlan(source, tr.doc, candidates);
+  return matchingStructuralPlan(source, tr.doc, candidates, false, parseCandidate);
 }
 
 function codeExitPlan(
@@ -1154,6 +1173,7 @@ export function planNativeTransaction(
   fallbackEol: '\r\n' | '\n' = '\n',
   ledger?: SourceLedger,
   rawCaret?: number,
+  parseCandidate: typeof parse = parse,
 ): NativePlan {
   if (!tr.docChanged) throw Error('原生补丁规划器只接受文档事务');
   const heading = planHeadingStartEdit({ source, state, transaction: tr, ranges, position, fallbackEol, ledger });
@@ -1203,7 +1223,7 @@ export function planNativeTransaction(
       ? state.doc.textBetween(step.from, step.to) : '';
     const deletesOwnedSpaces = /^ +$/.test(deletedText) &&
       source.slice(position(step.from, 'from'), position(step.to, 'to')) === deletedText;
-    if (!deletesOwnedSpaces && parse(source).doc.eq(tr.doc)) {
+    if (!deletesOwnedSpaces && parseCandidate(source).doc.eq(tr.doc)) {
       return { patches: [], candidate: source, kind: 'projection-sync' };
     }
   } catch {
@@ -1245,7 +1265,7 @@ export function planNativeTransaction(
   if (mark) return mark;
   const attrs = attrPlan(source, state, tr, ranges);
   if (attrs) return attrs;
-  const structure = structuralPlan(source, state, tr, ranges, position, fallbackEol);
+  const structure = structuralPlan(source, state, tr, ranges, position, fallbackEol, parseCandidate);
   if (structure) return structure;
 
   const codeExit = codeExitPlan(source, state, tr, ranges, fallbackEol);

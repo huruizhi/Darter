@@ -1,8 +1,10 @@
 import {
   BRIDGE_PROTOCOL_VERSION,
+  commandBindsSelection,
   decodeNativeCommand,
   EditorProtocolSession,
   encodeEditorMessage,
+  isVisualFormatCommand,
   recoveryActionFor,
   type EditorMessage,
   type EditorCommand,
@@ -327,37 +329,48 @@ function updateModeControls(): void {
       : mode === "source" ? "源码模式" : "";
 }
 
-function availableEditorCommands(): EditorCommand[] {
+function editorCommandsBlocked(current: EditorRuntime): boolean {
+  return current.composing || searchPanel.isInputComposing || panel.isInputComposing ||
+    (!!activeLinkEditor && composingLinkEditors.has(activeLinkEditor));
+}
+
+function auxiliaryFocus(current: EditorRuntime): boolean {
+  return current.auxiliaryInputFocused || searchPanel.ownsFocus || panel.ownsInputFocus ||
+    activeLinkEditor?.contains(document.activeElement) === true;
+}
+
+function availableEditorCommands(verifyFormats = false): EditorCommand[] {
   const current = runtime;
-  if (!current || current.composing || searchPanel.isInputComposing || panel.isInputComposing ||
-      (activeLinkEditor && composingLinkEditors.has(activeLinkEditor))) return [];
+  if (!current || editorCommandsBlocked(current)) return [];
+  const status = current.status;
   if (current.blockSourceOpen) {
-    return current.status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
+    return status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
   }
-  const commands: EditorCommand[] = ["find", "toggleOutline", "readingWidth760", "readingWidth900"];
+  const commands: EditorCommand[] = ["find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900"];
   if (current.mode === "visual") commands.push("sourceMode");
   if (current.mode === "source") {
     commands.push("cancelSource");
-    if (!current.status.draftDirty) commands.push("visualMode");
-    if (current.status.draftDirty || (current.status.unresolved && !current.status.saveEligible)) {
+    if (!status.draftDirty) commands.push("visualMode");
+    if (status.draftDirty || (status.unresolved && !status.saveEligible)) {
       commands.push("applySource");
     }
   }
-  if (current.auxiliaryInputFocused || searchPanel.ownsFocus || panel.ownsInputFocus || activeLinkEditor?.contains(document.activeElement)) return commands;
+  if (auxiliaryFocus(current)) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
   if (current.sourcePreviewOpen) commands.push("sourceMode");
-  if (current.status.canUndo) commands.push("undo");
-  if (current.status.canRedo) commands.push("redo");
+  if (status.canUndo) commands.push("undo");
+  if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
+  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions());
   return commands;
 }
 
-function editorCommandState() {
+function editorCommandState(verifyFormats = false) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
-  return { availableCommands: availableEditorCommands(), readingWidth, viewMode };
+  return { availableCommands: availableEditorCommands(verifyFormats), readingWidth, viewMode };
 }
 
 function publishCommandAvailability(): void {
@@ -375,8 +388,14 @@ function publishCommandAvailability(): void {
 for (const event of ["focusin", "focusout", "compositionstart", "compositionend"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
 }
+document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability));
 
 function performEditorAction(command: EditorCommand): boolean {
+  if (isVisualFormatCommand(command)) {
+    const current = runtime;
+    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+      current.applyVisualFormat(command);
+  }
   if (!availableEditorCommands().includes(command)) return false;
   let applied: boolean;
   switch (command) {
@@ -390,7 +409,10 @@ function performEditorAction(command: EditorCommand): boolean {
     case "cancelSource": applied = runtime!.cancelSourceDraft(); break;
     case "applySource": applied = runtime!.applySourceDraft(); break;
     case "insertTable": return runtime!.requestTableInsertion();
+    case "insertLink":
+    case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
     case "find": searchPanel.open(); return true;
+    case "showReplace": searchPanel.open("replace"); return true;
     case "toggleOutline": panel.setCollapsed(!panel.isCollapsed); return true;
     case "readingWidth760":
     case "readingWidth900":
@@ -536,7 +558,7 @@ function revealRange(command: Extract<NativeCommand, { type: "setDocumentTitle" 
   return "sourceChoice";
 }
 
-// 查找面板：原生菜单的 Cmd-F 打开查找模式，面板内可显式切换到替换模式。
+// 原生菜单和面板内的模式切换共用同一个查找替换面板。
 // 查询、展示与导航不产生 Bridge 正文消息；只有有效替换会进入既有正文事务。
 const searchPanel = new SearchPanel(findBar, {
   onSearchRequest: () => {
@@ -798,9 +820,10 @@ function scheduleSearch(documentID: string, revision: number): void {
   }, 0);
 }
 
-function postToNative(message: Parameters<typeof encodeEditorMessage>[0]): void {
+function postToNative(message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false): void {
   if (message.type === "stateChanged") {
-    const commandState = editorCommandState();
+    // 普通读状态与广播只发布当前状态已有的格式证明。
+    const commandState = editorCommandState(verifyFormats);
     message = { ...message, state: { ...message.state, ...commandState } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
@@ -1002,7 +1025,7 @@ window.darter = {
                 activeLinkEditor.contains(document.activeElement));
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
-                if (command.command === "insertTable" && (
+                if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
                   command.selectionHead !== runtime?.directedSelection.selectionHead
                 )) return false;
@@ -1015,6 +1038,7 @@ window.darter = {
           } finally {
             executingCommand = false;
             updateModeControls();
+            publishCommandAvailability();
           }
           break;
         case "queryState":
@@ -1025,7 +1049,7 @@ window.darter = {
           postToNative(session.queryState(
             command,
             runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
-          ));
+          ), command.verifyFormats === true);
           break;
         case "applyImageImport":
           executingCommand = true;

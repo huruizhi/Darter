@@ -3,7 +3,9 @@ import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
-import { Selection, TextSelection, type EditorState } from "prosemirror-state";
+import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
+import { VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import { insertCodeBlock, setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -43,6 +45,10 @@ import { createTaskListItemNodeViews } from "./task-list-view";
 import {
   normalizedLinkAttrs,
   setLink,
+  toggleCode,
+  toggleEm,
+  toggleStrike,
+  toggleStrong,
   unsetLink,
   type LinkAttrs,
 } from "./inline-formatting";
@@ -52,6 +58,24 @@ import {
   ImageResourceRegistry,
   type ImageResourceDescriptor,
 } from "./image-view";
+import { withFormatProof, type FormatProof } from "./format-proof";
+
+const visualFormats: Record<VisualFormatCommand, Command> = {
+  formatBold: toggleStrong,
+  formatItalic: toggleEm,
+  formatStrike: toggleStrike,
+  formatInlineCode: toggleCode,
+  formatParagraph: setParagraph,
+  formatHeading1: setHeading(1),
+  formatHeading2: setHeading(2),
+  formatHeading3: setHeading(3),
+  formatHeading4: setHeading(4),
+  formatHeading5: setHeading(5),
+  formatHeading6: setHeading(6),
+  formatOrderedList: wrapOrderedList,
+  formatBulletList: wrapBulletList,
+  formatQuote: wrapBlockquote,
+};
 
 export interface EditorRuntimeStatus {
   dirty: boolean;
@@ -126,6 +150,10 @@ export interface EditorRuntime {
   toggleSourcePreview(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
+  availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
+  applyVisualFormat(command: VisualFormatCommand): boolean;
+  availableVisualInsertions(): VisualInsertionCommand[];
+  applyVisualInsertion(command: VisualInsertionCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   insertImage(value: ManagedImageInsertion): boolean;
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
@@ -196,6 +224,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.searchIdentity = captureSearchIdentity(options.searchIdentity);
     this.session = new SourceAuthoritySession(text, {
       requestLink: (state) => this.requestLink(state),
+      proveFormat: this.proveFormat,
     });
     this.renderVisual();
   }
@@ -635,6 +664,60 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.onChange(this.status, "status");
   }
 
+  private get focusedVisualView(): EditorView | undefined {
+    const view = this.view;
+    if (!view?.editable || !view.hasFocus() || view.composing || this.composing ||
+        this.auxiliaryInputFocused || this.session.draft) return;
+    // 原生命令到达时 selectionchange 可能仍在等待处理，必须核对当前 DOM 和 PM 选区。
+    const live = this.ownerWindow.getSelection();
+    if (!live?.anchorNode || !live.focusNode ||
+        !view.dom.contains(live.anchorNode) || !view.dom.contains(live.focusNode)) return;
+    const { anchor, head } = view.state.selection;
+    if (view.posAtDOM(live.anchorNode, live.anchorOffset) === anchor &&
+        view.posAtDOM(live.focusNode, live.focusOffset) === head && this.session.saveEligible) return view;
+  }
+
+  private readonly proveFormat: FormatProof = transaction =>
+    !this.composing && !this.view?.composing && this.session.canApplyFormat(transaction);
+  private provenFormats?: { state: EditorState; commands: VisualFormatCommand[] };
+
+  availableVisualFormats(verifySource = true): VisualFormatCommand[] {
+    const view = this.focusedVisualView;
+    if (!view) return [];
+    const { state } = view;
+    if (this.provenFormats?.state === state) return this.provenFormats.commands;
+    if (!verifySource) return [];
+    const commands = VISUAL_FORMAT_COMMANDS.filter(command =>
+      withFormatProof(visualFormats[command], this.proveFormat)(state, undefined, view));
+    this.provenFormats = { state, commands };
+    return commands;
+  }
+
+  applyVisualFormat(command: VisualFormatCommand): boolean {
+    const view = this.focusedVisualView;
+    if (!view) return false;
+    const before = view.state;
+    return withFormatProof(visualFormats[command], this.proveFormat)(before, view.dispatch, view) &&
+      view.state !== before;
+  }
+
+  availableVisualInsertions(): VisualInsertionCommand[] {
+    const view = this.focusedVisualView;
+    if (!view) return [];
+    const commands: VisualInsertionCommand[] = [];
+    if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
+    if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
+    return commands;
+  }
+
+  applyVisualInsertion(command: VisualInsertionCommand): boolean {
+    const view = this.focusedVisualView;
+    if (!view) return false;
+    const before = view.state;
+    if (command === "insertLink") return this.requestLink(before);
+    return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
+  }
+
   private tableDialog?: () => void;
 
   requestTableInsertion(): boolean {
@@ -820,10 +903,49 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
   }
 
+  private canCreateLink(state: EditorState): boolean {
+    const { selection, storedMarks, schema } = state;
+    if (!(selection instanceof TextSelection)) return false;
+    const link = schema.marks.link;
+    if (selection.empty) {
+      return selection.$from.parent.type.allowsMarkType(link) &&
+        !(storedMarks ?? selection.$from.marks()).some(mark => mark.type.excludes(link) && mark.type !== link);
+    }
+    let applicable = false;
+    state.doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
+      if (node.isText && parent?.type.allowsMarkType(link) &&
+          !node.marks.some(mark => mark.type.excludes(link) && mark.type !== link)) applicable = true;
+      return !applicable;
+    });
+    return applicable;
+  }
+
+  private failedLinkProjection?: { raw: string; doc: PMNode; projection: SourceAuthoritySession["projection"] };
+
+  private linkEditTarget(state: EditorState): SourceLinkOwner | null | undefined {
+    if (this.composing || this.mode !== "visual" || state !== this.session.state ||
+        !this.session.saveEligible) return undefined;
+
+    const { currentRaw: raw, projection } = this.session;
+    const { doc } = state;
+    const failed = this.failedLinkProjection;
+    if (failed?.raw === raw && failed.doc === doc && failed.projection === projection) return undefined;
+    let owner: SourceLinkOwner | null;
+    try {
+      owner = this.session.linkOwnerAtSelection();
+    } catch {
+      // An explicit source commit can be saved without a proven visual link owner.
+      this.failedLinkProjection = { raw, doc, projection };
+      return undefined;
+    }
+    // An existing source owner can wrap an image without containing text.
+    return owner ?? (this.canCreateLink(state) ? null : undefined);
+  }
+
   private requestLink(state: EditorState): boolean {
-    if (!this.options.onLinkRequest || this.composing || this.mode !== "visual" ||
-        state !== this.session.state) return false;
-    const target = this.session.linkOwnerAtSelection();
+    if (!this.options.onLinkRequest) return false;
+    const target = this.linkEditTarget(state);
+    if (target === undefined) return false;
     this.options.onLinkRequest(Object.freeze({
       raw: this.session.currentRaw,
       revision: this.session.version,
@@ -1523,6 +1645,10 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   }
   insertTable(): boolean { return false; }
   requestTableInsertion(): boolean { return false; }
+  availableVisualFormats(): VisualFormatCommand[] { return []; }
+  applyVisualFormat(): boolean { return false; }
+  availableVisualInsertions(): VisualInsertionCommand[] { return []; }
+  applyVisualInsertion(): boolean { return false; }
   get blockSourceOpen(): boolean { return false; }
   openBlockSource(): boolean { return false; }
   get sourcePreviewOpen(): boolean { return false; }
