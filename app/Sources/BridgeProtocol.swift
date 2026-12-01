@@ -33,7 +33,7 @@ enum BridgeEditorCommand: String, Codable {
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
-  case insertLink, insertCodeBlock
+  case insertLink, insertCodeBlock, insertMathBlock
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone, tableDelete
@@ -45,7 +45,8 @@ enum BridgeEditorCommand: String, Codable {
   var isHistory: Bool { self == .undo || self == .redo }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
-    self == .insertLink || self == .insertCodeBlock || isVisualFormat || isTableOperation
+    self == .insertLink || self == .insertCodeBlock || self == .insertMathBlock || isVisualFormat
+      || isTableOperation
   }
 
   var isTableOperation: Bool {
@@ -192,6 +193,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let observeCommands: Bool?
   let verifyFormats: Bool?
   let verifyTables: Bool?
+  let verifyMathBlock: Bool?
 
   init(
     protocolVersion: Int,
@@ -213,7 +215,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
-    verifyTables: Bool? = nil
+    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -237,6 +239,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.loadRequestID = loadRequestID
     self.verifyFormats = verifyFormats
     self.verifyTables = verifyTables
+    self.verifyMathBlock = verifyMathBlock
   }
 
   static func loadDocument(
@@ -338,7 +341,7 @@ struct BridgeNativeCommand: Codable, Equatable {
 
   static func queryState(
     requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
-    verifyTables: Bool = false
+    verifyTables: Bool = false, verifyMathBlock: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -358,7 +361,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       rewrites: nil,
       observeCommands: observeCommands ? true : nil,
       verifyFormats: verifyFormats ? true : nil,
-      verifyTables: verifyTables ? true : nil
+      verifyTables: verifyTables ? true : nil,
+      verifyMathBlock: verifyMathBlock ? true : nil
     )
   }
 

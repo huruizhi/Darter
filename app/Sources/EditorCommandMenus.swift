@@ -6,6 +6,7 @@ final class EditorViewMenu: NSMenu {}
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
   private weak var formatMenu: NSMenu?
   private weak var tableMenu: NSMenu?
+  private weak var insertMenu: NSMenu?
 
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
@@ -23,9 +24,11 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     insertMenu.addItem(.separator())
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
+    addEditorAction("数学公式块…", .insertMathBlock, to: insertMenu, modifiers: [])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
     insertItem.submenu = insertMenu
     insertMenu.delegate = self
+    self.insertMenu = insertMenu
     mainMenu.addItem(insertItem)
 
     let viewMenu = EditorViewMenu(title: "显示")
@@ -150,7 +153,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     in menu: NSMenu, using controller: EditorViewController, completion: @escaping () -> Void = {}
   ) {
     controller.refreshEditorCommands(
-      verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu
+      verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu,
+      verifyMathBlock: menu === insertMenu
     ) { [weak menu] in
       menu?.update()
       completion()

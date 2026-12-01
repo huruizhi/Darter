@@ -340,7 +340,7 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
     activeLinkEditor?.contains(document.activeElement) === true;
 }
 
-function availableEditorCommands(verifyFormats = false, verifyTables = false): EditorCommand[] {
+function availableEditorCommands(verifyFormats = false, verifyTables = false, verifyMathBlock = false): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
   const status = current.status;
@@ -362,17 +362,17 @@ function availableEditorCommands(verifyFormats = false, verifyTables = false): E
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
-  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions(),
+  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions(verifyMathBlock),
     ...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
 
-function editorCommandState(verifyFormats = false, verifyTables = false) {
+function editorCommandState(verifyFormats = false, verifyTables = false, verifyMathBlock = false) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
-  return { availableCommands: availableEditorCommands(verifyFormats, verifyTables), readingWidth, viewMode };
+  return { availableCommands: availableEditorCommands(verifyFormats, verifyTables, verifyMathBlock), readingWidth, viewMode };
 }
 
 function publishCommandAvailability(): void {
@@ -402,6 +402,11 @@ function performEditorAction(command: EditorCommand): boolean {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
+  }
+  if (command === "insertMathBlock") {
+    const current = runtime;
+    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+      current.applyVisualInsertion(command);
   }
   if (!availableEditorCommands().includes(command)) return false;
   let applied: boolean;
@@ -828,11 +833,11 @@ function scheduleSearch(documentID: string, revision: number): void {
 }
 
 function postToNative(
-  message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false, verifyTables = false,
+  message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false, verifyTables = false, verifyMathBlock = false,
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const commandState = editorCommandState(verifyFormats, verifyTables);
+    const commandState = editorCommandState(verifyFormats, verifyTables, verifyMathBlock);
     message = { ...message, state: { ...message.state, ...commandState } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
@@ -844,8 +849,8 @@ function postToNative(
   // 既有的每一条 stateChanged（load/markSaved/executeCommand/runtime 变更）
   // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
   if (message.type === "stateChanged") {
-    // 表格菜单确认同一修订的能力时，正文和面板分析输入均未变化。
-    if (verifyTables && activeDocumentID === message.state.documentID &&
+    // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
+    if ((verifyTables || verifyMathBlock) && activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
     activeRevision = message.state.revision;
@@ -1061,7 +1066,7 @@ window.darter = {
           postToNative(session.queryState(
             command,
             runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
-          ), command.verifyFormats === true, command.verifyTables === true);
+          ), command.verifyFormats === true, command.verifyTables === true, command.verifyMathBlock === true);
           break;
         case "applyImageImport":
           executingCommand = true;

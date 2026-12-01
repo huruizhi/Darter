@@ -1,5 +1,5 @@
 import { Fragment, Node as PMNode } from 'prosemirror-model';
-import { EditorState, NodeSelection, TextSelection, Transaction } from 'prosemirror-state';
+import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
 import { parse, schema, type Issue, type Range } from "./source-document";
 import {
   buildSourceLedger,
@@ -19,6 +19,7 @@ import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
 import type { TableCommandMeta } from "./table-commands";
 import type { EffectiveReferences } from "./reference-context";
+import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -867,6 +868,43 @@ export class SourceAuthoritySession {
       }
     });
     return { raw: this.currentRaw, imageURIs };
+  }
+
+  captureBlockMathInsertion(): BlockMathSource | undefined {
+    if (this.issues.length) return;
+    const { selection, doc } = this.state;
+    const raw = this.currentRaw;
+    try {
+      if (!this.hasExactVisualSelection()) {
+        // A newly loaded document still reports BOF before its first DOM
+        // selection change. Prove the default caret against the syntax edge.
+        const bof = raw.startsWith('\uFEFF') ? 1 : 0;
+        if (this.rawSelection.anchor !== bof || this.rawSelection.head !== bof ||
+            !selection.eq(Selection.atStart(doc)) ||
+            this.syntaxAwareRawMap(bof, 'left').visual !== selection.head) return;
+      }
+      const parsed = this.parseSource(raw);
+      if (!parsed.ranges.length) {
+        if (doc.childCount === 1 && doc.firstChild?.type === schema.nodes.paragraph && !doc.firstChild.content.size) {
+          return planBlockMathInsertion(raw, parsed, 0);
+        }
+        return;
+      }
+      const { ranges } = this.projectionContext();
+      for (let index = ranges.length - 1; index >= 0; index--) {
+        const range = ranges[index];
+        const blockEnd = range.pos + range.size;
+        if (blockEnd <= selection.from) break;
+        if (selection.empty ? range.pos > selection.to : range.pos >= selection.to) continue;
+        const owner = parsed.ranges[index];
+        if (owner?.start !== range.start || owner.end !== range.end) continue;
+        const insertion = planBlockMathInsertion(raw, parsed, blockEnd, owner);
+        if (insertion) return insertion;
+      }
+    } catch {
+      // 无法证明插入后仍是同一份可编辑投影。
+      return;
+    }
   }
 
   captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {

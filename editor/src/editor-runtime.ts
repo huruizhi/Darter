@@ -32,7 +32,8 @@ import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
 import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-editor";
-import { mountBlockMathEditor, type BlockMathSource } from "./block-math-editor";
+import { mountBlockMathEditor } from "./block-math-editor";
+import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -153,7 +154,7 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
-  availableVisualInsertions(): VisualInsertionCommand[];
+  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   applyVisualTableCommand(command: TableMenuCommand): boolean;
@@ -453,47 +454,57 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private openBlockMath(range: BlockMathSource): boolean {
+  private openBlockMath(range: BlockMathSource, committed = false): boolean {
     const view = this.view;
-    if (!view || this.auxiliaryInputFocused || this.composing || view.composing ||
+    if (!view?.editable || this.auxiliaryInputFocused || this.composing || view.composing ||
         this.tableDialog || this.session.issues.length) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
+    const doc = this.session.state.doc;
     if (!this.session.beginSource()) return false;
     const owner = {};
     const selection = { ...this.session.rawSelection };
-    this.blockSource = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
+    const isCurrent = (): boolean => this.blockSource === source && this.view === view &&
+      !this.composing && !view.composing && this.session.currentRaw === raw &&
+      this.session.version === version && this.session.state.doc === doc;
+    const finish = (candidate: string, caret: number, pos: number, focusEditor: boolean, mathPos?: number) => {
+      const changed = candidate !== raw;
+      const accepted = changed
+        ? this.session.updateDraft(candidate, { anchor: caret, head: caret, affinity: "right" }) &&
+          this.session.applySource()
+        : this.session.cancelSource();
+      if (!accepted) return false;
+      const state = this.session.state;
+      const boundary = state.doc.resolve(pos);
+      const next = Selection.findFrom(boundary, 1, true) ??
+        (mathPos === undefined ? Selection.findFrom(boundary, -1, true) : null);
+      if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
+      else if (mathPos !== undefined) this.session.selectBlockMath(mathPos);
+      this.closeBlockSource(focusEditor);
+      this.notifyChange(changed ? "document" : "status");
+      return true;
+    };
+    const source = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
       draft: candidate => {
         this.session.updateDraft(candidate, selection);
         this.onChange(this.status, "status");
       },
       apply: (candidate, focusEditor) => {
-        if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
-            this.session.version !== version) return false;
-        const changed = candidate !== raw;
-        const parsed = parseCanonicalSource(candidate);
-        const end = range.end + candidate.length - raw.length;
-        const match = parsed.ranges.find(item => item.start === range.start && item.end === end);
-        if (parsed.issues.length || match?.kind !== "protected_block" ||
-            parsed.doc.nodeAt(match.pos)?.attrs.kind !== "math") return false;
-        const caret = { anchor: end, head: end, affinity: "right" as const };
-        const accepted = changed
-          ? this.session.updateDraft(candidate, caret) && this.session.applySource()
-          : this.session.cancelSource();
-        if (!accepted) return false;
-        const state = this.session.state;
-        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true);
-        if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
-        else this.session.selectBlockMath(match.pos);
-        this.closeBlockSource(focusEditor);
-        this.notifyChange(changed ? "document" : "status");
-        return true;
+        if (!isCurrent()) return false;
+        const match = matchBlockMathSource(candidate, range, raw.length);
+        return !!match && finish(candidate, match.end, match.pos + match.size, focusEditor, match.pos);
       },
-      cancel: () => { this.cancelSourceDraft(); },
+      remove: committed ? () => {
+        if (!isCurrent()) return false;
+        const deletion = planBlockMathDeletion(raw, range);
+        return !!deletion && finish(deletion.candidate, deletion.caret, deletion.pos, true);
+      } : undefined,
+      cancel: () => { if (isCurrent()) this.cancelSourceDraft(); },
       composition: active => this.setQueryComposition(owner, active),
     });
+    this.blockSource = source;
     view.updateState(this.session.state);
-    this.blockSource.focus();
+    source.focus();
     this.onChange(this.status, "status");
     return true;
   }
@@ -502,10 +513,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const source = this.blockSource;
     if (!source || !("range" in source)) return [];
     const { pos, size } = source.range;
-    return [
-      Decoration.node(pos, pos + size, { class: "block-math-source-hidden" }),
-      Decoration.widget(pos + size, source.element, { side: -1, stopEvent: () => true }),
-    ];
+    const widget = Decoration.widget(pos + size, source.element, { side: -1, stopEvent: () => true });
+    return size ? [Decoration.node(pos, pos + size, { class: "block-math-source-hidden" }), widget] : [widget];
   }
 
   private closeBlockSource(focusEditor = true): void {
@@ -704,12 +713,30 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       view.state !== before;
   }
 
-  availableVisualInsertions(): VisualInsertionCommand[] {
+  private provenMathInsertion?: {
+    state: EditorState; version: number; selection: RawSelection; range: BlockMathSource | undefined;
+  };
+
+  private mathInsertionTarget(view: EditorView, verify: boolean): BlockMathSource | undefined {
+    if (this.tableDialog) return;
+    const { state } = view;
+    const { version, rawSelection } = this.session;
+    const previous = this.provenMathInsertion;
+    if (previous?.state === state && previous.version === version &&
+        previous.selection === rawSelection) return previous.range;
+    if (!verify) return;
+    const range = this.session.captureBlockMathInsertion();
+    this.provenMathInsertion = { state, version, selection: rawSelection, range };
+    return range;
+  }
+
+  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
+    if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
     return commands;
   }
 
@@ -718,6 +745,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view) return false;
     const before = view.state;
     if (command === "insertLink") return this.requestLink(before);
+    if (command === "insertMathBlock") {
+      const range = this.mathInsertionTarget(view, true);
+      return !!range && this.openBlockMath(range);
+    }
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }
 
@@ -1362,7 +1393,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         const range = this.technicalRange(currentPos, node)!;
         this.openBlockMath({
           start: range.sourceStart, end: range.sourceEnd, pos: currentPos, size: node.nodeSize,
-        });
+        }, true);
       } : undefined;
       dom = protectedPreview(node.attrs.raw, node.attrs.kind, mathContent,
         ["math", "footnote"].includes(node.attrs.kind) ? { edit, editMath, navigate } : undefined);

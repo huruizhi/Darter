@@ -403,11 +403,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
+    if command == .insertMathBlock, !hasWritableMathDocument { return false }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
     default: return editorState.availableCommands?.contains(command) == true
     }
+  }
+
+  private var hasWritableMathDocument: Bool {
+    guard let state = document?.fileState else { return false }
+    return state == .current || state == .moved
   }
 
   private var ownsEditorCommandFocus: Bool {
@@ -424,14 +430,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func refreshEditorCommands(
-    verifyFormats: Bool = false, verifyTables: Bool = false,
+    verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
       completion()
       return
     }
-    bridge.requestState(verifyFormats: verifyFormats, verifyTables: verifyTables) { _ in
+    bridge.requestState(
+      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock
+    ) { _ in
       completion()
     }
   }
@@ -449,17 +457,20 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
-    if command.isVisualFormat || command.isTableOperation, !ownsEditorCommandFocus { return }
-    let tableActionOrigin = command.isTableOperation ? editorState : nil
-    if command.isTableOperation {
+    let verifyMathBlock = command == .insertMathBlock
+    let bindsMenuOrigin = command.isTableOperation || verifyMathBlock
+    if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
+    let menuOrigin = bindsMenuOrigin ? editorState : nil
+    if bindsMenuOrigin {
       guard canPerformEditorCommand(command),
-        tableActionOrigin?.selectionAnchor != nil, tableActionOrigin?.selectionHead != nil
+        menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
       else { return }
     }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
-    bridge?.requestState(verifyTables: command.isTableOperation) { [weak self] result in
+    bridge?.requestState(verifyTables: command.isTableOperation, verifyMathBlock: verifyMathBlock) {
+      [weak self] result in
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
@@ -468,7 +479,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
       else { return }
-      if let origin = tableActionOrigin {
+      if let origin = menuOrigin {
         guard state.documentID == origin.documentID, state.revision == origin.revision,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
@@ -481,6 +492,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
+            if command == .insertMathBlock, !self.hasWritableMathDocument { return false }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {

@@ -9,7 +9,7 @@ export const VISUAL_FORMAT_COMMANDS = [
   "formatOrderedList", "formatBulletList", "formatQuote",
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
-const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock"] as const;
+const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock", "insertMathBlock"] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
 export const EDITOR_COMMANDS = [
@@ -31,7 +31,7 @@ export function isTableEditorCommand(command: string): command is TableMenuComma
 }
 
 export function commandBindsSelection(command: EditorCommand): boolean {
-  return command === "insertTable" || command === "insertLink" || command === "insertCodeBlock" ||
+  return command === "insertTable" || (VISUAL_INSERTION_COMMANDS as readonly string[]).includes(command) ||
     isVisualFormatCommand(command) || isTableEditorCommand(command);
 }
 
@@ -136,6 +136,7 @@ export type NativeCommand = PresentationCommand
       observeCommands?: boolean;
       verifyFormats?: boolean;
       verifyTables?: boolean;
+      verifyMathBlock?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -297,6 +298,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyTables !== undefined && typeof value.verifyTables !== "boolean") {
         throw new Error("Invalid verifyTables");
       }
+      if (value.verifyMathBlock !== undefined && typeof value.verifyMathBlock !== "boolean") {
+        throw new Error("Invalid verifyMathBlock");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
@@ -304,6 +308,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
         ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
         ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
+        ...(value.verifyMathBlock !== undefined ? { verifyMathBlock: value.verifyMathBlock } : {}),
       };
     case "applyImageImport":
       return {

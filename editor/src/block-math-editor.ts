@@ -1,13 +1,7 @@
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { eolForLine } from "./native-source-edit";
 import { renderBlockMathContents } from "./technical-preview";
-
-export interface BlockMathSource {
-  readonly start: number;
-  readonly end: number;
-  readonly pos: number;
-  readonly size: number;
-}
+import type { BlockMathSource } from "./block-math-source";
 
 export function mountBlockMathEditor(
   document: Document,
@@ -17,10 +11,12 @@ export function mountBlockMathEditor(
     readonly draft: (candidate: string) => void;
     readonly apply: (candidate: string, focusEditor: boolean) => boolean;
     readonly cancel: () => void;
+    readonly remove?: () => boolean;
     readonly composition: (active: boolean) => void;
   },
 ) {
   const window = document.defaultView!;
+  const { insertion } = range;
   const original = raw.slice(range.start, range.end);
   const eol = eolForLine(raw, range.start);
   const openingEnd = original.indexOf("\n") + 1;
@@ -59,13 +55,28 @@ export function mountBlockMathEditor(
   status.className = "block-math-error";
   status.setAttribute("role", "status");
   element.append(source, output, status, done);
+  const removeBlock = actions.remove;
+  const remove = removeBlock && document.createElement("button");
+  if (remove) {
+    remove.type = "button";
+    remove.textContent = "删除";
+    element.append(remove);
+    // WebKit can blur a textarea before delivering a button click without
+    // focusing the button. Keep the draft open for the explicit deletion.
+    remove.addEventListener("pointerdown", event => event.preventDefault());
+    remove.addEventListener("click", () => {
+      if (compositionPending() || removeBlock()) return;
+      status.textContent = "无法确认可删除的块公式边界，草稿已保留。";
+    });
+  }
 
   const candidate = (value: string) => {
     const replacement = openingEnd && value === body ? original
       : opening + value + (closingEol ?? eol) + closing;
-    return raw.slice(0, range.start) + replacement + raw.slice(range.end);
+    return raw.slice(0, range.start) + (insertion?.prefix ?? "") + replacement +
+      (insertion?.suffix ?? "") + raw.slice(range.end);
   };
-  const containsFence = (value: string) => /^(?:[ \t]*)\$\$$/m.test(value.replace(/\r\n/g, "\n"));
+  const containsFence = (value: string) => /^[ \t]*\$\$[ \t]*$/m.test(value.replace(/\r\n/g, "\n"));
   let compositionTimer: number | undefined;
   const compositionPending = () => kernel.composing || compositionTimer !== undefined;
   const refresh = () => {
@@ -74,6 +85,7 @@ export function mountBlockMathEditor(
     status.textContent = containsFence(value) ? "公式正文不能包含单独的 $$ 行"
       : renderBlockMathContents(output, value) ?? "";
     done.disabled = compositionPending() || containsFence(value);
+    if (remove) remove.disabled = compositionPending();
   };
   const apply = (focusEditor = true): boolean => {
     if (compositionPending()) return false;
@@ -106,6 +118,7 @@ export function mountBlockMathEditor(
       compositionTimer = undefined;
       actions.composition(true);
       done.disabled = true;
+      if (remove) remove.disabled = true;
     } else {
       // WebKit can deliver the final input event after compositionend.
       settleComposition();
