@@ -74,7 +74,7 @@ function matchMathRange(parsed: ReturnType<typeof parse>, range: BlockMathSource
 
 export function planBlockMathDeletion(
   raw: string, range: BlockMathSource,
-): { candidate: string; caret: number; pos: number } | undefined {
+): { candidate: string; caret: number; pos: number } | string | undefined {
   const before = parseMathCandidate(raw);
   if (!before) return;
   const owner = matchMathRange(before, range, 0);
@@ -99,4 +99,5 @@ export function planBlockMathDeletion(
       return { candidate, caret: from, pos: owner.pos };
     }
   }
+  return "删除会改变相邻 Markdown 块的结构，当前公式已保留。";
 }

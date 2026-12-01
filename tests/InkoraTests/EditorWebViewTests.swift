@@ -1341,6 +1341,81 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeReadOnlyMathDraftCanSaveAsWithoutOverwritingOriginal() async throws {
+    let raw = "正文\r\n\r\n$$\r\nx\r\n$$\r\n"
+    let expected = "正文\r\n\r\n$$\r\nx^2\r\n$$\r\n"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let input = root.appendingPathComponent("原稿.md")
+    let output = root.appendingPathComponent("副本.md")
+    try (bom + Data(raw.utf8)).write(to: input)
+    let document = InkoraDocument()
+    try document.read(from: input, ofType: type)
+    document.fileURL = input
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    defer { document.close() }
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^2';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: input.path)
+    document.refreshFileState()
+    XCTAssertEqual(document.fileState, .readOnly)
+    let closeError: Error? = await withCheckedContinuation { continuation in
+      document.prepareForClose { continuation.resume(returning: $0) }
+    }
+    XCTAssertNotNil(closeError)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    let draft = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor textarea').value")
+    XCTAssertEqual(draft as? String, "x^2")
+
+    func saveAs(_ url: URL) async -> Error? {
+      await withCheckedContinuation { continuation in
+        document.save(to: url, ofType: type, for: .saveAsOperation) {
+          continuation.resume(returning: $0)
+        }
+      }
+    }
+    let originalError = await saveAs(input)
+    XCTAssertNotNil(originalError)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(try Data(contentsOf: input), bom + Data(raw.utf8))
+    let copyError = await saveAs(output)
+    XCTAssertNil(copyError)
+    guard copyError == nil else { return }
+    XCTAssertEqual(try Data(contentsOf: output), bom + Data(expected.utf8))
+    XCTAssertEqual(try Data(contentsOf: input), bom + Data(raw.utf8))
+    XCTAssertEqual(document.fileURL, output)
+    XCTAssertEqual(document.fileState, .current)
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertEqual(document.bridgeRevision, 1)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^3';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      document.querySelector('.block-math-editor button').click();
+      """)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, "正文\r\n\r\n$$\r\nx^3\r\n$$\r\n")
+    XCTAssertEqual(snapshot.revision, 2)
+    XCTAssertTrue(document.isDocumentEdited)
+  }
+
+  @MainActor
   func testNativeMathDeletePreservesBOMAndTerminalCRLFAfterSaveAndReopen() async throws {
     let type = "net.daringfireball.markdown"
     let bom = Data([0xEF, 0xBB, 0xBF])

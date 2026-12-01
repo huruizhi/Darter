@@ -812,6 +812,54 @@ it("移除末尾公式保留相邻段落与原来的混合换行", async () => {
   snapshot("neighbor-deleted-again", 3, before + tail);
 });
 
+it("删除会合并相邻列表时提示结构限制并保留原文", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const raw = "- 甲\n\n$$\nx\n$$\n\n- 乙";
+  const binding = { documentID: "math-between-lists", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "between-load", ...binding, text: raw });
+  const listCount = () => document.querySelectorAll("#editor > ul").length;
+  expect(listCount()).toBe(2);
+  document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+  [...document.querySelectorAll<HTMLButtonElement>(".block-math-editor button")]
+    .find(button => button.textContent === "删除")!.click();
+  expect(document.querySelector(".block-math-error")?.textContent).toContain("改变相邻 Markdown 块");
+  expect(listCount()).toBe(2);
+  document.querySelector("textarea")!
+    .dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  h.receive({ type: "queryState", requestID: "between-query" });
+  expect(h.sent.at(-1)?.state).toMatchObject({ dirty: false, canUndo: false, canRedo: false, revision: 0 });
+  h.receive({ type: "createSnapshot", requestID: "between-snapshot", ...binding });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
+it("只读公式草稿只在绑定当前加载的另存快照中提交", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const raw = "正文\n\n$$\nx\n$$";
+  const doc = { documentID: "math-save-as", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "load-save-as", ...doc, text: raw });
+  document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+  const area = document.activeElement as HTMLTextAreaElement;
+  area.value = "x^2";
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  h.receive({ type: "setBlockMathEditingAllowed", requestID: "save-as-unwritable", documentID: doc.documentID,
+    loadRequestID: "load-save-as", blockMathEditingAllowed: false });
+  const snapshot = (requestID: string, saveAsLoadRequestID?: string) => {
+    h.receive({ type: "createSnapshot", requestID, ...doc, saveAsLoadRequestID });
+    return h.sent.at(-1);
+  };
+  expect(snapshot("normal-save")).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+  expect(snapshot("old-load-save-as", "previous-load")).toMatchObject({ type: "editorError", code: "stale_revision" });
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe("x^2");
+  expect(h.lastRevision()).toBe(0);
+  expect(snapshot("exact-save-as", "load-save-as")).toMatchObject({ type: "snapshotReady",
+    text: "正文\n\n$$\nx^2\n$$", revision: 1 });
+  expect(snapshot("exact-save-as", "load-save-as")).toMatchObject({ type: "editorError", code: "request_conflict" });
+  expect(h.lastRevision()).toBe(1);
+});
+
 it("公式可写状态只更新当前加载代际，状态变化时不提交公式", async () => {
   const h = await bootMain();
   const document = h.dom.window.document;
@@ -837,6 +885,7 @@ it("公式可写状态只更新当前加载代际，状态变化时不提交公�
     command: "insertMathBlock", selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
   const area = document.querySelector<HTMLTextAreaElement>(".block-math-editor textarea")!;
   permissions("math-revoked", "math-readonly-current", false);
+  permissions("math-writable", "math-readonly-current", true);
   area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { bubbles: true, key: "Enter", metaKey: true }));
   expect(document.querySelector(".block-math-error")?.textContent).toContain("只读");
   area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));

@@ -12,7 +12,7 @@ export function mountBlockMathEditor(
     readonly draft: (candidate: string) => void;
     readonly apply: (candidate: string, focusEditor: boolean) => boolean;
     readonly cancel: () => void;
-    readonly remove?: () => boolean;
+    readonly remove?: () => boolean | string;
     readonly composition: (active: boolean) => void;
   },
 ) {
@@ -66,8 +66,10 @@ export function mountBlockMathEditor(
     // focusing the button. Keep the draft open for the explicit deletion.
     remove.addEventListener("pointerdown", event => event.preventDefault());
     remove.addEventListener("click", () => {
-      if (compositionPending() || editingBlocked() || removeBlock()) return;
-      status.textContent = "无法确认可删除的块公式边界，草稿已保留。";
+      if (compositionPending() || editingBlocked()) return;
+      const result = removeBlock();
+      if (result !== true) status.textContent = typeof result === "string"
+        ? result : "无法确认可删除的块公式边界，草稿已保留。";
     });
   }
 
@@ -93,8 +95,8 @@ export function mountBlockMathEditor(
     done.disabled = compositionPending() || containsFence(value);
     if (remove) remove.disabled = compositionPending();
   };
-  const apply = (focusEditor = true): boolean => {
-    if (compositionPending() || editingBlocked()) return false;
+  const apply = (focusEditor = true, forSaveAs = false): boolean => {
+    if (compositionPending() || (!forSaveAs && editingBlocked())) return false;
     const value = kernel.getText();
     if (containsFence(value)) return false;
     if (actions.apply(candidate(value), focusEditor)) return true;
@@ -156,7 +158,8 @@ export function mountBlockMathEditor(
     element,
     range,
     focus: () => area.focus(),
-    apply,
+    apply: () => apply(),
+    applyForSaveAs: () => apply(false, true),
     destroy: () => {
       stopChanges();
       stopComposition();

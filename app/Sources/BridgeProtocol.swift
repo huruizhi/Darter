@@ -196,6 +196,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyTables: Bool?
   let verifyMathBlock: Bool?
   let blockMathEditingAllowed: Bool?
+  let saveAsLoadRequestID: String?
 
   init(
     protocolVersion: Int,
@@ -217,7 +218,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
-    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil
+    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
+    saveAsLoadRequestID: String? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -243,6 +245,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyTables = verifyTables
     self.verifyMathBlock = verifyMathBlock
     self.blockMathEditingAllowed = blockMathEditingAllowed
+    self.saveAsLoadRequestID = saveAsLoadRequestID
   }
 
   static func loadDocument(
@@ -272,7 +275,9 @@ struct BridgeNativeCommand: Codable, Equatable {
     )
   }
 
-  static func createSnapshot(requestID: String, documentID: String, revision: Int) -> Self {
+  static func createSnapshot(
+    requestID: String, documentID: String, revision: Int, saveAsLoadRequestID: String? = nil
+  ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
       type: .createSnapshot,
@@ -288,7 +293,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       title: nil,
       displayURL: nil,
       descriptors: nil,
-      rewrites: nil
+      rewrites: nil,
+      saveAsLoadRequestID: saveAsLoadRequestID
     )
   }
 
@@ -475,6 +481,9 @@ struct BridgeNativeCommand: Codable, Equatable {
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .createSnapshot:
       try validateDocumentRevision()
+      if saveAsLoadRequestID?.isEmpty == true {
+        throw BridgeProtocolValidationError.missingField("saveAsLoadRequestID")
+      }
     case .markSaved:
       try validateDocumentRevision()
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }

@@ -900,7 +900,7 @@ window.darter = {
           }));
           break;
         case "setBlockMathEditingAllowed":
-          if (command.documentID === activeDocumentID && command.loadRequestID === acceptedLoadRequestID) {
+          if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
             blockMathEditingAllowed = command.blockMathEditingAllowed;
             publishCommandAvailability();
           }
@@ -986,29 +986,22 @@ window.darter = {
                 });
                 return;
               }
-              const snapshot = captureRuntime?.snapshotText();
-              if (!snapshot?.ok) {
-                postToNative({
-                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError",
-                  requestID: command.requestID, code: "editor_not_ready", action: "retry",
-                  message: snapshot?.message ?? "No document is loaded",
-                });
-                return;
+              const response = session.createSnapshot(command, () => {
+                const snapshot = captureRuntime?.snapshotText(command.saveAsLoadRequestID !== undefined);
+                if (!snapshot?.ok) return { error: snapshot?.message ?? "No document is loaded" };
+                const ownership = captureRuntime?.captureImageOwnership();
+                if (!ownership || ownership.raw !== snapshot.value) {
+                  return { error: "Image ownership changed while capturing the snapshot" };
+                }
+                return ownership;
+              }, acceptedLoadRequestID);
+              if (response.type === "snapshotReady") {
+                postToNative(session.queryState({
+                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "queryState",
+                  requestID: `${command.requestID}-state`,
+                }));
               }
-              postToNative(session.queryState({
-                protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "queryState",
-                requestID: `${command.requestID}-state`,
-              }));
-              const ownership = captureRuntime?.captureImageOwnership();
-              if (!ownership || ownership.raw !== snapshot.value) {
-                postToNative({
-                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError",
-                  requestID: command.requestID, code: "editor_not_ready", action: "retry",
-                  message: "Image ownership changed while capturing the snapshot",
-                });
-                return;
-              }
-              postToNative(session.createSnapshot(command, ownership));
+              postToNative(response);
             };
             if (captureRuntime?.composing) {
               void captureRuntime.whenCompositionStable().then(stable => {

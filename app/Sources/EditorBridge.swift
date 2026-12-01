@@ -115,6 +115,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   private struct SnapshotRequest {
     let phase: SnapshotPhase
+    let saveAsLoadRequestID: String?
     let attempt: Int
     let completion: (Result<BridgeSnapshot, Error>) -> Void
 
@@ -298,7 +299,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   func requestVersionedSnapshot(
-    completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+    forSaveAs: Bool = false, completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
       completion(
@@ -313,7 +314,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       completion(.failure(EditorBridgeError.editorUnavailable))
       return
     }
-    beginSnapshotBarrier(completion: completion, attempt: 1)
+    if forSaveAs, acceptedLoadRequestID == nil {
+      completion(.failure(EditorBridgeError.editorNotReady))
+      return
+    }
+    beginSnapshotBarrier(
+      completion: completion, attempt: 1,
+      saveAsLoadRequestID: forSaveAs ? acceptedLoadRequestID : nil)
   }
 
   func confirmSaved(_ snapshot: BridgeSnapshot) {
@@ -828,7 +835,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     if let requestID = event.requestID {
       guard let request = snapshotRequests.removeValue(forKey: requestID) else { return }
       if action == .retry && request.attempt < maximumSnapshotAttempts {
-        beginSnapshotBarrier(completion: request.completion, attempt: request.attempt + 1)
+        beginSnapshotBarrier(
+          completion: request.completion, attempt: request.attempt + 1,
+          saveAsLoadRequestID: request.saveAsLoadRequestID)
       } else {
         request.completion(.failure(error))
         if action == .notify {
@@ -940,8 +949,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   private func beginSnapshotBarrier(
     completion: @escaping (Result<BridgeSnapshot, Error>) -> Void,
-    attempt: Int
+    attempt: Int, saveAsLoadRequestID: String?
   ) {
+    if let saveAsLoadRequestID, saveAsLoadRequestID != acceptedLoadRequestID {
+      completion(.failure(EditorBridgeError.staleRevision))
+      return
+    }
     guard
       let documentID = revisionTracker.documentID,
       let revision = revisionTracker.latestRevision
@@ -952,6 +965,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let requestID = UUID().uuidString
     snapshotRequests[requestID] = SnapshotRequest(
       phase: .snapshot(documentID: documentID, minimumRevision: revision),
+      saveAsLoadRequestID: saveAsLoadRequestID,
       attempt: attempt,
       completion: completion
     )
@@ -968,7 +982,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       .createSnapshot(
         requestID: requestID,
         documentID: documentID,
-        revision: revision
+        revision: revision, saveAsLoadRequestID: saveAsLoadRequestID
       )
     ) { [weak self] error in
       guard let self, let error else { return }

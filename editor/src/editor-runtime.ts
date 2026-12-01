@@ -166,7 +166,7 @@ export interface EditorRuntime {
   enterSourceMode(): boolean;
   applySourceDraft(): boolean;
   cancelSourceDraft(): boolean;
-  snapshotText(): SourceNavigationResult<string>;
+  snapshotText(forSaveAs?: boolean): SourceNavigationResult<string>;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -338,7 +338,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : { ok: false, message: "该结果无法安全映射到当前原文" };
   }
 
-  snapshotText(): SourceNavigationResult<string> {
+  snapshotText(forSaveAs = false): SourceNavigationResult<string> {
+    if (forSaveAs && this.options.allowsBlockMathEditing?.() === false &&
+        this.blockSource && "range" in this.blockSource && !this.blockSource.applyForSaveAs()) {
+      return { ok: false, message: "当前公式草稿无法安全提交，已保留草稿" };
+    }
     if (this.composing || !this.session.saveEligible) {
       const reason = this.session.draftDirty
         ? "源码草稿尚未提交"
@@ -500,6 +504,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       remove: committed ? () => {
         if (!isCurrent()) return false;
         const deletion = planBlockMathDeletion(raw, range);
+        if (typeof deletion === "string") return deletion;
         return !!deletion && finish(deletion.candidate, deletion.caret, deletion.pos, true);
       } : undefined,
       cancel: () => { if (isCurrent()) this.cancelSourceDraft(); },

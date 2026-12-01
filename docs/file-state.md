@@ -14,6 +14,8 @@ INK-020 在 NSDocument 的 FIFO revisioned snapshot 保存流水线内校验磁�
 
 取消不接受新的磁盘基线，再次 Save 仍会询问。保留编辑直接进入 Save As，不提供冲突后的一键覆盖；选择新路径仍由系统处理覆盖确认。另存回冲突原路径也会被状态检查拒绝。
 
+只读状态变化前已打开的公式草稿仍可取消。作者明确另存到其他文件时，另存快照可以完成该草稿，写盘成功后以新文件为保存点。普通快照和关闭保留未提交草稿的检查。
+
 重新加载先结束 IME 并等待 snapshot，再经原有 UTF-8/BOM 解码。成功后更换 Bridge document ID、revision 归零并调用 loadDocument，以新内容重建编辑器会话、history 和 saved baseline。旧会话的迟到状态因 ID 不符被忽略。取消、只读提示和移动不重建编辑器，不改变光标、选区和撤销历史。
 
 保存在 snapshot 返回后再次校验，并在 NSDocument coordinated safe-save 调用 writer 时复核原路径。权限/磁盘/snapshot/冲突失败均不 markSaved，保留已有 dirty。只在成功文件的字节等于提交内容时更新磁盘基线，避免把提交后立即发生的外部修改误认为自身保存。

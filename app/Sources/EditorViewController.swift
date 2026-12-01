@@ -192,6 +192,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func requestSnapshot(completion: @escaping (Result<BridgeSnapshot, Error>) -> Void) {
+    requestSnapshot(forSaveAs: false, completion: completion)
+  }
+
+  func requestSaveAsSnapshot(completion: @escaping (Result<BridgeSnapshot, Error>) -> Void) {
+    requestSnapshot(forSaveAs: true, completion: completion)
+  }
+
+  private func requestSnapshot(
+    forSaveAs: Bool, completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+  ) {
     guard let bridge else {
       completion(.failure(EditorBridgeError.editorUnavailable))
       return
@@ -203,7 +213,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let hasMarkedText = webView?.inputContext?.client.hasMarkedText() ?? true
     let restoreFocus = hasMarkedText && view.window?.firstResponder?.isKind(of: NSView.self) == true
     if hasMarkedText { view.window?.makeFirstResponder(nil) }
-    bridge.requestVersionedSnapshot { [weak self] result in
+    bridge.requestVersionedSnapshot(forSaveAs: forSaveAs) { [weak self] result in
       if restoreFocus, let self, self.view.window?.attachedSheet == nil {
         self.view.window?.makeFirstResponder(self.webView)
       }

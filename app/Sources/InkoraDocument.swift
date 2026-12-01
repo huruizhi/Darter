@@ -556,6 +556,7 @@ final class InkoraDocument: NSDocument {
     fileType = "net.daringfireball.markdown"
     diskVersion = DocumentDiskVersion(sidebarData: data, modified: modified)
     fileModificationDate = modified
+    refreshFileState()
     openHistory.noteDocumentOpened(url)
     RecentDocumentNoter.shared.noteDocumentOpened(url)
   }
@@ -628,9 +629,35 @@ final class InkoraDocument: NSDocument {
     super.canClose(withDelegate: delegate, shouldClose: shouldClose, contextInfo: contextInfo)
   }
 
+  private func snapshotRequester(for save: PendingSave) -> SnapshotRequester? {
+    guard fileState == .readOnly, save.operation == .saveAsOperation,
+      let original = fileURL, let editorViewController,
+      original.standardizedFileURL.resolvingSymlinksInPath()
+        != save.url.standardizedFileURL.resolvingSymlinksInPath()
+    else { return snapshotRequester }
+    // The same existing file can also be addressed through an alias or with
+    // different case on a case-insensitive volume.
+    let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+    if let source = (try? original.resourceValues(forKeys: keys))?.fileResourceIdentifier
+      as? NSObject,
+      let destination = (try? save.url.resourceValues(forKeys: keys))?.fileResourceIdentifier
+        as? NSObject, source == destination
+    {
+      return snapshotRequester
+    }
+    return editorViewController.requestSaveAsSnapshot
+  }
+
   private func processNextSave() {
     guard !saveInProgress, let save = pendingSaves.first else { return }
-    guard let snapshotRequester else {
+    if fileState == .readOnly, save.url == fileURL, save.operation == .saveOperation {
+      refreshFileState()
+      if fileState == .readOnly {
+        resolveFileState()
+        return
+      }
+    }
+    guard let snapshotRequester = snapshotRequester(for: save) else {
       finishCurrentSave(EditorBridgeError.editorUnavailable)
       return
     }

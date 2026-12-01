@@ -532,6 +532,94 @@ final class SidebarNavigationTests: XCTestCase {
   }
 
   @MainActor
+  func testSidebarMathLoadsReadOnlyPermissionBeforeReplacingTheEditor() throws {
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func paragraph(_ url: URL) -> String { "正文 " + url.deletingPathExtension().lastPathComponent }
+    func markdown(_ url: URL) -> String { paragraph(url) + "\n\n$$\nx^2\n$$\n" }
+    let lockedURL = root.appendingPathComponent("locked.md")
+    let writableURL = root.appendingPathComponent("writable.md")
+    for url in [lockedURL, writableURL] { try Data(markdown(url).utf8).write(to: url) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: lockedURL.path)
+    let catalog = try SidebarCatalog.scan(folder: root)
+    let access = SidebarWorkspaceBridge.FolderAccess(root)
+    let source = InkoraDocument()
+    source.navigationReviewer = { $0(true) }
+    try source.read(from: Data("# 起始\n".utf8), ofType: type)
+    let editor = EditorViewController(
+      document: source, resourceBundle: Bundle(for: Self.self),
+      sidebarDocumentFactory: { _ in InkoraDocument() })
+    let window = NSWindow(contentViewController: editor)
+    let windowController = NSWindowController(window: window)
+    source.addWindowController(windowController)
+    source.attachSidebarEditor(editor)
+    let web = try XCTUnwrap(editor.view as? WKWebView)
+    defer {
+      if let document = editor.document {
+        document.removeWindowController(windowController)
+        NSDocumentController.shared.removeDocument(document)
+        document.close()
+      }
+      window.close()
+    }
+    for (url, permission) in [(lockedURL, DocumentFileState.readOnly), (writableURL, .current)] {
+      let entry = try XCTUnwrap(catalog.files.first { $0.relativePath == url.lastPathComponent })
+      let file = try catalog.openFile(id: entry.id, catalogID: catalog.id)
+      var completed = false
+      var failure: Error?
+      editor.navigateSidebarFile(file, access: access) { error in
+        completed = true
+        failure = error
+      }
+      XCTAssertTrue(completed)
+      XCTAssertNil(failure)
+      guard failure == nil else { return }
+      let target = try XCTUnwrap(editor.document)
+      target.navigationReviewer = { $0(true) }
+      XCTAssertEqual(target.fileState, permission)
+      try waitForJavaScript(
+        """
+        document.querySelector('#editor > p')?.textContent === '\(paragraph(url))' &&
+          !!document.querySelector('button[aria-label="编辑块公式"]')
+        """, in: web)
+      let opened = try javaScript(
+        """
+        (() => {
+          document.querySelector('button[aria-label="编辑块公式"]').click();
+          const remove = [...document.querySelectorAll('.block-math-editor button')]
+            .find(button => button.textContent === '删除');
+          remove?.click();
+          return !!remove;
+        })()
+        """, in: web)
+      XCTAssertEqual(opened as? Bool, permission == .current)
+      XCTAssertEqual(try Data(contentsOf: url), Data(markdown(url).utf8))
+      if permission == .readOnly {
+        XCTAssertEqual(target.bridgeRevision, 0)
+        XCTAssertFalse(target.isDocumentEdited)
+        XCTAssertThrowsError(
+          try target.write(to: url, ofType: type, for: .saveOperation, originalContentsURL: url))
+      } else {
+        try waitForJavaScript("!document.querySelector('.math-preview')", in: web)
+        XCTAssertEqual(target.bridgeRevision, 1)
+        XCTAssertTrue(target.isDocumentEdited)
+        let saved = expectation(description: "save writable sidebar document")
+        var saveError: Error?
+        target.save(to: url, ofType: type, for: .saveOperation) { error in
+          saveError = error
+          saved.fulfill()
+        }
+        wait(for: [saved], timeout: 5)
+        XCTAssertNil(saveError)
+        XCTAssertEqual(try Data(contentsOf: url), Data((paragraph(url) + "\n").utf8))
+        XCTAssertFalse(target.isDocumentEdited)
+      }
+    }
+  }
+
+  @MainActor
   func testVerifiedBytesEstablishDiskBaselineAndRejectExternalChange() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

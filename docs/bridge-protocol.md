@@ -72,7 +72,7 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 展开「插入」菜单及派发「数学公式块…」时以 `queryState(verifyMathBlock: true)` 验证落点。普通查询和状态广播只复用当前编辑状态已有的验证结果。Native 在派发前核对活动可写文档、焦点、修订和有向 UTF-16 原文选区。Web 执行时复核同一位置，确认选区触及的最后一个合法顶层块边界或空段落，再把焦点交给就地草稿。取消保留原文、选区和历史。完成新建及就地编辑器中显式删除已提交公式各形成一次可撤销编辑。
 
-Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状态变化时向同一文档和加载代际发送 `setBlockMathEditingAllowed`。权限更新独立于内容修订。已打开的公式草稿在完成或显式删除前再次检查当前权限，Escape 仍可取消。
+Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状态变化时向同一文档和加载代际发送 `setBlockMathEditingAllowed`。权限更新独立于内容修订，仍使用 Bridge 的 request ID 去重。已打开的公式草稿在完成或显式删除前再次检查当前权限，Escape 仍可取消。
 
 `queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。Web 执行时再核对焦点、组合输入和端点。
 
@@ -81,6 +81,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 `insertImage`仅在能力列表中表示可打开Native文件选择器；Native重新queryState验证同一加载代际后复用既有图片流程，不向Web发送`executeCommand(insertImage)`。实际图片插入仍走`applyImageImport`，不另造DOM点击入口。
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。
+
+只读文件已有未提交公式草稿时，用户明确另存到另一个文件，Native 可以为该次 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 在当前文档、加载代际和 request ID 均通过校验后，用现有编辑器完成一次公式草稿，再生成快照。普通保存、恢复和关闭快照继续拒绝未提交草稿。Native 保留原路径的写入防护，成功写盘后才确认保存点。
 
 ### `markSaved`
 

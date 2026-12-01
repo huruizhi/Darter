@@ -58,6 +58,8 @@ export interface EditorState {
   viewMode?: EditorViewMode;
 }
 
+type SnapshotOwnership = { readonly raw: string; readonly imageURIs: readonly string[] };
+
 export interface EditableState {
   dirty: boolean;
   canUndo: boolean;
@@ -119,6 +121,7 @@ export type NativeCommand = PresentationCommand
       requestID: string;
       documentID: string;
       revision: number;
+      saveAsLoadRequestID?: string;
     }
   | {
       protocolVersion: 1;
@@ -284,6 +287,8 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         requestID,
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
+        ...(value.saveAsLoadRequestID !== undefined
+          ? { saveAsLoadRequestID: requireString(value, "saveAsLoadRequestID") } : {}),
       };
     case "markSaved":
       return {
@@ -477,7 +482,8 @@ export class EditorProtocolSession {
 
   createSnapshot(
     command: Extract<NativeCommand, { type: "createSnapshot" }>,
-    ownership: { readonly raw: string; readonly imageURIs: readonly string[] } | string,
+    ownership: SnapshotOwnership | string | (() => SnapshotOwnership | { error: string }),
+    acceptedLoadRequestID?: string,
   ): EditorMessage {
     const duplicate = this.claimRequest(command.requestID);
     if (duplicate) return duplicate;
@@ -486,13 +492,16 @@ export class EditorProtocolSession {
     }
     if (
       command.documentID !== this.state.documentID ||
-      command.revision > this.state.revision
+      command.revision > this.state.revision ||
+      (command.saveAsLoadRequestID !== undefined && command.saveAsLoadRequestID !== acceptedLoadRequestID)
     ) {
       return this.error("stale_revision", command.requestID, "Revision is ahead or mismatched");
     }
-    const captured = typeof ownership === "string"
-      ? { raw: ownership, imageURIs: undefined }
-      : ownership;
+    const source = typeof ownership === "function" ? ownership() : ownership;
+    if (typeof source !== "string" && "error" in source) {
+      return this.error("editor_not_ready", command.requestID, source.error);
+    }
+    const captured = typeof source === "string" ? { raw: source, imageURIs: undefined } : source;
     return {
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       type: "snapshotReady",
@@ -570,6 +579,14 @@ export class EditorProtocolSession {
       ...getEditableState(),
     };
     return this.stateChanged(command.requestID);
+  }
+
+  acceptsBlockMathPermission(
+    command: Extract<NativeCommand, { type: "setBlockMathEditingAllowed" }>,
+    acceptedLoadRequestID: string | undefined,
+  ): boolean {
+    return !this.claimRequest(command.requestID) && command.documentID === this.state?.documentID &&
+      command.loadRequestID === acceptedLoadRequestID;
   }
 
   present(
