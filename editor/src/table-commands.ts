@@ -1,19 +1,19 @@
 export type TableAlignment = "none" | "left" | "center" | "right";
-export type TableCommandType =
-  | "add_row_before"
-  | "add_row_after"
-  | "delete_row"
-  | "add_column_before"
-  | "add_column_after"
-  | "delete_column"
-  | "align_none"
-  | "align_left"
-  | "align_center"
-  | "align_right"
-  | "delete_table"
-  | "move_row"
-  | "move_column"
-  | "resize";
+export const TABLE_MENU_COMMANDS = {
+  tableAddRowBefore: "add_row_before",
+  tableAddRowAfter: "add_row_after",
+  tableDeleteRow: "delete_row",
+  tableAddColumnBefore: "add_column_before",
+  tableAddColumnAfter: "add_column_after",
+  tableDeleteColumn: "delete_column",
+  tableAlignLeft: "align_left",
+  tableAlignCenter: "align_center",
+  tableAlignRight: "align_right",
+  tableAlignNone: "align_none",
+  tableDelete: "delete_table",
+} as const;
+export type TableMenuCommand = keyof typeof TABLE_MENU_COMMANDS;
+export type TableCommandType = typeof TABLE_MENU_COMMANDS[TableMenuCommand] | "move_row" | "move_column" | "resize";
 
 export type TableCommandMeta = {
   type: TableCommandType;

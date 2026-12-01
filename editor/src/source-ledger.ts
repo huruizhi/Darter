@@ -3,7 +3,7 @@
 import MarkdownIt, { type Token } from 'markdown-it';
 import type { Node as PMNode } from 'prosemirror-model';
 import { parse as parseCanonicalSource, type Range, type CanonicalTokenEvidence } from "./source-document";
-import { referenceDefinitions, type ReferenceLineRange } from "./reference-context";
+import { referenceDefinitions, type EffectiveReferences, type ReferenceLineRange } from "./reference-context";
 import { gfmAutolinks, installGfmAutolinks } from "./gfm-autolinks";
 import { lineTable, prefixCursor, containerLine, mapInlineToken, tableCellsForLine, tableCellInlineInput, type InlineInput, type AcceptedOpaqueInline, type AcceptedDelimiter } from "./source-token-provenance";
 
@@ -119,6 +119,7 @@ type ScanState = {
   atoms: Atom[];
   expectations: LinkExpectation[];
   references: Map<string, ReferenceDefinition>;
+  inheritedReferences?: EffectiveReferences;
   ownerSerial: number;
 };
 type TextLeaf = {
@@ -430,10 +431,11 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
             rawReference = text.slice(bracket + 1, labelEnd);
           }
           referenceKey = rawReference === undefined ? undefined : normalizeReference(rawReference);
-          const definition = referenceKey === undefined ? undefined : state.references.get(referenceKey);
+          const definition = referenceKey === undefined ? undefined
+            : state.inheritedReferences?.[referenceKey] ?? state.references.get(referenceKey);
           if (definition) {
             href = definition.href;
-            title = definition.title;
+            title = definition.title || null;
             resolved = true;
           }
         }
@@ -890,7 +892,8 @@ export function buildSourceLedger(source: string, pmDoc: PMNode, ranges: readonl
             root.descendants((node, pos) => visitor(node, range.pos + 1 + pos));
           }
         : visitor => pmDoc.nodesBetween(range.pos, range.pos + range.size, visitor);
-      const state: ScanState = { spans: [], atoms: [], expectations: [], references, ownerSerial, opaque, delimiters };
+      const state: ScanState = { spans: [], atoms: [], expectations: [], references,
+        inheritedReferences: accepted.inheritedReferences, ownerSerial, opaque, delimiters };
       if (range.kind === 'horizontal_rule') {
         const token = indexedTokensByRange[rangeIndex].find(item => item.token.type === 'hr');
         if (!token) throw Error('水平线没有同次解析的已接受 token');

@@ -2,7 +2,7 @@ import MarkdownIt, { type Token } from "markdown-it";
 import type { Node as PMNode } from "prosemirror-model";
 import { parseAcceptedMarkdownTokens, configureProjectionTokens } from "./markdown-codec";
 import { inkoraSchema as schema } from "./schema";
-import { installReferenceCapture, referenceLineRanges, type ReferenceLineRange } from "./reference-context";
+import { installReferenceCapture, referenceLineRanges, type EffectiveReferences, type ReferenceLineRange } from "./reference-context";
 import { installProtectedSyntax } from "./protected-syntax";
 import { installGfmAutolinks } from "./gfm-autolinks";
 import { installContainerProvenance, installInlineProvenance, bindOpaqueInlineSource, type AcceptedOpaqueInline } from "./source-token-provenance";
@@ -10,7 +10,12 @@ import { installContainerProvenance, installInlineProvenance, bindOpaqueInlineSo
 export { schema };
 
 export type Range = { start: number; end: number; pos: number; size: number; kind: string; issue?: string };
-export type CanonicalTokenEvidence = { readonly raw: string; readonly tokens: Token[]; readonly references: readonly ReferenceLineRange[] };
+export type CanonicalTokenEvidence = {
+  readonly raw: string;
+  readonly tokens: Token[];
+  readonly references: readonly ReferenceLineRange[];
+  readonly inheritedReferences?: EffectiveReferences;
+};
 export type Issue = { code: string; start: number; end: number; message: string };
 const tokenizer = new MarkdownIt('commonmark', { html: true }).enable(['table', 'strikethrough']);
 installReferenceCapture(tokenizer);
@@ -19,10 +24,11 @@ installContainerProvenance(tokenizer);
 installInlineProvenance(tokenizer);
 installGfmAutolinks(tokenizer);
 configureProjectionTokens(tokenizer);
-export function parse(source: string, pendingMathFence?: number) {
+export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
   const blockEnv: Record<string, unknown> = { source: source.replace(/^\uFEFF/, '') };
+  if (inheritedReferences) blockEnv.references = Object.assign(Object.create(null), inheritedReferences);
   if (pendingMathFence !== undefined) {
     const physicalStart = pendingMathFence === 1 && source.startsWith('\uFEFF') ? 0 : pendingMathFence;
     blockEnv.pendingMathFenceLine = starts.indexOf(physicalStart);
@@ -45,9 +51,10 @@ export function parse(source: string, pendingMathFence?: number) {
   let cursor = 0, pos = 0;
   // Only accepted CommonMark reference definitions own these hidden gaps.
   // Canonical footnote definitions have already become opaque block tokens.
+  const references = referenceLineRanges(blockEnv);
   const gapParts: string[] = [];
   let gapCursor = 0;
-  for (const definition of referenceLineRanges(blockEnv)) {
+  for (const definition of references) {
     const from = starts[definition.startLine];
     const to = starts[definition.endLine] ?? source.length;
     gapParts.push(source.slice(gapCursor, from));
@@ -87,7 +94,10 @@ export function parse(source: string, pendingMathFence?: number) {
   if (!cleanGap(cursor, source.length)) throw Error('尾部存在无法归属的原文范围');
   if (!nodes.length) nodes.push(schema.nodes.paragraph.create());
   return { doc: schema.topNodeType.createChecked(null, nodes), ranges, issues,
+    effectiveReferences: blockEnv.references as EffectiveReferences | undefined,
     opaqueSpans: blockTokens.flatMap(token => [token, ...(token.children ?? [])]
       .flatMap(child => child.meta?.inkoraAccepted ? [{ ...child.meta.inkoraAccepted } as AcceptedOpaqueInline] : [])),
-    tokenEvidence: { raw: source, tokens: blockTokens, references: referenceLineRanges(blockEnv) } satisfies CanonicalTokenEvidence };
+    tokenEvidence: {
+      raw: source, tokens: blockTokens, references, inheritedReferences,
+    } satisfies CanonicalTokenEvidence };
 }

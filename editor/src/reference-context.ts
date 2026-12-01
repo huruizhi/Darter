@@ -18,6 +18,7 @@ export type ReferenceLineRange = {
   definition?: DefinitionProvenance;
 };
 export type SourceReferenceDefinition = DefinitionProvenance & { from: number; to: number };
+export type EffectiveReferences = Readonly<Record<string, Readonly<{ href: string; title: string }>>>;
 
 const captureKey = '__inkoraReferenceLineRanges';
 const wrappedKey = Symbol('inkoraReferenceCapture');

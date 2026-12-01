@@ -5,6 +5,7 @@ final class EditorViewMenu: NSMenu {}
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
   private weak var formatMenu: NSMenu?
+  private weak var tableMenu: NSMenu?
 
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
@@ -15,9 +16,11 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     installFormatMenu(in: mainMenu)
 
     let insertMenu = NSMenu(title: "插入")
-    addEditorAction("表格", .insertTable, to: insertMenu, key: "t", modifiers: [.command, .option])
+    installTableMenu(in: insertMenu)
+    insertMenu.addItem(.separator())
     addEditorAction("图片…", .insertImage, to: insertMenu, key: "I", modifiers: [.command, .shift])
     addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
+    insertMenu.addItem(.separator())
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
@@ -50,6 +53,36 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     viewMenu.delegate = self
     mainMenu.addItem(viewItem)
 
+  }
+
+  private func installTableMenu(in insertMenu: NSMenu) {
+    let menu = NSMenu(title: "表格")
+    addEditorAction(
+      "插入表格…", .insertTable, to: menu, key: "t", modifiers: [.command, .option])
+    let groups: [[(String, BridgeEditorCommand)]] = [
+      [
+        ("在上方插入行", .tableAddRowBefore), ("在下方插入行", .tableAddRowAfter),
+        ("删除当前行", .tableDeleteRow),
+      ],
+      [
+        ("在左侧插入列", .tableAddColumnBefore), ("在右侧插入列", .tableAddColumnAfter),
+        ("删除当前列", .tableDeleteColumn),
+      ],
+      [
+        ("左对齐", .tableAlignLeft), ("居中", .tableAlignCenter), ("右对齐", .tableAlignRight),
+        ("取消对齐", .tableAlignNone),
+      ],
+      [("删除表格", .tableDelete)],
+    ]
+    for group in groups {
+      menu.addItem(.separator())
+      for (title, command) in group { addEditorAction(title, command, to: menu) }
+    }
+    let item = NSMenuItem(title: "表格", action: nil, keyEquivalent: "")
+    item.submenu = menu
+    menu.delegate = self
+    tableMenu = menu
+    insertMenu.addItem(item)
   }
 
   private func installFormatMenu(in mainMenu: NSMenu) {
@@ -116,7 +149,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
   func refreshCommands(
     in menu: NSMenu, using controller: EditorViewController, completion: @escaping () -> Void = {}
   ) {
-    controller.refreshEditorCommands(verifyFormats: menu === formatMenu) { [weak menu] in
+    controller.refreshEditorCommands(
+      verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu
+    ) { [weak menu] in
       menu?.update()
       completion()
     }

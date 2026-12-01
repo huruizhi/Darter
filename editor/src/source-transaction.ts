@@ -2,10 +2,10 @@ import { planHeadingStartEdit } from './heading-start-edit';
 import { planEmptyParagraphEdit } from './empty-paragraph-edit';
 import { validTableSize, type TableCommandMeta } from "./table-commands";
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
-import { Selection, type EditorState, type Transaction } from 'prosemirror-state';
+import { EditorState, Selection, type Transaction } from 'prosemirror-state';
 import MarkdownIt from 'markdown-it';
 import { parse } from './source-document';
-import { buildSourceLedger, type SourceLedger } from './source-ledger';
+import { buildSourceLedger, sourceToVisual, visualToSource, type SourceLedger } from './source-ledger';
 import { listGapProjection, sameListContent } from './list-gap-projection';
 
 import { applyNativePatches, eolForLine, RejectedNativeEdit, type NativeRange, type NativePatch, type NativePlan, type LegacyNativePlan, type NativeAnchor, type SourcePosition } from './native-source-edit';
@@ -822,23 +822,7 @@ function structuralPipes(text: string): number[] {
   return offsets;
 }
 
-function rowCellBounds(source: string, line: SourceLine, column: number): { before: number; after: number; start: number; end: number } | null {
-  const text = source.slice(line.start, line.contentEnd);
-  const pipes = structuralPipes(text);
-  const leading = pipes[0] !== undefined && /^[>\t ]*$/.test(text.slice(0, pipes[0]));
-  const beforeIndex = leading ? column : column - 1;
-  const afterIndex = leading ? column + 1 : column;
-  const before = beforeIndex < 0 ? line.start - 1 : line.start + (pipes[beforeIndex] ?? -1);
-  const afterPipe = pipes[afterIndex];
-  if (afterPipe === undefined) return null;
-  let start = before + 1;
-  let end = line.start + afterPipe;
-  while (start < end && /[\t ]/.test(source[start])) start++;
-  while (end > start && /[\t ]/.test(source[end - 1])) end--;
-  return { before, after: line.start + afterPipe, start, end };
-}
-
-function splitTableSourceRow(text: string): { prefix: string; cells: string[]; suffix: string; leading: boolean; trailing: boolean } | null {
+function splitTableSourceRow(text: string) {
   const pipes = structuralPipes(text);
   const containerPrefix = /^(?:(?:[ \t]*>[ \t]?)|(?:[ \t]*(?:[-+*]|\d+[.)])[ \t]+))*[ \t]*/.exec(text)![0];
   if (!pipes.length) return { prefix: containerPrefix, cells: [text.slice(containerPrefix.length)], suffix: '', leading: false, trailing: false };
@@ -852,6 +836,12 @@ function splitTableSourceRow(text: string): { prefix: string; cells: string[]; s
   for (const at of [...cuts, end]) { cells.push(text.slice(from, at)); from = at + 1; }
   return { prefix: text.slice(0, leading ? pipes[0] : start), cells,
     suffix: trailing ? text.slice(pipes.at(-1)! + 1) : '', leading, trailing };
+}
+
+function renderTableSourceRow(row: ReturnType<typeof splitTableSourceRow>, cells = row.cells): string {
+  const leading = row.leading || !cells[0].trim();
+  const trailing = row.trailing || !cells.at(-1)!.trim();
+  return row.prefix + (leading ? '|' : '') + cells.join('|') + (trailing ? '|' : '') + row.suffix;
 }
 
 function tableCommandSourceRange(
@@ -881,12 +871,56 @@ function tableCommandSourceRange(
   };
 }
 
+function tableDeletionPlan(
+  source: string, tr: Transaction, range: { start: number; end: number }, tablePos: number, header: SourceLine,
+  parseCandidate: typeof parse,
+): NativePlan {
+  const { prefix } = splitTableSourceRow(source.slice(header.start, header.contentEnd));
+  const insert = prefix.includes('>') ? prefix : '';
+  const patches = [{ from: range.start, to: range.end, insert }];
+  const candidate = applyNativePatches(source, patches);
+  const parsed = parseCandidate(candidate);
+  const { $head } = tr.selection;
+  const empty = $head.pos === tablePos + 1 && $head.parent.type.name === 'paragraph' &&
+    $head.parent.content.size === 0;
+  // A top-level blank line may represent the new caret ahead of another block.
+  const withoutEmpty = empty && $head.depth === 1 && tr.doc.childCount > 1
+    ? tr.doc.copy(tr.doc.content.cut(0, tablePos).append(tr.doc.content.cut(tablePos + 2))) : null;
+  if (parsed.issues.length || (!parsed.doc.eq(tr.doc) && !withoutEmpty?.eq(parsed.doc))) {
+    throw Error('删除表格会改变相邻块的结构');
+  }
+  let sourceCaret = range.start + insert.length;
+  if (empty) {
+    if (sourceCaret !== candidate.length && !/^(?:\r\n|\n)/.test(candidate.slice(sourceCaret))) {
+      throw Error('删除表格后没有空白插入点');
+    }
+    const text = 'x';
+    const written = parse(candidate.slice(0, sourceCaret) + text + candidate.slice(sourceCaret));
+    const expected = EditorState.create({ doc: tr.doc }).tr.insertText(text, $head.pos).doc;
+    if (written.issues.length || !written.doc.eq(expected)) throw Error('删除表格后无法在原位继续写作');
+  } else {
+    const built = buildSourceLedger(candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence);
+    if (!built.ok) throw Error(built.reason);
+    const affinity = $head.parentOffset === 0 ? 'right' : 'left';
+    const mapped = visualToSource(built.ledger, $head.pos, $head.pos, { collapsedAffinity: affinity });
+    if (!mapped.ok) throw Error(mapped.reason);
+    const position = sourceToVisual(built.ledger, mapped.head, mapped.head, { collapsedAffinity: affinity });
+    if (!position.ok || position.head !== $head.pos) throw Error('删表后的光标缺少原文位置依据');
+    sourceCaret = mapped.head;
+  }
+  return { patches, candidate, kind: 'table-structure', resolvePlacement: target => {
+    if (target.doc !== tr.doc || !target.selection.eq(tr.selection)) throw Error('删表后的选区已变更');
+    return { sourceCaret, sourceBoundary: { pmPos: $head.pos, sourceOffset: sourceCaret, reason: '删除表格后的写作位置' } };
+  } };
+}
+
 function tableCommandPlan(
   source: string,
   state: EditorState,
   tr: Transaction,
   ranges: readonly NativeRange[],
   fallbackEol: '\r\n' | '\n',
+  parseCandidate: typeof parse,
 ): NativePlan | null {
   const meta = tr.getMeta('inkoraTableCommand') as TableCommandMeta | undefined;
   if (!meta) return null;
@@ -894,6 +928,7 @@ function tableCommandPlan(
   if (!range) throw Error('表格结构命令已过期或不属于当前 table 范围');
   const lines = sourceLines(source, range.start, range.end);
   if (lines.length < 2) throw Error('表格结构命令缺少表头或分隔行');
+  if (meta.type === 'delete_table') return tableDeletionPlan(source, tr, range, meta.tablePos, lines[0], parseCandidate);
   const table = tr.before.nodeAt(meta.tablePos);
   const columns = table?.firstChild?.firstChild?.childCount ?? 0;
   if (!columns) throw Error('表格结构命令无法确定列数');
@@ -907,14 +942,13 @@ function tableCommandPlan(
       const target = meta.targetIndex!;
       if (!Number.isInteger(target) || target < 1 || target >= rowCount || meta.rowIndex < 1 || meta.rowIndex >= rowCount) throw Error('移动数据行范围无效');
       // Move row payloads; EOL and container prefix belong to their destination.
-      const prefixes = content.map(text => splitTableSourceRow(text)?.prefix ?? '');
+      const prefixes = content.map(text => splitTableSourceRow(text).prefix);
       const original = content.map((text, index) => text.slice(prefixes[index].length));
       original.splice(target + 1, 0, original.splice(meta.rowIndex + 1, 1)[0]);
       content.splice(0, content.length, ...original.map((payload, index) => prefixes[index] + payload));
     } else {
       for (let index = 0; index < lines.length; index++) {
         const line = splitTableSourceRow(content[index]);
-        if (!line) throw Error('无法确定表格单元格范围');
         const cells = [...line.cells];
         while (cells.length < columns) cells.push('  ');
         if (meta.type === 'move_column') {
@@ -927,12 +961,11 @@ function tableCommandPlan(
           if (count > columns) cells.splice(columns, 0, ...Array(count - columns).fill(index === 1 ? ' --- ' : '  '));
           else cells.splice(count, columns - count);
         }
-        content[index] = line.prefix + (line.leading || !cells[0].trim() ? '|' : '') + cells.join('|') +
-          (line.trailing || !cells.at(-1)!.trim() ? '|' : '') + line.suffix;
+        content[index] = renderTableSourceRow(line, cells);
       }
       if (meta.type === 'resize') {
         const total = meta.rows! + 1;
-        const prefix = splitTableSourceRow(content[1])!.prefix;
+        const prefix = splitTableSourceRow(content[1]).prefix;
         while (content.length < total) content.push(prefix + '|' + '  |'.repeat(meta.columns!));
         content.length = total;
       }
@@ -949,8 +982,7 @@ function tableCommandPlan(
     const row = meta.rowIndex === 0 ? 1 : Math.min(meta.rowIndex + 1, lines.length - 1);
     const selectedLine = lines[row];
     const rowEol = selectedLine.eol || eolForLine(source, selectedLine.start, fallbackEol);
-    const firstPipe = structuralPipes(source.slice(selectedLine.start, selectedLine.contentEnd))[0] ?? 0;
-    const prefix = source.slice(selectedLine.start, selectedLine.start + firstPipe);
+    const { prefix } = splitTableSourceRow(source.slice(selectedLine.start, selectedLine.contentEnd));
     const empty = `${prefix}|${'  |'.repeat(columns)}`;
     if (meta.type === 'add_row_before' && meta.rowIndex > 0) {
       patches.push({ from: lines[row].start, to: lines[row].start, insert: empty + rowEol });
@@ -961,7 +993,9 @@ function tableCommandPlan(
     if (meta.rowIndex <= 0) throw Error('不能删除表头行');
     const row = lines[meta.rowIndex + 1];
     if (!row) throw Error('删除行目标已过期');
-    if (row.end > row.contentEnd) patches.push({ from: row.start, to: row.end, insert: '' });
+    // The table range ends at the last row's content, before its physical EOL.
+    const rowEol = row.eol || /^(?:\r\n|\n)/.exec(source.slice(row.contentEnd, row.contentEnd + 2))?.[0];
+    if (rowEol) patches.push({ from: row.start, to: row.contentEnd + rowEol.length, insert: '' });
     else {
       let from = row.start;
       if (from > range.start && source[from - 1] === '\n') {
@@ -970,42 +1004,44 @@ function tableCommandPlan(
       }
       patches.push({ from, to: row.contentEnd, insert: '' });
     }
-  } else if (meta.type === 'add_column_before' || meta.type === 'add_column_after') {
+  } else if (meta.type === 'add_column_before' || meta.type === 'add_column_after' || meta.type === 'delete_column') {
+    if (meta.type === 'delete_column' && columns <= 1) throw Error('不能删除表格最后一列');
     for (const [index, line] of lines.entries()) {
-      const bounds = rowCellBounds(source, line, meta.columnIndex);
-      if (!bounds) {
+      const row = splitTableSourceRow(source.slice(line.start, line.contentEnd));
+      const { cells } = row;
+      if (meta.columnIndex >= cells.length) {
         if (index >= 2) continue;
         throw Error(`第 ${index + 1} 行缺少目标列边界`);
       }
-      const at = meta.type === 'add_column_before' ? bounds.before + 1 : bounds.after + 1;
-      patches.push({ from: at, to: at, insert: index === 1 ? ' --- |' : '  |' });
-    }
-  } else if (meta.type === 'delete_column') {
-    if (columns <= 1) throw Error('不能删除表格最后一列');
-    for (const [index, line] of lines.entries()) {
-      const bounds = rowCellBounds(source, line, meta.columnIndex);
-      if (!bounds) {
-        if (index >= 2) continue;
-        throw Error(`第 ${index + 1} 行缺少目标列边界`);
+      if (meta.type === 'delete_column') {
+        cells.splice(meta.columnIndex, 1);
+        if (!cells.length) cells.push('  ');
+        // Preserve a frame when deleting the only interior pipe in a row.
+        if (columns === 2 && cells.length === 1 && !row.leading) row.trailing = true;
+      } else {
+        const at = meta.columnIndex + (meta.type === 'add_column_after' ? 1 : 0);
+        if (at === cells.length && !row.trailing && !/[\t ]$/.test(cells[at - 1])) cells[at - 1] += ' ';
+        cells.splice(at, 0, index === 1 ? ' --- ' : '  ');
+        if (at === cells.length - 1) row.trailing = true;
       }
-      patches.push({ from: bounds.before + 1, to: bounds.after + 1, insert: '' });
+      patches.push({ from: line.start, to: line.contentEnd, insert: renderTableSourceRow(row) });
     }
   } else if (meta.type.startsWith('align_')) {
     const alignment = meta.alignment ?? meta.type.slice('align_'.length) as TableCommandMeta['alignment'];
-    const bounds = rowCellBounds(source, lines[1], meta.columnIndex);
-    if (!bounds) throw Error('分隔行缺少目标列边界');
-    const marker = source.slice(bounds.start, bounds.end);
-    const hyphens = marker.replace(/:/g, '');
-    if (!/^-{3,}$/.test(hyphens)) throw Error('分隔单元不是合法 GFM marker');
+    const line = lines[1];
+    const row = splitTableSourceRow(source.slice(line.start, line.contentEnd));
+    const cell = row.cells[meta.columnIndex];
+    const marker = cell && /^([\t ]*):?(-+):?([\t ]*)$/.exec(cell);
+    if (!marker) throw Error('分隔单元不是合法 GFM marker');
+    const [, before, hyphens, after] = marker;
     const replacement = `${alignment === 'left' || alignment === 'center' ? ':' : ''}${hyphens}${alignment === 'right' || alignment === 'center' ? ':' : ''}`;
-    patches.push({ from: bounds.start, to: bounds.end, insert: replacement });
-  } else if (meta.type === 'delete_table') {
-    patches.push({ from: range.start, to: range.end, insert: '' });
+    row.cells[meta.columnIndex] = before + replacement + after;
+    patches.push({ from: line.start, to: line.contentEnd, insert: renderTableSourceRow(row) });
   } else throw Error(`未知表格命令：${meta.type}`);
 
   const candidate = applyNativePatches(source, patches);
   try {
-    if (!parse(candidate).doc.eq(tr.doc)) throw Error('表格结构候选与 PM 投影语义不一致');
+    if (!parseCandidate(candidate).doc.eq(tr.doc)) throw Error('表格结构候选与 PM 投影语义不一致');
   } catch (error) {
     if (error instanceof Error && error.message === '表格结构候选与 PM 投影语义不一致') throw error;
     throw Error(`表格结构候选无法重解析：${error instanceof Error ? error.message : String(error)}`);
@@ -1256,7 +1292,7 @@ export function planNativeTransaction(
   const insertedTable = insertTablePlan(source, state, tr, ranges, fallbackEol);
   if (insertedTable) return insertedTable;
 
-  const table = tableCommandPlan(source, state, tr, ranges, fallbackEol);
+  const table = tableCommandPlan(source, state, tr, ranges, fallbackEol, parseCandidate);
   if (table) return table;
   const imageAttributes = imageAttributePlan(source, state, step, position);
   if (imageAttributes) return imageAttributes;

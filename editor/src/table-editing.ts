@@ -1,7 +1,7 @@
 import { bindTableInteractions } from "./table-interactions";
 import "./table-menu.css";
-import type { Node as PMNode } from "prosemirror-model";
-import { TextSelection, type EditorState } from "prosemirror-state";
+import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
+import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { bindContextToolbar } from "./context-tools";
 
@@ -16,6 +16,30 @@ type TableContext = {
   rowIndex: number;
   columnIndex: number;
 };
+
+function cellAt(position: ResolvedPos) {
+  for (let depth = position.depth; depth >= 4; depth--) {
+    const type = position.node(depth).type.name;
+    if (type !== "table_cell" && type !== "table_header") continue;
+    const tableDepth = depth - 3;
+    const table = position.node(tableDepth);
+    if (table.type.name !== "table") return null;
+    return {
+      tablePos: position.before(tableDepth),
+      rowIndex: position.index(depth - 2) + position.index(tableDepth),
+      columnIndex: position.index(depth - 1),
+    };
+  }
+  return null;
+}
+
+export function selectedTableCell(state: EditorState) {
+  if (!(state.selection instanceof TextSelection)) return null;
+  // The toolbar uses the first cell in a range. Require both endpoints to
+  // belong to the same table occurrence before using that cell from a menu.
+  const first = cellAt(state.selection.$from);
+  return first && cellAt(state.selection.$to)?.tablePos === first.tablePos ? first : null;
+}
 
 function tableRows(table: PMNode): PMNode[] {
   const rows: PMNode[] = [];
@@ -135,14 +159,34 @@ function rebuildTable(context: TableContext, command: TableCommandType, details:
   return schema.nodes.table.createChecked(table.attrs, sections);
 }
 
-export function applyTableCommand(view: EditorView, tablePos: number, type: TableCommandType, details: Partial<Omit<TableCommandMeta, "type" | "tablePos">> = {}): boolean {
-  if (view.composing || !view.editable || view.isDestroyed) return false;
-  const context = contextFor(view.state, tablePos);
-  if (!context) return false;
+type TableCommandDetails = Partial<Omit<TableCommandMeta, "type" | "tablePos">>;
+type TableCommandProof = (transaction: Transaction) => boolean;
+
+function deleteTable(state: EditorState, from: number, to: number): Transaction {
+  if (state.doc.resolve(from).parent.childCount > 1) {
+    const tr = state.tr.delete(from, to);
+    const boundary = tr.doc.resolve(from);
+    for (const direction of [1, -1]) {
+      const selection = Selection.findFrom(boundary, direction, true);
+      if (selection && selection.$head.depth > boundary.depth &&
+          selection.$head.start(boundary.depth) === boundary.start() && !cellAt(selection.$head)) {
+        return tr.setSelection(selection);
+      }
+    }
+  }
+  const tr = state.tr.replaceWith(from, to, state.schema.nodes.paragraph.create());
+  return tr.setSelection(TextSelection.create(tr.doc, from + 1));
+}
+
+export function tableCommandTransaction(
+  state: EditorState, tablePos: number, type: TableCommandType, details: TableCommandDetails = {},
+): Transaction | null {
+  const context = contextFor(state, tablePos);
+  if (!context) return null;
   if (details.rowIndex !== undefined) context.rowIndex = details.rowIndex;
   if (details.columnIndex !== undefined) context.columnIndex = details.columnIndex;
   if (!Number.isInteger(context.rowIndex) || context.rowIndex < 0 || context.rowIndex >= context.rows.length ||
-      !Number.isInteger(context.columnIndex) || context.columnIndex < 0 || context.columnIndex >= context.rows[0].childCount) return false;
+      !Number.isInteger(context.columnIndex) || context.columnIndex < 0 || context.columnIndex >= context.rows[0].childCount) return null;
   const meta: TableCommandMeta = {
     ...details,
     type,
@@ -152,14 +196,11 @@ export function applyTableCommand(view: EditorView, tablePos: number, type: Tabl
     alignment: type.startsWith("align_") ? type.slice(6) as TableAlignment : undefined,
   };
   if (type === "delete_table") {
-    const paragraph = view.state.schema.nodes.paragraph.create();
-    view.dispatch(view.state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, paragraph)
-      .setMeta("inkoraTableCommand", meta));
-    return true;
+    return deleteTable(state, tablePos, tablePos + context.table.nodeSize).setMeta("inkoraTableCommand", meta);
   }
   const next = rebuildTable(context, type, details);
-  if (!next) return false;
-  let tr = view.state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
+  if (!next || next.eq(context.table)) return null;
+  const tr = state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
   const targetRow = Math.min(type === "move_row" ? details.targetIndex! : context.rowIndex, tableRows(next).length - 1);
   const targetColumn = Math.min(type === "move_column" ? details.targetIndex! : context.columnIndex, tableRows(next)[0].childCount - 1);
   const positions: number[][] = [];
@@ -168,9 +209,18 @@ export function applyTableCommand(view: EditorView, tablePos: number, type: Tabl
     if (["table_cell", "table_header"].includes(child.type.name)) positions.at(-1)!.push(tablePos + offset + 2);
   });
   const caret = positions[targetRow][targetColumn];
-  tr = tr.setSelection(TextSelection.create(tr.doc, caret));
-  view.dispatch(tr.setMeta("inkoraTableCommand", meta));
-  return view.state.doc.eq(tr.doc);
+  return tr.setSelection(TextSelection.create(tr.doc, caret)).setMeta("inkoraTableCommand", meta);
+}
+
+export function applyTableCommand(
+  view: EditorView, tablePos: number, type: TableCommandType,
+  details: TableCommandDetails = {}, prove?: TableCommandProof,
+): boolean {
+  if (view.composing || !view.editable || view.isDestroyed) return false;
+  const transaction = tableCommandTransaction(view.state, tablePos, type, details);
+  if (!transaction || (prove && !prove(transaction))) return false;
+  view.dispatch(transaction);
+  return view.state.doc.eq(transaction.doc);
 }
 
 export const defaultTableMarkdown = "| 列 1 | 列 2 |\n| --- | --- |\n|  |  |";
@@ -208,6 +258,7 @@ export function insertDefaultTable(view: EditorView, size: TableSize = { columns
 
 type TableNodeViewOptions = {
   isComposing: () => boolean;
+  prove: TableCommandProof;
 };
 
 function commandButton(label: string, command: TableCommandType): HTMLButtonElement {
@@ -342,7 +393,7 @@ export function createTableNodeViews(options: TableNodeViewOptions) {
         }
         const pos = getPos();
         close();
-        if (pos !== undefined) applyTableCommand(view, pos, command);
+        if (pos !== undefined) applyTableCommand(view, pos, command, {}, options.prove);
       });
       (primary ? toolbar : menu).append(button);
     }

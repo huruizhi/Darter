@@ -891,6 +891,336 @@ it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () =>
   expect(h.lastRevision()).toBe(0);
 });
 
+it("只在明确查询时验证表格选区，并拒绝位置、文档、版本和模式失效的请求", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const verify = vi.spyOn(SourceAuthoritySession.prototype, "hasExactVisualSelection");
+  try {
+    const raw = "| A | B |\r\n| --- | --- |\r\n| 一 | 二 |\r\n\r\n| C |\r\n| --- |\r\n| 三 |";
+    const documentID = "table-guard";
+    let serial = 0;
+    const receive = (type: string, fields: Record<string, unknown> = {}) => {
+      const requestID = "table-guard-" + ++serial;
+      h.receive({ type, requestID, documentID, revision: 0, ...fields });
+      return h.sent.find(message => message.requestID === requestID);
+    };
+    receive("loadDocument", { text: raw });
+    const select = (start: number, end: number) => {
+      const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+      const cells = view.querySelectorAll("td");
+      view.focus();
+      h.dom.window.getSelection()!.setBaseAndExtent(cells[start].firstChild!, 1, cells[end].firstChild!, 0);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    const query = (verifyTables = true) => receive("queryState", { verifyTables, observeCommands: true })!.state!;
+    const action = (target: SentMessage["state"], overrides: Record<string, unknown> = {}) =>
+      receive("executeCommand", { command: "tableAlignRight",
+        selectionAnchor: target!.selectionAnchor, selectionHead: target!.selectionHead, ...overrides });
+    const refused = (message: SentMessage | undefined, code = "command_rejected") =>
+      expect(message).toMatchObject({ type: "editorError", code });
+    const assertUnavailable = (state: ReturnType<typeof query>) =>
+      expect(state.availableCommands!.some(command => command.startsWith("table"))).toBe(false);
+
+    select(1, 0);
+    assertUnavailable(query(false));
+    receive("queryState", { verifyFormats: true });
+    expect(verify).not.toHaveBeenCalled();
+    const sameTable = query();
+    expect(sameTable.availableCommands).toContain("tableAlignRight");
+    expect(verify).toHaveBeenCalledTimes(1);
+    query(false);
+    expect(verify).toHaveBeenCalledTimes(1);
+
+    select(2, 0);
+    await settle();
+    assertUnavailable(query(false));
+    expect(verify).toHaveBeenCalledTimes(1);
+    const crossTable = query();
+    assertUnavailable(crossTable);
+    refused(action(crossTable));
+    refused(action(sameTable));
+    select(0, 0);
+    const current = query();
+    refused(action(current, { documentID: "different" }), "stale_revision");
+    refused(action(current, { revision: 1 }), "stale_revision");
+    refused(action(current, { selectionAnchor: current.selectionHead, selectionHead: current.selectionAnchor }));
+
+    h.searchButton().click();
+    expect(h.dom.window.document.activeElement).toBe(h.searchQuery());
+    assertUnavailable(query());
+    refused(action(current));
+    h.searchClose().click();
+    select(0, 0);
+    const beforeComposition = query();
+    const view = h.editorHost().querySelector("#editor")!;
+    view.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true, data: "zhong" }));
+    assertUnavailable(query());
+    refused(action(beforeComposition));
+    view.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    await settle();
+
+    h.sourceMode().click();
+    assertUnavailable(query());
+    refused(action(query()));
+    receive("executeCommand", { command: "splitMode" });
+    assertUnavailable(query());
+    refused(action(query()));
+    expect(query()).toMatchObject({ revision: 0, canUndo: false, canRedo: false, dirty: false });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+  } finally {
+    verify.mockRestore();
+  }
+});
+
+it.each([
+  ["tableAlignRight", "A | B\n--- | ---:\n一 | 二\n"],
+  ["tableAddRowAfter", "A | B\n--- | ---\n一 | 二\n|  |  |\n"],
+  ["tableAddColumnBefore", "A |  | B\n--- | --- | ---\n一 |  | 二\n"],
+  ["tableAddColumnAfter", "A | B |  |\n--- | --- | --- |\n一 | 二 |  |\n"],
+  ["tableDeleteColumn", "A |\n--- |\n一 |\n"],
+])("表格菜单 %s 保留无边缘竖线表格的未改动原文", async (command, expected) => {
+  const h = await bootMain();
+  const raw = "A | B\n--- | ---\n一 | 二\n";
+  const documentID = "table-unpiped";
+  h.receive({ type: "loadDocument", requestID: "load-unpiped", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const text = editor.querySelector("td:last-child")!.firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "menu-unpiped", verifyTables: true });
+  const target = h.sent.find(message => message.requestID === "menu-unpiped")!.state!;
+  expect(target.availableCommands).toContain(command);
+  h.receive({ type: "executeCommand", requestID: "edit-unpiped", command, documentID, revision: 0,
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  expect(h.sent.find(message => message.requestID === "edit-unpiped")).toMatchObject({
+    type: "stateChanged", state: { revision: 1, canUndo: true },
+  });
+  h.receive({ type: "createSnapshot", requestID: "after-unpiped", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "after-unpiped")).toMatchObject({
+    type: "snapshotReady", text: expected, revision: 1,
+  });
+  h.receive({ type: "executeCommand", requestID: "undo-unpiped", command: "undo", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "undo-unpiped")).toMatchObject({
+    type: "stateChanged", state: { revision: 2, canUndo: false, canRedo: true },
+  });
+  h.receive({ type: "createSnapshot", requestID: "restored-unpiped", documentID, revision: 2 });
+  expect(h.sent.find(message => message.requestID === "restored-unpiped")).toMatchObject({
+    type: "snapshotReady", text: raw, revision: 2,
+  });
+});
+
+it("表格子菜单停用会合并相邻列表的删除动作", async () => {
+  const h = await bootMain();
+  const raw = "- 上文\n\n| A |\n| --- |\n\n- 下文\n";
+  const documentID = "table-between-lists";
+  h.receive({ type: "loadDocument", requestID: "load-separated-lists", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  h.dom.window.getSelection()!.collapse(editor.querySelector("th")!.firstChild!, 1);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "menu-separated-lists", verifyTables: true });
+  const target = h.sent.find(message => message.requestID === "menu-separated-lists")!.state!;
+  expect(target.availableCommands).toContain("tableAddRowAfter");
+  expect(target.availableCommands).not.toContain("tableDelete");
+  h.receive({ type: "executeCommand", requestID: "delete-separated-lists", command: "tableDelete",
+    documentID, revision: 0, selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  expect(h.sent.find(message => message.requestID === "delete-separated-lists")).toMatchObject({
+    type: "editorError", code: "command_rejected",
+  });
+  h.receive({ type: "createSnapshot", requestID: "after-separated-lists", documentID, revision: 0 });
+  expect(h.sent.find(message => message.requestID === "after-separated-lists")).toMatchObject({
+    type: "snapshotReady", text: raw, revision: 0,
+  });
+});
+
+it("独立表格冷查与换格只做一次整篇证明，热查及普通查询复用当前状态", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "provesDocumentChange");
+  try {
+    const prefix = "原文与表格分开。\n\n".repeat(80);
+    const raw = prefix + "| A | B |\r\n| --- | --- |\r\n| 一 | 二 |\n\n下文  \r\n";
+    const documentID = "scoped-table-proof";
+    let serial = 0;
+    const receive = (type: string, fields: Record<string, unknown> = {}) => {
+      const requestID = "scoped-table-" + ++serial;
+      h.receive({ type, documentID, requestID, revision: 0, ...fields });
+      return h.sent.find(message => message.requestID === requestID);
+    };
+    receive("loadDocument", { text: raw });
+    const select = (column: number) => {
+      const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+      editor.focus();
+      h.dom.window.getSelection()!.collapse(editor.querySelectorAll("td")[column].firstChild!, 1);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    const wholeDocumentProofs = () => prove.mock.calls.filter(([transaction]) =>
+      transaction.before.childCount > 1);
+    select(1);
+    receive("queryState", { observeCommands: true });
+    expect(prove).not.toHaveBeenCalled();
+    const cold = receive("queryState", { verifyTables: true })!.state!;
+    expect(cold.availableCommands).toEqual(expect.arrayContaining(["tableAlignRight", "tableDeleteRow", "tableDelete"]));
+    expect(wholeDocumentProofs()).toHaveLength(1);
+    prove.mockClear();
+    receive("queryState", { verifyTables: true });
+    receive("queryState");
+    expect(prove).not.toHaveBeenCalled();
+    select(0);
+    const moved = receive("queryState", { verifyTables: true })!.state!;
+    expect(moved.availableCommands).toContain("tableDeleteRow");
+    expect(wholeDocumentProofs()).toHaveLength(1);
+    receive("executeCommand", { command: "tableDeleteRow",
+      selectionAnchor: moved.selectionAnchor, selectionHead: moved.selectionHead });
+    expect(receive("createSnapshot", { revision: 1 })).toMatchObject({
+      type: "snapshotReady", revision: 1, text: prefix + "| A | B |\r\n| --- | --- |\r\n\n下文  \r\n",
+    });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
+it("表格同修订的能力查询沿用面板分析，普通状态查询仍刷新", async () => {
+  const h = await bootMain();
+  const { DocumentAnalysisPanel } = await import("./document-analysis-panel");
+  const update = vi.spyOn(DocumentAnalysisPanel.prototype, "update");
+  try {
+    h.receive({ type: "loadDocument", requestID: "load-table-analysis", documentID: "table-analysis", revision: 0,
+      text: "# 标题\n\n| A |\n| --- |\n| 一 |" });
+    await settle();
+    update.mockClear();
+    h.receive({ type: "queryState", requestID: "table-analysis-read", verifyTables: true });
+    await settle();
+    expect(update).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "table-analysis-ordinary" });
+    await settle();
+    expect(update).toHaveBeenCalled();
+  } finally {
+    update.mockRestore();
+  }
+});
+
+it.each([
+  { name: "相邻列表会接管缩进", prefix: "- upper\n\n", table: "A |  B\n--- |  ---\n一 |  二\n",
+    command: "tableDeleteColumn", column: 0, enabled: false },
+  { name: "有表外引用的候选仍可能进入相邻列表", prefix: "[ref]: /target\n\n- upper\n\n",
+    table: "A |  [ref]\n--- |  ---\n一 |  二\n", command: "tableDeleteColumn", column: 0, enabled: false },
+  { name: "表外源码诊断", prefix: "[^bad label]: /target\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
+    command: "tableAlignRight", column: 1, enabled: false, sourceCommit: true },
+  { name: "正常独立表", prefix: "上文\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
+    command: "tableAlignRight", column: 1, enabled: true },
+])("表格菜单预检与实际提交一致：$name", async ({ prefix, table, command, column, enabled, sourceCommit }) => {
+  const h = await bootMain();
+  const documentID = "table-differential";
+  const raw = prefix + table;
+  let serial = 0;
+  const receive = (type: string, fields: Record<string, unknown> = {}) => {
+    const requestID = "table-differential-" + ++serial;
+    h.receive({ type, documentID, requestID, revision: h.lastRevision(), ...fields });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  receive("loadDocument", { text: sourceCommit ? table : raw });
+  if (sourceCommit) {
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector("textarea")!;
+    area.value = raw;
+    area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+    h.sourceApply().click();
+    h.visualMode().click();
+  }
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor.ProseMirror")!;
+  editor.focus();
+  const text = editor.querySelectorAll("td")[column].firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  const basis = receive("queryState", { verifyTables: true })!.state!;
+  const result = receive("executeCommand", { command,
+    selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead });
+  expect(basis.availableCommands!.includes(command)).toBe(result?.type === "stateChanged");
+  expect(basis.availableCommands!.includes(command)).toBe(enabled);
+  if (!enabled) {
+    expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(receive("queryState")!.state).toMatchObject({
+      revision: basis.revision, dirty: basis.dirty, canUndo: basis.canUndo, canRedo: basis.canRedo,
+      selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", text: raw, revision: basis.revision });
+  } else {
+    expect(receive("createSnapshot")).toMatchObject({
+      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"), revision: basis.revision + 1,
+    });
+    receive("executeCommand", { command: "undo" });
+    expect(receive("queryState")!.state).toMatchObject({
+      canUndo: false, canRedo: true, selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", text: raw });
+  }
+});
+
+it.each([
+  ["行内代码", "`[ref]`", undefined, undefined, 0],
+  ["普通链接", "[一](/direct)", "td a", "/direct", 1],
+  ["转义方括号", "\\[ref\\]", undefined, undefined, 0],
+  ["普通未匹配方括号", "[unknown]", undefined, undefined, 0],
+  ["完整引用", "[一][ref]", "td a", "/target", 1],
+  ["折叠引用", "[ref][]", "td a", "/target", 1],
+  ["快捷引用", "[ref]", "td a", "/target", 1],
+  ["重复使用有效引用", "[一][ref] [二][ref]", "td a", "/target", 2],
+  ["引用图片", "![一][ref]", "td [data-image-href]", "/target", 1],
+] as const)("表格沿用有效引用且避免重复整篇证明：%s", async (_name, cell, selector, target, count) => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "provesDocumentChange");
+  try {
+    const raw = "上文  \r\n\r\n[ref]: /target \"题名\"  \n[REF]: /duplicate\r\n\r\n| A | B |\n| --- | --- |\n| " +
+      cell + " | 二 |\n\n相邻段  \r\n";
+    const documentID = "table-links-proof";
+    h.receive({ type: "loadDocument", requestID: "load-table-links", documentID, revision: 0, text: raw });
+    const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    editor.focus();
+    const verifyTarget = () => {
+      if (!selector) {
+        expect(editor.querySelector("td a")).toBeNull();
+        return;
+      }
+      const resources = editor.querySelectorAll<HTMLElement>(selector);
+      expect(resources).toHaveLength(count);
+      for (const resource of resources) {
+        expect(resource.getAttribute("href") ?? resource.dataset.imageHref).toBe(target);
+        if (target === "/target" && selector === "td a") expect(resource.getAttribute("title")).toBe("题名");
+      }
+    };
+    verifyTarget();
+    const text = editor.querySelector("td:last-child")!.firstChild!;
+    h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    h.receive({ type: "queryState", requestID: "table-links-state", verifyTables: true });
+    const basis = h.sent.find(message => message.requestID === "table-links-state")!.state!;
+    expect(basis.availableCommands).toContain("tableAlignRight");
+    const whole = prove.mock.calls.filter(([transaction]) => transaction.before.childCount > 1).length;
+    expect(whole).toBe(1);
+    h.receive({ type: "executeCommand", requestID: "table-links-align", documentID, revision: 0,
+      command: "tableAlignRight", selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead });
+    h.receive({ type: "createSnapshot", requestID: "table-links-snapshot", documentID, revision: 1 });
+    expect(h.sent.find(message => message.requestID === "table-links-snapshot")).toMatchObject({
+      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"), revision: 1,
+    });
+    verifyTarget();
+    h.receive({ type: "executeCommand", requestID: "table-links-undo", documentID, revision: 1, command: "undo" });
+    h.receive({ type: "queryState", requestID: "table-links-undone-state" });
+    expect(h.sent.find(message => message.requestID === "table-links-undone-state")!.state).toMatchObject({
+      revision: 2, canUndo: false, canRedo: true, selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    h.receive({ type: "createSnapshot", requestID: "table-links-undone", documentID, revision: 2 });
+    expect(h.sent.find(message => message.requestID === "table-links-undone")).toMatchObject({
+      type: "snapshotReady", text: raw, revision: 2,
+    });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
 it("显示菜单模式随分栏快捷键、源码命令和编辑器控件同步，保留源码草稿与方向", async () => {
   const h = await bootMain();
   const raw = "# 原题\r\n\r\n正文  \n";

@@ -34,6 +34,9 @@ enum BridgeEditorCommand: String, Codable {
   case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
   case insertLink, insertCodeBlock
+  case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
+  case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
+  case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone, tableDelete
   case formatBold, formatItalic, formatStrike, formatInlineCode
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
@@ -42,7 +45,17 @@ enum BridgeEditorCommand: String, Codable {
   var isHistory: Bool { self == .undo || self == .redo }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
-    self == .insertLink || self == .insertCodeBlock || isVisualFormat
+    self == .insertLink || self == .insertCodeBlock || isVisualFormat || isTableOperation
+  }
+
+  var isTableOperation: Bool {
+    switch self {
+    case .tableAddRowBefore, .tableAddRowAfter, .tableDeleteRow,
+      .tableAddColumnBefore, .tableAddColumnAfter, .tableDeleteColumn,
+      .tableAlignLeft, .tableAlignCenter, .tableAlignRight, .tableAlignNone, .tableDelete:
+      true
+    default: false
+    }
   }
 
   var isVisualFormat: Bool {
@@ -178,6 +191,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let loadRequestID: String?
   let observeCommands: Bool?
   let verifyFormats: Bool?
+  let verifyTables: Bool?
 
   init(
     protocolVersion: Int,
@@ -198,7 +212,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     imageOwnership: BridgeImageOwnershipProof? = nil,
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
-    observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil
+    observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
+    verifyTables: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -221,6 +236,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.observeCommands = observeCommands
     self.loadRequestID = loadRequestID
     self.verifyFormats = verifyFormats
+    self.verifyTables = verifyTables
   }
 
   static func loadDocument(
@@ -321,7 +337,8 @@ struct BridgeNativeCommand: Codable, Equatable {
   }
 
   static func queryState(
-    requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false
+    requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
+    verifyTables: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -340,7 +357,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       descriptors: nil,
       rewrites: nil,
       observeCommands: observeCommands ? true : nil,
-      verifyFormats: verifyFormats ? true : nil
+      verifyFormats: verifyFormats ? true : nil,
+      verifyTables: verifyTables ? true : nil
     )
   }
 

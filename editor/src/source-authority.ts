@@ -17,6 +17,8 @@ import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
+import type { TableCommandMeta } from "./table-commands";
+import type { EffectiveReferences } from "./reference-context";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -104,7 +106,7 @@ function baseLedger(raw: string, parsed: ReturnType<typeof parse>): SourceLedger
   if (direct.ok) return direct.ledger;
   const shadow = semanticWhitespaceShadow(raw);
   if (!shadow.removed.length) throw Error(`投影账本失败：${direct.reason}`);
-  const shadowParsed = parse(shadow.shadow);
+  const shadowParsed = parse(shadow.shadow, undefined, parsed.tokenEvidence.inheritedReferences);
   if (!shadowParsed.doc.eq(parsed.doc)) throw Error(`投影账本失败：${direct.reason}`);
   const fallback = buildSourceLedger(shadow.shadow, shadowParsed.doc, shadowParsed.ranges, shadowParsed.tokenEvidence);
   if (!fallback.ok) throw Error(`投影账本失败：${fallback.reason}`);
@@ -770,6 +772,7 @@ export class SourceAuthoritySession {
   private compositionStartRaw: string | undefined;
   private compositionGroup: CompositionGroup | null = null;
   private readonly options: EditorStateOptions;
+  private readonly inheritedReferences?: EffectiveReferences;
   private preferredEol: '\r\n' | '\n';
   private managedImageOwners = new Map<string, string>();
   private sourceCommit: SourceCommit | null = null;
@@ -777,6 +780,7 @@ export class SourceAuthoritySession {
   // immutable result across validation/acceptance/ledger construction;
   // projection proofs still bind raw + PM doc identity + projection identity.
   private parsedSourceCache: { raw: string; marker: number | undefined; parsed: ReturnType<typeof parse> } | null = null;
+  private baseLedgerCache: { raw: string; parsed: ReturnType<typeof parse>; ledger: SourceLedger } | null = null;
   private projectionContextCache: {
     raw: string;
     doc: PMNode;
@@ -792,8 +796,10 @@ export class SourceAuthoritySession {
     raw: string,
     options: EditorStateOptions = {},
     selection: RawSelection = { anchor: 0, head: 0, affinity: 'right' },
+    inheritedReferences?: EffectiveReferences,
   ) {
     this.options = options;
+    this.inheritedReferences = inheritedReferences;
     this.preferredEol = raw.match(/\r\n|\n/)?.[0] === '\r\n' ? '\r\n' : '\n';
     const parsed = this.parseSource(raw);
     this.currentRaw = raw;
@@ -952,7 +958,7 @@ export class SourceAuthoritySession {
   private parseSource(raw: string): ReturnType<typeof parse> {
     const marker = this.pendingMathFence;
     if (this.parsedSourceCache?.raw === raw && this.parsedSourceCache.marker === marker) return this.parsedSourceCache.parsed;
-    const parsed = parse(raw, marker);
+    const parsed = parse(raw, marker, this.inheritedReferences);
     this.parsedSourceCache = { raw, marker, parsed };
     return parsed;
   }
@@ -1029,7 +1035,7 @@ export class SourceAuthoritySession {
     const literal = literalParagraphProjection(raw, parsed, state.doc)
       ?? ownerTrailingWhitespaceProjection(raw, parsed, state.doc);
     if (literal) return remember(literal);
-    const base = baseLedger(raw, parsed);
+    const base = this.cachedBaseLedger(raw, parsed);
     const listGap = listGapProjection(raw, parsed, state.doc, projection.anchors, base);
     if (listGap) return remember(listGap);
     if (parsed.doc.eq(state.doc)) {
@@ -1104,6 +1110,14 @@ export class SourceAuthoritySession {
       }),
     };
     return remember({ ledger, ranges, parsedDoc: parsed.doc });
+  }
+
+  private cachedBaseLedger(raw: string, parsed: ReturnType<typeof parse>): SourceLedger {
+    const cached = this.baseLedgerCache;
+    if (cached?.raw === raw && cached.parsed === parsed) return cached.ledger;
+    const ledger = baseLedger(raw, parsed);
+    this.baseLedgerCache = { raw, parsed, ledger };
+    return ledger;
   }
 
   private compositionOwnerContext(owner: CompositionHeadingOwner, state = this.state): ProjectionContext {
@@ -1431,6 +1445,15 @@ export class SourceAuthoritySession {
     return { anchor, head, affinity: this.rawSelection.affinity };
   }
 
+  hasExactVisualSelection(): boolean {
+    try {
+      const { ledger } = this.projectionContext();
+      const { anchor, head, affinity } = this.rawSelection;
+      const mapped = sourceToVisual(ledger, anchor, head, { collapsedAffinity: affinity });
+      return mapped.ok && mapped.anchor === this.state.selection.anchor && mapped.head === this.state.selection.head;
+    } catch { return false; }
+  }
+
   private beginCompositionGroup(id: unknown): void {
     if (this.compositionGroup?.id === id) return;
     this.finishComposition();
@@ -1513,7 +1536,7 @@ export class SourceAuthoritySession {
     const needsAnchorReproof = mapping && this.projection.anchors.some(anchor =>
       patches.some(patch => patch.from < anchor.raw && anchor.raw < patch.to));
     let exactTargetLedger = needsAnchorReproof && !parsed.issues.length && parsed.doc.eq(target.doc)
-      ? baseLedger(raw, parsed)
+      ? this.cachedBaseLedger(raw, parsed)
       : undefined;
     this.currentRaw = raw;
     this.issues = parsed.issues;
@@ -1557,7 +1580,7 @@ export class SourceAuthoritySession {
     // A consumed list marker has no remaining visual character boundary.
     // The same parse's empty-item insertion span proves the new label caret.
     if (parsed.doc.eq(target.doc) && consumedPrefix && sourceCaret !== undefined && target.selection.empty) {
-      const emptyItem = baseLedger(raw, parsed).spans.some(span => span.role === 'insertion-anchor' &&
+      const emptyItem = this.cachedBaseLedger(raw, parsed).spans.some(span => span.role === 'insertion-anchor' &&
         span.syntax === 'empty-list-item' && span.sourceStart === sourceCaret && span.sourceEnd === sourceCaret &&
         span.visualStart === target.selection.head && span.visualEnd === target.selection.head);
       if (emptyItem) for (let index = mappedAnchors.length - 1; index >= 0; index--) {
@@ -1577,7 +1600,7 @@ export class SourceAuthoritySession {
         // Never snap BOM/CRLF/surrogate boundaries or the new caret anchor.
         if (index < oldAnchorCount && !rawCodeUnitBoundaryError(raw, anchor.raw) &&
             !parsed.issues.length && parsed.doc.eq(target.doc)) {
-          exactTargetLedger ??= baseLedger(raw, parsed);
+          exactTargetLedger ??= this.cachedBaseLedger(raw, parsed);
           if (exactTargetLedger.spans.some(span =>
             span.visible && span.visualStart !== undefined && span.visualEnd !== undefined &&
             span.sourceStart < anchor.raw && anchor.raw < span.sourceEnd &&
@@ -1619,22 +1642,100 @@ export class SourceAuthoritySession {
   }
 
   canApplyFormat(transaction: Transaction): boolean {
+    if (transaction.docChanged) return this.provesDocumentChange(transaction);
     if (this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
-    if (!transaction.docChanged) return transaction.storedMarksSet;
+    return transaction.storedMarksSet;
+  }
 
+  tableCommandProof(tablePos: number): (transaction: Transaction) => boolean {
+    const full = (transaction: Transaction) => this.provesDocumentChange(transaction);
+    if (this.issues.length) return full;
+    const state = this.state;
+    const before = state.doc.nodeAt(tablePos);
+    const { ranges, parsedDoc } = this.projectionContext();
+    const range = ranges.find(owner => owner.pos === tablePos && owner.kind === 'table');
+    if (!range || before?.type.name !== 'table' || !parsedDoc.eq(state.doc)) return full;
+
+    const raw = this.currentRaw;
+    const prefix = raw.slice(Math.max(0, range.start - 4), range.start);
+    const suffix = raw.slice(range.end, range.end + 4);
+    const eol = /^(?:\r\n|\n)/.exec(suffix)?.[0] ?? '';
+    const first = range.start === (raw.startsWith('\uFEFF') ? 1 : 0);
+    if ((!first && !/(?:\r\n|\n){2}$/.test(prefix)) ||
+        (range.end + eol.length !== raw.length && !/^(?:\r\n|\n){2}/.test(suffix))) return full;
+
+    // 局部表格保留末行自己的换行。引用使用整篇解析已决定的值，
+    // 表外定义的原文范围仍由整篇账本持有。
+    const tableRaw = raw.slice(range.start, range.end) + eol;
+    const anchors: ProjectionAnchor[] = [];
+    for (const anchor of this.projection.anchors) {
+      const inSource = anchor.raw >= range.start && anchor.raw <= range.end;
+      const inProjection = anchor.visual >= tablePos && anchor.visual <= tablePos + before.nodeSize;
+      if (inSource !== inProjection) return full;
+      if (inSource) anchors.push({ ...anchor, raw: anchor.raw - range.start, visual: anchor.visual - tablePos });
+    }
+    const { anchor, head, affinity } = this.rawSelection;
+    const local = new SourceAuthoritySession(tableRaw, {}, {
+      anchor: anchor - range.start, head: head - range.start, affinity,
+    }, this.parseSource(raw).effectiveReferences);
+    const isolated = local.state.doc.firstChild;
+    if (local.state.doc.childCount !== 1 || !isolated?.eq(before) || local.parseSource(tableRaw).tokenEvidence.references.length ||
+        local.state.selection.anchor !== state.selection.anchor - tablePos ||
+        local.state.selection.head !== state.selection.head - tablePos) return full;
+    local.projection = { ...local.projection, anchors: dedupeAnchors([...local.projection.anchors, ...anchors]) };
+
+    return transaction => {
+      const meta = transaction.getMeta('inkoraTableCommand') as TableCommandMeta | undefined;
+      const replacement = transaction.doc.nodeAt(tablePos);
+      const caret = transaction.selection.head - tablePos;
+      if (!meta || meta.tablePos !== tablePos || meta.type === 'delete_table' ||
+          this.state !== state || transaction.before !== state.doc || transaction.steps.length !== 1 ||
+          replacement?.type !== before.type || !transaction.selection.empty ||
+          caret < 1 || caret >= replacement.nodeSize) return full(transaction);
+      const step = transaction.steps[0].toJSON();
+      if (step.stepType !== 'replace' || step.from !== tablePos || step.to !== tablePos + before.nodeSize) {
+        return full(transaction);
+      }
+      const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
+      candidate.setSelection(TextSelection.create(candidate.doc, caret))
+        .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
+      const proved = local.provenDocumentChange(candidate);
+      // 前面存在其他块时，缩进表头可能被前面的列表接管。即使
+      // 该候选独立解析为表格，也需要在完整上下文重新核对。
+      if (proved && (first || !/^[\t ]/.test(proved.currentRaw)) &&
+          !proved.parseSource(proved.currentRaw).tokenEvidence.references.length) return true;
+      return full(transaction);
+    };
+  }
+
+  provesDocumentChange(transaction: Transaction): boolean {
+    return this.provenDocumentChange(transaction) !== undefined;
+  }
+
+  prepareTableCommand(transaction: Transaction): boolean {
+    const proof = this.provenDocumentChange(transaction);
+    if (!proof) return false;
+    // 紧随的提交复用同一原文候选的解析和基础账本。
+    this.parsedSourceCache = proof.parsedSourceCache;
+    this.baseLedgerCache = proof.baseLedgerCache;
+    return true;
+  }
+
+  private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
+    if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
-    const trial = new SourceAuthoritySession('', this.options);
+    const trial = new SourceAuthoritySession('', this.options, undefined, this.inheritedReferences);
     trial.restore(this.snapshot());
     trial.epoch = this.epoch;
     trial.version = this.version;
     trial.preferredEol = this.preferredEol;
     trial.parsedSourceCache = this.parsedSourceCache;
+    trial.baseLedgerCache = this.baseLedgerCache;
     const context = this.projectionContextCache;
     if (context?.projection === this.projection) {
       trial.projectionContextCache = { ...context, projection: trial.projection };
     }
-    return trial.dispatchTransaction(transaction) &&
-      trial.currentRaw !== this.currentRaw && trial.saveEligible;
+    if (trial.dispatchTransaction(transaction) && trial.currentRaw !== this.currentRaw && trial.saveEligible) return trial;
   }
 
   dispatch(transaction: Transaction): boolean {

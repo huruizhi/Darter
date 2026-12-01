@@ -4,7 +4,7 @@ import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
-import { VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import { TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
 import { insertCodeBlock, setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
@@ -40,7 +40,8 @@ import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
-import { createTableNodeViews, handleTableTab, insertDefaultTable, type TableSize } from "./table-editing";
+import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
+import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
   normalizedLinkAttrs,
@@ -154,6 +155,8 @@ export interface EditorRuntime {
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
+  availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
+  applyVisualTableCommand(command: TableMenuCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   insertImage(value: ManagedImageInsertion): boolean;
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
@@ -718,6 +721,42 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }
 
+  private provenTableCommands?: { state: EditorState; commands: TableMenuCommand[] };
+
+  private visualTableTarget(view: EditorView) {
+    const cell = selectedTableCell(view.state);
+    return cell && this.session.hasExactVisualSelection() ? cell : null;
+  }
+
+  availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[] {
+    if (!verifySelection && this.provenTableCommands?.state !== this.view?.state) return [];
+    const view = this.focusedVisualView;
+    if (!view) return [];
+    if (this.provenTableCommands?.state === view.state) return this.provenTableCommands.commands;
+    if (!verifySelection) return [];
+    const cell = this.visualTableTarget(view);
+    const commands: TableMenuCommand[] = [];
+    if (cell) {
+      const { tablePos, rowIndex, columnIndex } = cell;
+      const prove = this.session.tableCommandProof(tablePos);
+      for (const command of TABLE_EDITOR_COMMANDS) {
+        const transaction = tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
+        if (transaction && prove(transaction)) commands.push(command);
+      }
+    }
+    this.provenTableCommands = { state: view.state, commands };
+    return commands;
+  }
+
+  applyVisualTableCommand(command: TableMenuCommand): boolean {
+    const view = this.focusedVisualView;
+    const cell = view && this.visualTableTarget(view);
+    if (!view || !cell) return false;
+    const { tablePos, rowIndex, columnIndex } = cell;
+    return applyTableCommand(view, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex },
+      transaction => this.session.prepareTableCommand(transaction));
+  }
+
   private tableDialog?: () => void;
 
   requestTableInsertion(): boolean {
@@ -1016,6 +1055,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const codeDecorations = createCodeHighlightDecorations();
     const tableNodeView = createTableNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
+      prove: transaction => this.session.prepareTableCommand(transaction),
     });
     const taskListItemNodeView = createTaskListItemNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
@@ -1649,6 +1689,8 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   applyVisualFormat(): boolean { return false; }
   availableVisualInsertions(): VisualInsertionCommand[] { return []; }
   applyVisualInsertion(): boolean { return false; }
+  availableVisualTableCommands(): TableMenuCommand[] { return []; }
+  applyVisualTableCommand(): boolean { return false; }
   get blockSourceOpen(): boolean { return false; }
   openBlockSource(): boolean { return false; }
   get sourcePreviewOpen(): boolean { return false; }
