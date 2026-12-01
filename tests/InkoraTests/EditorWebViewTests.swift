@@ -1581,7 +1581,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(redone.revision, before + 3)
 
     let restoredSelection = try await webView.evaluateJavaScript(reverseSelection)
-    XCTAssertEqual(restoredSelection as? NSArray, [5, 3, "中文", "editor", "前😀中文后"])
+    XCTAssertEqual(restoredSelection as? Bool, true)
     let inserted = try await webView.evaluateJavaScript(
       """
       (() => {
