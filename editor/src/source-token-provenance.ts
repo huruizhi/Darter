@@ -103,6 +103,8 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
       const before = state.tokens.length;
       const accepted = original(state, start, end, silent);
       if (!accepted || silent) return accepted;
+      const historyTrimmedTail = state.env.inkoraImageHistoryTargets &&
+        (name === 'paragraph' || name === 'lheading');
       for (const token of state.tokens.slice(before)) {
         if (!token.map || !['inline', 'fence', 'code_block'].includes(token.type)) continue;
         const columns: number[] = [];
@@ -126,7 +128,8 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
             columns.push(first - physicalStart);
           }
         }
-        token.meta = { ...token.meta, inkoraContainerColumns: columns };
+        token.meta = { ...token.meta, inkoraContainerColumns: columns,
+          ...(historyTrimmedTail ? { inkoraHistoryTrimmedTail: true } : {}) };
       }
       return accepted;
     }, { alt: entry.alt });
@@ -196,6 +199,7 @@ export function mapInlineToken(source: string, lines: ReturnType<typeof lineTabl
   const physical = lines.slice(token.map[0], token.map[1]).map((_, offset) =>
     containerLine(lines, token, token.map![0] + offset, occupied));
   const units: RawUnit[] = [];
+  const trailingPadding = token.meta?.inkoraHistoryTrimmedTail ? /^[ \t]*$/ : /^ *$/;
   let text = '';
   let physicalIndex = 0;
   for (let part = 0; part < desired.length; part++) {
@@ -215,14 +219,13 @@ export function mapInlineToken(source: string, lines: ReturnType<typeof lineTabl
       }
       let content = line.text.slice(cursor);
       if (heading && part === 0) content = content.replace(/[ \t]+#+[ \t]*$/, '');
-      // CommonMark drops ordinary spaces at the end of the final inline line.
-      // They remain source-owned bytes (and may be a short-lived visual draft)
-      // rather than an alignment failure. Internal line endings are excluded:
-      // their spaces can change softbreak/hardbreak semantics.
-      const finalTrailingSpaces = part === desired.length - 1
+      // Paragraph and Setext parsers ascii-trim the final inline tail.
+      // History checks the discarded horizontal padding without consuming it.
+      // Internal line endings can affect softbreak and hardbreak semantics.
+      const finalTrailingPadding = part === desired.length - 1
         && content.startsWith(wanted)
-        && /^ *$/.test(content.slice(wanted.length));
-      if (content !== wanted && !finalTrailingSpaces) continue;
+        && trailingPadding.test(content.slice(wanted.length));
+      if (content !== wanted && !finalTrailingPadding) continue;
       match = { line, start: line.start + cursor, end: line.start + cursor + wanted.length };
       physicalIndex++;
       break;

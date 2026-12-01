@@ -374,23 +374,28 @@ describe("production source authority runtime", () => {
     ["国际化域名自动链接", "![图](OLD) <https://xn--fsqu00a.xn--0zwm56d/path>", "![图](NEW) <https://xn--fsqu00a.xn--0zwm56d/path>"],
     ["缩进 Setext", "![图](OLD)\r\n\r\n  a\r\n===", "![图](NEW)\r\n\r\n  a\r\n==="],
     ["图片在缩进 Setext 标题", "  ![图](<OLD>)\r\n===", "  ![图](<NEW>)\r\n==="],
+    ["LF Setext 末尾 Tab", "  ![图](<OLD>)\t\n===", "  ![图](<NEW>)\t\n==="],
+    ["CRLF Setext 末尾空格与 Tab", "  ![图](OLD) \t \t\r\n===", "  ![图](NEW) \t \t\r\n==="],
+    ["多行 Setext 内部硬换行与末尾 Tab", "  ![图](OLD)  \r\n标题\t \r\n===", "  ![图](NEW)  \r\n标题\t \r\n==="],
+    ["行内图段落末尾 Tab", "![图](OLD) \t", "![图](NEW) \t"],
     ["反斜杠自动链接", "![图](OLD) <https://example.com/path\\>", "![图](NEW) <https://example.com/path\\>"],
     ["相同路径的代码字面量", "`darter-draft://asset/history` ![图](OLD)", "`darter-draft://asset/history` ![图](NEW)"],
   ])("公式另存后保留%s图片的旧历史语法与持久路径", (syntax, historical, migrated) => {
     const image = {
       assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png",
     };
-    const raw = "\uFEFF$$\r\nx\r\n$$\r\n\r\n";
+    const eol = syntax.startsWith("LF ") ? "\n" : "\r\n";
+    const raw = `\uFEFF$$${eol}x${eol}$$${eol}${eol}`;
     const inline = `![图](${image.from})`;
-    const before = raw + historical.replaceAll("OLD", image.from) + "\r\n";
-    const restored = raw + migrated.replaceAll("NEW", image.to).replaceAll("OLD", image.from) + "\r\n";
+    const before = raw + historical.replaceAll("OLD", image.from) + eol;
+    const restored = raw + migrated.replaceAll("NEW", image.to).replaceAll("OLD", image.from) + eol;
     const imageCount = historical.match(/!\[/g)?.length ?? 0;
-    const session = new SourceAuthoritySession(raw + inline + "\r\n");
+    const session = new SourceAuthoritySession(raw + inline + eol);
     expect(session.beginSource() && session.updateDraft(before) && session.applySource()).toBe(true);
     expect(session.captureImageOwnership().imageURIs).toEqual(Array(imageCount).fill(image.from));
-    expect(session.beginSource() && session.updateDraft(raw + inline + "\r\n") && session.applySource()).toBe(true);
-    const current = raw + `![图](${image.to})\r\n`;
-    const saved = current.replace("\r\nx\r\n", "\r\nx^2\r\n");
+    expect(session.beginSource() && session.updateDraft(raw + inline + eol) && session.applySource()).toBe(true);
+    const current = raw + `![图](${image.to})${eol}`;
+    const saved = current.replace(`${eol}x${eol}`, `${eol}x^2${eol}`);
     expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
     session.markSaved(saved);
     expect(session.undo()).toBe(true);
@@ -412,7 +417,9 @@ describe("production source authority runtime", () => {
     expect(session.saveMemory()).toBe(true);
     const reopened = new SourceAuthoritySession(session.currentRaw);
     expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
-    if (!syntax.includes("Setext") && syntax !== "反斜杠自动链接") expect(reopened.saveEligible).toBe(true);
+    if (!syntax.includes("Setext") && !syntax.includes("末尾 Tab") && syntax !== "反斜杠自动链接") {
+      expect(reopened.saveEligible).toBe(true);
+    }
     expect(session.undo()).toBe(true);
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);

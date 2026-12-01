@@ -86,7 +86,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 副本写出后先用 `markSaved(verifyBlockMathSaveAs: true)` 核对当前草稿，响应保留原 revision 和保存点。最终 `markSaved(authorizeBlockMathSaveAs: true)` 暂时锁定匹配的公式草稿。Web 通过仅限编辑器主框架的 `darterFormulaCopy` 消息提交一次请求 ID，Native 同步复核目标的文件身份、字节和修改时间并采用路径。拒绝时 Web 解锁并保留原草稿。加载失效或最终提交拒绝时，Native 恢复原路径。跨目录复制时按已接受原文预留原有图片的目标路径及其目录，待落盘图片沿用同名后缀规则。撤销或重做只在恢复相关历史一步时更新图片路径，保留引用式或行内写法和自动链接原文。
 
-历史图片迁移只重证解析器已接受的图片目标及其引用定义，检查修改后的解析结果，保留其余原文。共享定义仅更新重新解析后目标实际变化的链接区间，包括视觉投影中曾合并的相邻链接。缩进 Setext 标题中的图片同样使用解析器记录的原文前缀。重新打开时，`createSnapshot(imageDescriptorsOnly: true)` 可读取当前已接受的图片归属，用于刷新资源描述符。此响应保留原保存权限及已接受的保存基线。
+历史图片迁移只重证解析器已接受的图片目标及其引用定义，检查修改后的解析结果，保留其余原文。共享定义仅更新重新解析后目标实际变化的链接区间，包括视觉投影中曾合并的相邻链接。映射段落和 Setext 标题的历史图片时，保留解析器裁去的末尾空格和 Tab，以及段内语义换行。重新打开时，`createSnapshot(imageDescriptorsOnly: true)` 可读取当前已接受的图片归属，用于刷新资源描述符。此响应保留原保存权限及已接受的保存基线。
 
 ### `markSaved`
 

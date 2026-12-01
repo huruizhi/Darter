@@ -1918,8 +1918,13 @@ final class EditorWebViewTests: XCTestCase {
     try await verifyMathSaveAsImages(collides: false, olderSource: .imageInSetext)
   }
 
+  @MainActor
+  func testNativeMathSaveAsRestoresImageInSetextWithTrailingTab() async throws {
+    try await verifyMathSaveAsImages(collides: false, olderSource: .imageInSetextWithTab)
+  }
+
   private enum OlderMathImageSource {
-    case separateSetext, sharedReference, imageInSetext
+    case separateSetext, sharedReference, imageInSetext, imageInSetextWithTab
 
     func applying(to raw: String, assetURI: String, currentURI: String) -> String {
       let image = "![managed](\(currentURI))"
@@ -1931,6 +1936,8 @@ final class EditorWebViewTests: XCTestCase {
           of: image, with: "![图][asset] [下载][asset][直链](\(assetURI))\n\n[asset]: <\(currentURI)>")
       case .imageInSetext:
         return raw.replacingOccurrences(of: image, with: "  \(image)\n===")
+      case .imageInSetextWithTab:
+        return raw.replacingOccurrences(of: image, with: "  \(image)\t\n===")
       }
     }
   }
