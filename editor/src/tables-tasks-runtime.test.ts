@@ -512,6 +512,30 @@ describe("tables and tasks production runtime", () => {
     runtime.destroy();
   });
 
+  it.each([
+    ["top level", "前段\n\n| A |\n| --- |\n\nnext\n", "前段\n\n\n\nnext\n", "前段\n\n\n\n新next\n"],
+    ["list continuation", "- item\n\n  | A |\n  | --- |\n\n  next\n", "- item\n\n\n\n  next\n", "- item\n\n\n\n  新next\n"],
+    ["quote", "> | A |\n> | --- |\n", "> \n", "> 新\n"],
+    ["horizontal rule", "| A |\n| --- |\n\n***\n", "\n\n***\n", "新\n\n***\n"],
+  ])("keeps an editable, source-bound caret after deleting a table in %s from the toolbar", (_name, raw, deleted, typed) => {
+    const { dom, parent, runtime, view } = runtimeFor(raw);
+    const cell = textPositionIn(view, "table_header", node => node.textContent === "A");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, cell + 1, cell)));
+    clickTableCommand(dom, parent, "delete_table");
+    expect(runtime.getText()).toBe(deleted);
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.status.canUndo).toBe(false);
+    expect(runtime.directedSelection.selectionAnchor - runtime.directedSelection.selectionHead).toBe(1);
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.getText()).toBe(deleted);
+    const current = (runtime as unknown as { view: EditorView }).view;
+    current.dispatch(current.state.tr.insertText("新"));
+    expect(runtime.getText()).toBe(typed);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    runtime.destroy();
+  });
+
   it("edits task label marks and links without rebuilding the task marker", () => {
     const input = "- [ ] **旧值** 与 [链接](./target)\n";
     const expected = "- [ ] **新值** 与 [链接](./target)\n";

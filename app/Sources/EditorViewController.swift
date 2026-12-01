@@ -450,6 +450,12 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     if command.isVisualFormat || command.isTableOperation, !ownsEditorCommandFocus { return }
+    let tableActionOrigin = command.isTableOperation ? editorState : nil
+    if command.isTableOperation {
+      guard canPerformEditorCommand(command),
+        tableActionOrigin?.selectionAnchor != nil, tableActionOrigin?.selectionHead != nil
+      else { return }
+    }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
@@ -462,6 +468,12 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
       else { return }
+      if let origin = tableActionOrigin {
+        guard state.documentID == origin.documentID, state.revision == origin.revision,
+          state.selectionAnchor == origin.selectionAnchor,
+          state.selectionHead == origin.selectionHead
+        else { return }
+      }
       if command == .insertImage {
         self.chooseImage(nil)
       } else if command.bindsSelection {

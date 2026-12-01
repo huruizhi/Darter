@@ -972,6 +972,68 @@ it("只在明确查询时验证表格选区，并拒绝位置、文档、版本�
   }
 });
 
+it.each([
+  ["tableAlignRight", "A | B\n--- | ---:\n一 | 二\n"],
+  ["tableAddRowAfter", "A | B\n--- | ---\n一 | 二\n|  |  |\n"],
+  ["tableAddColumnBefore", "A |  | B\n--- | --- | ---\n一 |  | 二\n"],
+  ["tableAddColumnAfter", "A | B |  |\n--- | --- | --- |\n一 | 二 |  |\n"],
+  ["tableDeleteColumn", "A |\n--- |\n一 |\n"],
+])("表格菜单 %s 保留无边缘竖线表格的未改动原文", async (command, expected) => {
+  const h = await bootMain();
+  const raw = "A | B\n--- | ---\n一 | 二\n";
+  const documentID = "table-unpiped";
+  h.receive({ type: "loadDocument", requestID: "load-unpiped", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const text = editor.querySelector("td:last-child")!.firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "menu-unpiped", verifyTables: true });
+  const target = h.sent.find(message => message.requestID === "menu-unpiped")!.state!;
+  expect(target.availableCommands).toContain(command);
+  h.receive({ type: "executeCommand", requestID: "edit-unpiped", command, documentID, revision: 0,
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  expect(h.sent.find(message => message.requestID === "edit-unpiped")).toMatchObject({
+    type: "stateChanged", state: { revision: 1, canUndo: true },
+  });
+  h.receive({ type: "createSnapshot", requestID: "after-unpiped", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "after-unpiped")).toMatchObject({
+    type: "snapshotReady", text: expected, revision: 1,
+  });
+  h.receive({ type: "executeCommand", requestID: "undo-unpiped", command: "undo", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "undo-unpiped")).toMatchObject({
+    type: "stateChanged", state: { revision: 2, canUndo: false, canRedo: true },
+  });
+  h.receive({ type: "createSnapshot", requestID: "restored-unpiped", documentID, revision: 2 });
+  expect(h.sent.find(message => message.requestID === "restored-unpiped")).toMatchObject({
+    type: "snapshotReady", text: raw, revision: 2,
+  });
+});
+
+it("表格子菜单停用会合并相邻列表的删除动作", async () => {
+  const h = await bootMain();
+  const raw = "- 上文\n\n| A |\n| --- |\n\n- 下文\n";
+  const documentID = "table-between-lists";
+  h.receive({ type: "loadDocument", requestID: "load-separated-lists", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  h.dom.window.getSelection()!.collapse(editor.querySelector("th")!.firstChild!, 1);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "menu-separated-lists", verifyTables: true });
+  const target = h.sent.find(message => message.requestID === "menu-separated-lists")!.state!;
+  expect(target.availableCommands).toContain("tableAddRowAfter");
+  expect(target.availableCommands).not.toContain("tableDelete");
+  h.receive({ type: "executeCommand", requestID: "delete-separated-lists", command: "tableDelete",
+    documentID, revision: 0, selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  expect(h.sent.find(message => message.requestID === "delete-separated-lists")).toMatchObject({
+    type: "editorError", code: "command_rejected",
+  });
+  h.receive({ type: "createSnapshot", requestID: "after-separated-lists", documentID, revision: 0 });
+  expect(h.sent.find(message => message.requestID === "after-separated-lists")).toMatchObject({
+    type: "snapshotReady", text: raw, revision: 0,
+  });
+});
+
 it("显示菜单模式随分栏快捷键、源码命令和编辑器控件同步，保留源码草稿与方向", async () => {
   const h = await bootMain();
   const raw = "# 原题\r\n\r\n正文  \n";

@@ -40,7 +40,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
-import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, type TableSize } from "./table-editing";
+import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
 import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
@@ -732,11 +732,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!verifySelection && this.provenTableCommands?.state !== this.view?.state) return [];
     const view = this.focusedVisualView;
     if (!view) return [];
-    if (!verifySelection) return this.provenTableCommands?.commands ?? [];
+    if (this.provenTableCommands?.state === view.state) return this.provenTableCommands.commands;
+    if (!verifySelection) return [];
     const cell = this.visualTableTarget(view);
-    const commands = cell ? TABLE_EDITOR_COMMANDS.filter(command =>
-      (command !== "tableDeleteRow" || cell.rowIndex > 0) &&
-      (command !== "tableDeleteColumn" || cell.columnCount > 1)) : [];
+    const commands = cell ? TABLE_EDITOR_COMMANDS.filter(command => {
+      const transaction = tableCommandTransaction(view.state, cell.tablePos, TABLE_MENU_COMMANDS[command], cell);
+      return transaction && this.session.provesDocumentChange(transaction);
+    }) : [];
     this.provenTableCommands = { state: view.state, commands };
     return commands;
   }
@@ -1048,6 +1050,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const codeDecorations = createCodeHighlightDecorations();
     const tableNodeView = createTableNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
+      prove: transaction => this.session.provesDocumentChange(transaction),
     });
     const taskListItemNodeView = createTaskListItemNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
