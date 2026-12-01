@@ -1095,7 +1095,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func refreshImageDescriptors() {
-    bridge?.requestVersionedSnapshot { [weak self] result in
+    bridge?.requestVersionedSnapshot(imageDescriptorsOnly: true) { [weak self] result in
       guard let self, case .success(let snapshot) = result else { return }
       self.refreshImageDescriptors(using: snapshot)
     }
@@ -1257,7 +1257,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let expectedEpoch = documentEpoch
-    bridge.requestVersionedSnapshot { [weak self, weak bridge] result in
+    bridge.requestVersionedSnapshot(imageDescriptorsOnly: true) { [weak self, weak bridge] result in
       guard let self, let bridge, self.documentEpoch == expectedEpoch,
         case .success(let snapshot) = result,
         let currentOwnership = try? snapshot.requireImageOwnership(),

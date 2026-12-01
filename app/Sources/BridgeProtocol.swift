@@ -207,6 +207,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyMathBlock: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
+  let imageDescriptorsOnly: Bool?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
   let verifyBlockMathSaveAs: Bool?
   let authorizeBlockMathSaveAs: Bool?
@@ -232,7 +233,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
-    saveAsLoadRequestID: String? = nil,
+    saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
     authorizeBlockMathSaveAs: Bool? = nil
   ) {
@@ -261,6 +262,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyMathBlock = verifyMathBlock
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
+    self.imageDescriptorsOnly = imageDescriptorsOnly
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
     self.verifyBlockMathSaveAs = verifyBlockMathSaveAs
     self.authorizeBlockMathSaveAs = authorizeBlockMathSaveAs
@@ -295,7 +297,8 @@ struct BridgeNativeCommand: Codable, Equatable {
 
   static func createSnapshot(
     requestID: String, documentID: String, revision: Int, saveAsLoadRequestID: String? = nil,
-    imageOwnership: BridgeImageOwnershipProof? = nil, rewrites: [BridgeImageRewrite]? = nil
+    imageOwnership: BridgeImageOwnershipProof? = nil, rewrites: [BridgeImageRewrite]? = nil,
+    imageDescriptorsOnly: Bool? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -314,7 +317,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       imageOwnership: imageOwnership,
       descriptors: nil,
       rewrites: rewrites,
-      saveAsLoadRequestID: saveAsLoadRequestID
+      saveAsLoadRequestID: saveAsLoadRequestID, imageDescriptorsOnly: imageDescriptorsOnly
     )
   }
 
@@ -507,6 +510,9 @@ struct BridgeNativeCommand: Codable, Equatable {
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .createSnapshot:
       try validateDocumentRevision()
+      if imageDescriptorsOnly == true && (saveAsLoadRequestID != nil || rewrites != nil) {
+        throw BridgeProtocolValidationError.invalidImageOwnership
+      }
       if saveAsLoadRequestID?.isEmpty == true {
         throw BridgeProtocolValidationError.missingField("saveAsLoadRequestID")
       }

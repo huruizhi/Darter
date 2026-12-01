@@ -132,6 +132,7 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       saveAsLoadRequestID?: string;
+      imageDescriptorsOnly?: boolean;
       imageOwnership?: BridgeImageOwnershipProof;
       rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
@@ -305,6 +306,10 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
           ? { blockMathEditingAllowed: value.blockMathEditingAllowed } : {}),
       };
     case "createSnapshot":
+      if (value.imageDescriptorsOnly !== undefined && (typeof value.imageDescriptorsOnly !== "boolean" ||
+          (value.imageDescriptorsOnly && (value.saveAsLoadRequestID !== undefined || value.rewrites !== undefined)))) {
+        throw new Error("Invalid image descriptor snapshot scope");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "createSnapshot",
@@ -313,6 +318,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         revision: requireRevision(value),
         ...(value.saveAsLoadRequestID !== undefined
           ? { saveAsLoadRequestID: requireString(value, "saveAsLoadRequestID") } : {}),
+        ...(value.imageDescriptorsOnly === true ? { imageDescriptorsOnly: true } : {}),
         ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites),
           imageOwnership: requireImageOwnership(value.imageOwnership) } : {}),
       };

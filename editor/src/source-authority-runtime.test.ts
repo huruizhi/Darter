@@ -369,7 +369,10 @@ describe("production source authority runtime", () => {
     ["实体地址", "![图](darter-draft&#58;//asset/history)", "![图](NEW)"],
     ["百分号编码自动链接", "![图](OLD) <https://example.com/Caf%C3%A9>", "![图](NEW) <https://example.com/Caf%C3%A9>"],
     ["国际化域名自动链接", "![图](OLD) <https://xn--fsqu00a.xn--0zwm56d/path>", "![图](NEW) <https://xn--fsqu00a.xn--0zwm56d/path>"],
-  ])("公式另存后保留%s图片的旧历史语法与持久路径", (_syntax, historical, migrated) => {
+    ["缩进 Setext", "![图](OLD)\r\n\r\n  a\r\n===", "![图](NEW)\r\n\r\n  a\r\n==="],
+    ["反斜杠自动链接", "![图](OLD) <https://example.com/path\\>", "![图](NEW) <https://example.com/path\\>"],
+    ["相同路径的代码字面量", "`darter-draft://asset/history` ![图](OLD)", "`darter-draft://asset/history` ![图](NEW)"],
+  ])("公式另存后保留%s图片的旧历史语法与持久路径", (syntax, historical, migrated) => {
     const image = {
       assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png",
     };
@@ -394,7 +397,7 @@ describe("production source authority runtime", () => {
     expect(session.saveMemory()).toBe(true);
     const reopened = new SourceAuthoritySession(session.currentRaw);
     expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
-    expect(reopened.saveEligible).toBe(true);
+    if (syntax !== "缩进 Setext" && syntax !== "反斜杠自动链接") expect(reopened.saveEligible).toBe(true);
     expect(session.undo()).toBe(true);
     expect(session.currentRaw).toBe(current);
     expect(session.redo()).toBe(true);
@@ -404,6 +407,25 @@ describe("production source authority runtime", () => {
     expect(session.redo()).toBe(true);
     expect(session.currentRaw).toBe(saved);
     expect(session.status.dirty).toBe(true);
+  });
+
+  it("缺少源文件引用定义时不猜测旧历史的图片路径", () => {
+    const image = { assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png" };
+    const raw = "$$\nx\n$$\n\n";
+    const session = new SourceAuthoritySession(raw + "![图][asset]", {}, undefined,
+      { ASSET: { href: image.from, title: "" } });
+    expect(session.captureImageOwnership().imageURIs).toEqual([image.from]);
+    expect(session.beginSource() && session.updateDraft(raw + `![图](${image.from})`) && session.applySource()).toBe(true);
+    const current = raw + `![图](${image.to})`;
+    const saved = current.replace("\nx\n", "\nx^2\n");
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    const before = session.status;
+    expect(session.undo()).toBe(false);
+    expect(session.diagnostic).toContain("引用缺少准确的源文件定义");
+    expect(session.currentRaw).toBe(current);
+    expect(session.status).toEqual(before);
   });
 
   it("refreshes image capabilities and layered placeholders without changing document state", () => {

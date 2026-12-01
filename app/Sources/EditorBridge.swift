@@ -135,6 +135,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private struct SnapshotRequest {
     let phase: SnapshotPhase
     let saveAsLoadRequestID: String?
+    let imageDescriptorsOnly: Bool
     let imageOwnership: BridgeImageOwnershipProof?
     let imageRewrites: [BridgeImageRewrite]?
     let attempt: Int
@@ -327,6 +328,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   func requestVersionedSnapshot(
     forSaveAs: Bool = false, imageOwnership: BridgeImageOwnershipProof? = nil,
     imageRewrites: [BridgeImageRewrite]? = nil,
+    imageDescriptorsOnly: Bool = false,
     completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -349,7 +351,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     beginSnapshotBarrier(
       completion: completion, attempt: 1,
       saveAsLoadRequestID: forSaveAs ? acceptedLoadRequestID : nil,
-      imageOwnership: imageOwnership, imageRewrites: imageRewrites)
+      imageOwnership: imageOwnership, imageRewrites: imageRewrites,
+      imageDescriptorsOnly: imageDescriptorsOnly)
   }
 
   func confirmSaved(_ snapshot: BridgeSnapshot) {
@@ -880,7 +883,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       return
     }
     revisionTracker.observeSnapshot(documentID: documentID, revision: revision)
-    if event.blockMathSaveAsReceipt == nil {
+    if event.blockMathSaveAsReceipt == nil && !request.imageDescriptorsOnly {
       currentDocument = LoadedDocument(documentID: documentID, revision: revision, text: text)
     }
     diagnostics.record(
@@ -969,7 +972,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         beginSnapshotBarrier(
           completion: request.completion, attempt: request.attempt + 1,
           saveAsLoadRequestID: request.saveAsLoadRequestID,
-          imageOwnership: request.imageOwnership, imageRewrites: request.imageRewrites)
+          imageOwnership: request.imageOwnership, imageRewrites: request.imageRewrites,
+          imageDescriptorsOnly: request.imageDescriptorsOnly)
       } else {
         request.completion(.failure(error))
         if action == .notify {
@@ -1082,7 +1086,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private func beginSnapshotBarrier(
     completion: @escaping (Result<BridgeSnapshot, Error>) -> Void,
     attempt: Int, saveAsLoadRequestID: String?,
-    imageOwnership: BridgeImageOwnershipProof?, imageRewrites: [BridgeImageRewrite]?
+    imageOwnership: BridgeImageOwnershipProof?, imageRewrites: [BridgeImageRewrite]?,
+    imageDescriptorsOnly: Bool
   ) {
     if let saveAsLoadRequestID, saveAsLoadRequestID != acceptedLoadRequestID {
       completion(.failure(EditorBridgeError.staleRevision))
@@ -1098,7 +1103,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     let requestID = UUID().uuidString
     snapshotRequests[requestID] = SnapshotRequest(
       phase: .snapshot(documentID: documentID, minimumRevision: revision),
-      saveAsLoadRequestID: saveAsLoadRequestID,
+      saveAsLoadRequestID: saveAsLoadRequestID, imageDescriptorsOnly: imageDescriptorsOnly,
       imageOwnership: imageOwnership, imageRewrites: imageRewrites,
       attempt: attempt,
       completion: completion
@@ -1117,7 +1122,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         requestID: requestID,
         documentID: documentID,
         revision: revision, saveAsLoadRequestID: saveAsLoadRequestID,
-        imageOwnership: imageOwnership, rewrites: imageRewrites
+        imageOwnership: imageOwnership, rewrites: imageRewrites,
+        imageDescriptorsOnly: imageDescriptorsOnly ? true : nil
       )
     ) { [weak self] error in
       guard let self, let error else { return }

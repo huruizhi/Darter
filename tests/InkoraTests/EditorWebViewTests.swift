@@ -1904,8 +1904,14 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
-  private func verifyMathSaveAsImages(collides: Bool, directoryCollision: Bool = false) async throws
-  {
+  func testNativeMathSaveAsReachesOlderUnauditableSourceHistory() async throws {
+    try await verifyMathSaveAsImages(collides: false, olderSource: true)
+  }
+
+  @MainActor
+  private func verifyMathSaveAsImages(
+    collides: Bool, directoryCollision: Bool = false, olderSource: Bool = false
+  ) async throws {
     let png = Data(
       base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -1984,6 +1990,20 @@ final class EditorWebViewTests: XCTestCase {
     defer { document.close() }
     let web = try XCTUnwrap(controller.view as? WKWebView)
     _ = try await waitForSnapshot(from: controller)
+    let olderPrefix = "  a\n===\n\n"
+    let priorRevision = olderSource ? 2 : 0
+    if olderSource {
+      try await enterSourceMode(in: web)
+      try await replaceSourceDraft(in: web, with: olderPrefix + raw)
+      try await applySourceDraft(in: web)
+      let older = try await requestSnapshot(from: controller)
+      XCTAssertEqual(older.text, olderPrefix + raw)
+      try await replaceSourceDraft(in: web, with: raw)
+      try await applySourceDraft(in: web)
+      let latest = try await requestSnapshot(from: controller)
+      XCTAssertEqual(latest.revision, priorRevision)
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-visual').click()")
+    }
     _ = try await web.evaluateJavaScript(
       """
       (() => {
@@ -2012,7 +2032,7 @@ final class EditorWebViewTests: XCTestCase {
     }
     let canceled = await saveCopy()
     XCTAssertNotNil(canceled)
-    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(document.bridgeRevision, priorRevision)
     XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
     XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: savedManagedImage.path))
@@ -2022,7 +2042,7 @@ final class EditorWebViewTests: XCTestCase {
     let failedWrite = await saveCopy()
     XCTAssertNotNil(failedWrite)
     XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
-    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(document.bridgeRevision, priorRevision)
     XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
     XCTAssertEqual(try Data(contentsOf: input), Data(diskRaw.utf8))
     XCTAssertEqual(try Data(contentsOf: originalImage), existingPNG)
@@ -2052,7 +2072,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
     let snapshot = try await requestSnapshot(from: controller)
     XCTAssertEqual(snapshot.text, expected)
-    XCTAssertEqual(snapshot.revision, 1)
+    XCTAssertEqual(snapshot.revision, priorRevision + 1)
     XCTAssertEqual(
       try snapshot.requireImageOwnership().imageURIs, [managedURI, existingURI])
     func verifyImageRendering(in web: WKWebView) async throws {
@@ -2075,7 +2095,7 @@ final class EditorWebViewTests: XCTestCase {
       document.querySelector('.block-math-editor button').click();
       """)
     let continued = try await requestSnapshot(from: controller)
-    XCTAssertEqual(continued.revision, 2)
+    XCTAssertEqual(continued.revision, priorRevision + 2)
     XCTAssertEqual(continued.text, expected.replacingOccurrences(of: "x^2", with: "x^3"))
 
     func saveCurrent() async -> Error? {
@@ -2103,13 +2123,13 @@ final class EditorWebViewTests: XCTestCase {
     }
 
     controller.inkoraUndo(nil)
-    try await waitForHistoryRevision(3)
+    try await waitForHistoryRevision(priorRevision + 3)
     let firstUndo = try await requestSnapshot(from: controller)
     XCTAssertEqual(firstUndo.text, expected)
     controller.inkoraUndo(nil)
-    try await waitForHistoryRevision(4)
+    try await waitForHistoryRevision(priorRevision + 4)
     let undone = try await requestSnapshot(from: controller)
-    XCTAssertEqual(undone.revision, 4)
+    XCTAssertEqual(undone.revision, priorRevision + 4)
     let beforeFormula = expected.replacingOccurrences(of: "x^2", with: "x")
     XCTAssertEqual(undone.text, beforeFormula)
     let restoredDirection = try await web.evaluateJavaScript(
@@ -2119,17 +2139,34 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: asset.storageURL.path))
     try await verifyImageRendering(in: web)
 
-    let saveAfterUndo = await saveCurrent()
-    XCTAssertNil(saveAfterUndo)
-    XCTAssertEqual(try Data(contentsOf: output), Data(beforeFormula.utf8))
-    controller.inkoraRedo(nil)
-    try await waitForHistoryRevision(5)
-    let redone = try await requestSnapshot(from: controller)
-    XCTAssertEqual(redone.text, expected)
-    XCTAssertEqual(redone.revision, 5)
-    let saveAfterRedo = await saveCurrent()
-    XCTAssertNil(saveAfterRedo)
-    XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
+    let reopenExpected: String
+    if olderSource {
+      controller.inkoraUndo(nil)
+      try await waitForHistoryRevision(priorRevision + 5)
+      let older = try await requestSnapshot(from: controller)
+      reopenExpected = olderPrefix + beforeFormula
+      XCTAssertEqual(older.text, reopenExpected)
+      let oldSave = await saveCurrent()
+      XCTAssertNil(oldSave)
+      XCTAssertEqual(try Data(contentsOf: output), Data(reopenExpected.utf8))
+      controller.inkoraRedo(nil)
+      try await waitForHistoryRevision(priorRevision + 6)
+      let redo = try await requestSnapshot(from: controller)
+      XCTAssertEqual(redo.text, beforeFormula)
+    } else {
+      let saveAfterUndo = await saveCurrent()
+      XCTAssertNil(saveAfterUndo)
+      XCTAssertEqual(try Data(contentsOf: output), Data(beforeFormula.utf8))
+      controller.inkoraRedo(nil)
+      try await waitForHistoryRevision(priorRevision + 5)
+      let redone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(redone.text, expected)
+      XCTAssertEqual(redone.revision, priorRevision + 5)
+      let saveAfterRedo = await saveCurrent()
+      XCTAssertNil(saveAfterRedo)
+      reopenExpected = expected
+      XCTAssertEqual(try Data(contentsOf: output), Data(reopenExpected.utf8))
+    }
     document.close()
     let reopened = InkoraDocument()
     defer { reopened.close() }
@@ -2137,15 +2174,17 @@ final class EditorWebViewTests: XCTestCase {
     reopened.fileURL = output
     reopened.fileType = type
     reopened.configureRecovery(store: recovery)
-    XCTAssertEqual(try reopened.data(ofType: type), Data(expected.utf8))
+    XCTAssertEqual(try reopened.data(ofType: type), Data(reopenExpected.utf8))
     XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
     XCTAssertEqual(try Data(contentsOf: migratedImage), existingPNG)
     let reopenedController = EditorViewController(
       document: reopened, resourceBundle: Bundle(for: Self.self))
     reopened.attachSidebarEditor(reopenedController)
     reopenedController.loadViewIfNeeded()
-    let reopenedSnapshot = try await waitForSnapshot(from: reopenedController)
-    XCTAssertEqual(reopenedSnapshot.text, expected)
+    if !olderSource {
+      let reopenedSnapshot = try await waitForSnapshot(from: reopenedController)
+      XCTAssertEqual(reopenedSnapshot.text, reopenExpected)
+    }
     try await verifyImageRendering(in: XCTUnwrap(reopenedController.view as? WKWebView))
   }
 

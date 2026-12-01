@@ -18,7 +18,8 @@ import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
 import type { TableCommandMeta } from "./table-commands";
-import type { EffectiveReferences } from "./reference-context";
+import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
+import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
 
 export type Affinity = 'left' | 'right';
@@ -2289,70 +2290,77 @@ export class SourceAuthoritySession {
     const count = rewriteImages(transaction);
     if (!count) return snapshot;
 
-    const original = parse(snapshot.raw, snapshot.pendingMathFence, this.inheritedReferences);
-    const ledger = baseLedger(snapshot.raw, original);
-    const hrefSpans = new Map<string, LedgerSpan>();
-    const referenceSpans = new Map<string, LedgerSpan>();
-    for (const span of ledger.spans) {
-      if (span.role === 'href' && span.owner) hrefSpans.set(span.owner, span);
-      if (span.role === 'definition-href' && span.referenceKey && !referenceSpans.has(span.referenceKey)) {
-        referenceSpans.set(span.referenceKey, span);
-      }
-    }
-    let provenImages = 0;
+    const original = parse(snapshot.raw, snapshot.pendingMathFence, this.inheritedReferences,
+      new Set(destinations.keys()));
+    const owners = imageDestinationSources(snapshot.raw, original.tokenEvidence.tokens);
+    if (owners.length !== count) throw Error('图片历史的图片原文与投影不一致');
+    const definitions = new Map<string, ReturnType<typeof referenceDefinitions>[number]>();
+    const references = new Map<string, string>();
     const patchesByStart = new Map<number, NativePatch>();
-    for (const atom of ledger.spans) {
-      if (atom.syntax !== 'image' || !atom.visible || atom.visualStart === undefined) continue;
-      const node = original.doc.nodeAt(atom.visualStart);
-      if (node?.type.name !== 'image') continue;
-      const href = destinations.get(node.attrs.href);
-      if (href === undefined) continue;
-      const span = atom.referenceKey === undefined
-        ? hrefSpans.get(atom.owner ?? '') : referenceSpans.get(atom.referenceKey);
-      if (!span || span.detail !== node.attrs.href) {
-        throw Error('图片历史缺少准确的原文路径');
+    for (const { href, destination } of owners) {
+      const target = destinations.get(href);
+      if (target === undefined) throw Error('图片历史含未知管理路径');
+      let range: SourceRange;
+      if ('referenceKey' in destination) {
+        if (!definitions.size) {
+          for (const definition of referenceDefinitions(snapshot.raw, original.tokenEvidence.references)) {
+            if (!definitions.has(definition.key)) definitions.set(definition.key, definition);
+          }
+        }
+        const definition = definitions.get(destination.referenceKey);
+        if (!definition || definition.href !== href) throw Error('图片引用缺少准确的源文件定义');
+        references.set(href, target);
+        range = definition.destination;
+      } else {
+        range = destination;
       }
-      provenImages++;
-      const range = { from: span.sourceStart, to: span.sourceEnd };
-      patchesByStart.set(range.from, { ...range, insert: destinationToken(snapshot.raw, range, href) });
+      const patch = { ...range, insert: destinationToken(snapshot.raw, range, target) };
+      const existing = patchesByStart.get(range.from);
+      if (existing && (existing.to !== patch.to || existing.insert !== patch.insert)) {
+        throw Error('图片历史含冲突的原文路径');
+      }
+      patchesByStart.set(range.from, patch);
     }
-    if (provenImages !== count) throw Error('图片历史的图片原文与投影不一致');
+
     const patches = [...patchesByStart.values()];
-    const sharesPatchedDefinition = (owner: SourceLinkOwner) => owner.definition &&
-      patchesByStart.has(owner.definition.hrefSource.from);
-    const sharedLinks = ledger.links.filter(sharesPatchedDefinition);
-    const rewriteSharedLinks = (target: Transaction, owners: SourceLinkOwner[]) => {
-      const link = target.doc.type.schema.marks.link;
-      for (const owner of owners) {
-        const href = destinations.get(owner.href);
-        if (href === undefined) throw Error('共享引用的原文路径与图片不一致');
-        const { from, to } = owner.visual;
-        target.removeMark(from, to, link).addMark(from, to, link.create({ href, title: owner.title }));
-      }
-    };
-    let canonicalDoc: PMNode;
-    if (original.doc.eq(snapshot.state.doc)) {
-      rewriteSharedLinks(transaction, sharedLinks);
-      canonicalDoc = transaction.doc;
-    } else {
-      const canonical = EditorState.create({ doc: original.doc }).tr;
-      if (rewriteImages(canonical) !== count) throw Error('图片历史的图片原文与投影不一致');
-      if (sharedLinks.length) {
-        rewriteSharedLinks(canonical, sharedLinks);
-        const trial = new SourceAuthoritySession(snapshot.raw, this.options, undefined, this.inheritedReferences);
-        trial.restore(snapshot);
-        const owners = trial.projectionContext().ledger.links.filter(sharesPatchedDefinition);
-        if (owners.length !== sharedLinks.length) throw Error('共享引用的历史投影不一致');
-        rewriteSharedLinks(transaction, owners);
-      }
-      canonicalDoc = canonical.doc;
-    }
     const raw = applyNativePatches(snapshot.raw, patches);
     const mapOffset = (offset: number, side: -1 | 1 = -1) => mapRawOffset(offset, patches, side);
     const pendingMathFence = snapshot.pendingMathFence === undefined
       ? undefined : mapOffset(snapshot.pendingMathFence);
     const parsed = parse(raw, pendingMathFence, this.inheritedReferences);
-    if (!parsed.doc.eq(canonicalDoc)) throw Error('更换图片历史路径改变了原文结构');
+    const wasExact = original.doc.eq(snapshot.state.doc);
+    const canonical = wasExact ? transaction : EditorState.create({ doc: original.doc }).tr;
+    if (!wasExact && rewriteImages(canonical) !== count) throw Error('图片历史的图片原文与投影不一致');
+
+    if (references.size) {
+      const referenceLinks = (doc: PMNode) => {
+        const found: Array<{ pos: number; node: PMNode; mark: PMNode['marks'][number] }> = [];
+        doc.descendants((node, pos) => {
+          const mark = node.marks.find(mark => mark.type.name === 'link' && references.has(mark.attrs.href));
+          if (mark) found.push({ pos, node, mark });
+        });
+        return found;
+      };
+      const accepted = referenceLinks(original.doc);
+      const visible = wasExact ? accepted : referenceLinks(snapshot.state.doc);
+      if (visible.length !== accepted.length) throw Error('共享引用的历史投影不一致');
+      const link = original.doc.type.schema.marks.link;
+      for (const [index, before] of accepted.entries()) {
+        const peer = visible[index];
+        if (!before.node.eq(peer.node)) throw Error('共享引用的历史投影不一致');
+        const after = link.isInSet(parsed.doc.nodeAt(before.pos)?.marks ?? []);
+        if (after?.eq(before.mark)) continue;
+        const href = references.get(before.mark.attrs.href);
+        if (!after || after.attrs.href !== href || after.attrs.title !== before.mark.attrs.title) {
+          throw Error('共享引用的原文路径与图片不一致');
+        }
+        canonical.removeMark(before.pos, before.pos + before.node.nodeSize, link)
+          .addMark(before.pos, before.pos + before.node.nodeSize, after);
+        if (!wasExact) transaction.removeMark(peer.pos, peer.pos + peer.node.nodeSize, link)
+          .addMark(peer.pos, peer.pos + peer.node.nodeSize, after);
+      }
+    }
+    if (!parsed.doc.eq(canonical.doc)) throw Error('更换图片历史路径改变了原文结构');
 
     const state = snapshot.state.apply(transaction);
     const { anchor, head, affinity } = snapshot.rawSelection;

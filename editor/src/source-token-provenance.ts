@@ -1,6 +1,49 @@
 import type MarkdownIt from "markdown-it";
 import type { Token, StateInline } from "markdown-it";
 
+type ImageDestination = { from: number; to: number } | { referenceKey: string };
+type ImageRule = (state: StateInline, silent: boolean) => boolean;
+type ImageRuler = {
+  __rules__?: Array<{ name: string; fn: ImageRule; alt: string[] }>;
+  at(name: string, fn: ImageRule, options: { alt: string[] }): void;
+};
+
+/** Capture only the real image rule's destination, never a lookalike in text. */
+export function installImageDestinationCapture(markdown: MarkdownIt): void {
+  const ruler = markdown.inline.ruler as unknown as ImageRuler;
+  const entry = ruler.__rules__?.find(rule => rule.name === 'image');
+  if (!entry) throw Error('markdown-it image inline rule unavailable');
+  const original = entry.fn;
+  ruler.at('image', (state, silent) => {
+    const targets = state.env.inkoraImageHistoryTargets as ReadonlySet<string> | undefined;
+    if (silent || !targets) return original(state, silent);
+    const start = state.pos;
+    const tokenIndex = state.tokens.length + (state.pending ? 1 : 0);
+    if (!original(state, false)) return false;
+    const image = state.tokens[tokenIndex];
+    const href = image?.attrGet('src');
+    if (image?.type !== 'image' || !href || !targets.has(href)) return true;
+    const labelEnd = markdown.helpers.parseLinkLabel(state, start + 1, false);
+    if (labelEnd < 0) return true;
+    const tail = labelEnd + 1;
+    let destination: ImageDestination | undefined;
+    if (state.src[tail] === '(') {
+      const from = tail + 1 + /^[ \t\n]*/.exec(state.src.slice(tail + 1, state.pos))![0].length;
+      const parsed = markdown.helpers.parseLinkDestination(state.src, from, state.pos);
+      if (parsed.ok && parsed.pos < state.pos && markdown.normalizeLink(parsed.str) === href) {
+        destination = { from, to: parsed.pos };
+      }
+    } else {
+      const end = state.src[tail] === '[' ? markdown.helpers.parseLinkLabel(state, tail) : -1;
+      const label = (end >= 0 ? state.src.slice(tail + 1, end) : '') || state.src.slice(start + 2, labelEnd);
+      const referenceKey = markdown.utils.normalizeReference(label);
+      if (state.env.references?.[referenceKey]?.href === href) destination = { referenceKey };
+    }
+    if (destination) image.meta = { ...image.meta, inkoraImageDestination: destination };
+    return true;
+  }, { alt: entry.alt });
+}
+
 /** Capture resolved delimiters on the real parse, before text_join merges them. */
 export function installInlineProvenance(markdown: MarkdownIt): void {
   const positions = new WeakMap<StateInline, Map<number, number>>();
@@ -261,6 +304,53 @@ export function tableCellInlineInput(source: string, start: number, end: number)
     units.push({ start: offset, end: offset + 1 });
   }
   return { text, units };
+}
+
+/** Map only inline tokens that contain a requested image to physical source. */
+export function imageDestinationSources(source: string, tokens: readonly Token[]):
+  Array<{ href: string; destination: ImageDestination }> {
+  const lines = lineTable(source);
+  let cells: ReturnType<typeof tableCellsForLine> = [];
+  let cellIndex = 0;
+  const results: Array<{ href: string; destination: ImageDestination }> = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'tr_open' && token.map) {
+      let columns = 0;
+      for (let next = index + 1; next < tokens.length && tokens[next].type !== 'tr_close'; next++) {
+        if (tokens[next].type === 'th_open' || tokens[next].type === 'td_open') columns++;
+      }
+      cells = tableCellsForLine(lines[token.map[0]], columns);
+      cellIndex = 0;
+    }
+    if (token.type !== 'inline') continue;
+    const cell = token.map ? undefined : cells[cellIndex++];
+    let input: InlineInput | undefined;
+    for (const child of token.children ?? []) {
+      if (child.type !== 'image') continue;
+      const destination = child.meta?.inkoraImageDestination as ImageDestination | undefined;
+      const href = child.attrGet('src');
+      if (!destination || !href) continue;
+      if ('referenceKey' in destination) {
+        results.push({ href, destination });
+        continue;
+      }
+      input ??= token.map
+        ? mapInlineToken(source, lines, token, tokens[index - 1]?.type === 'heading_open', [])
+        : cell ? tableCellInlineInput(source, cell.start, cell.end) : undefined;
+      const prefix = token.meta?.inkoraTaskPrefixLength ?? 0;
+      const from = destination.from - prefix;
+      const to = destination.to - prefix;
+      const units = input?.units.slice(from, to) ?? [];
+      const first = units[0];
+      const last = units.at(-1);
+      if (!input || input.text !== token.content || from < 0 || units.length !== to - from || !first || !last ||
+          units.some((unit, index) => index > 0 && units[index - 1].end !== unit.start)) {
+        throw Error('图片路径无法映射到连续原文区间');
+      }
+      results.push({ href, destination: { from: first.start, to: last.end } });
+    }
+  }
+  return results;
 }
 
 /** Bind parser-accepted inline ranges using the same physical units as ledger. */

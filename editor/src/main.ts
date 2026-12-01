@@ -990,6 +990,7 @@ window.darter = {
               const response = session.createSnapshot(command, () => {
                 const { saveAsLoadRequestID, rewrites, imageOwnership } = command;
                 const ownership = captureRuntime?.captureImageOwnership();
+                if (command.imageDescriptorsOnly) return ownership ?? { error: "No document is loaded" };
                 if (rewrites) {
                   if (!saveAsLoadRequestID || !imageOwnership ||
                       validateCurrentImageOwnership({ ...command, imageOwnership })) {
@@ -1012,7 +1013,7 @@ window.darter = {
                 }
                 return ownership;
               }, acceptedLoadRequestID);
-              if (response.type === "snapshotReady") {
+              if (response.type === "snapshotReady" && !command.imageDescriptorsOnly) {
                 postToNative(session.queryState({
                   protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "queryState",
                   requestID: `${command.requestID}-state`,

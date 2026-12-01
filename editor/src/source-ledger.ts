@@ -25,7 +25,6 @@ export type LedgerSpan = {
   visualStart?: number;
   visualEnd?: number;
   owner?: string;
-  referenceKey?: string;
   detail?: string;
 };
 
@@ -194,7 +193,6 @@ function addImageAtom(
   href: string,
   title: string | null,
   owner: string,
-  referenceKey?: string,
 ): void {
   const first = input.units[from];
   const last = input.units[to - 1];
@@ -207,7 +205,6 @@ function addImageAtom(
     visible: true,
     text: alt,
     owner,
-    referenceKey,
     projection: 'atom',
     expectedNode: { type: 'image', attrs: { alt, href, title } },
     detail: '完整 Markdown 图片 owner 映射到一个可选择 PM atom',
@@ -484,7 +481,6 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
               href,
               title,
               linkOwner,
-              referenceKey,
             );
           }
           i = end;
@@ -686,7 +682,7 @@ function parseDefinitions(source: string, accepted: readonly ReferenceLineRange[
       { sourceStart: definition.from, sourceEnd: labelStart, role: 'delimiter', syntax: 'definition-open', visible: false },
       { sourceStart: labelStart, sourceEnd: labelEnd, role: 'definition-label', syntax: 'definition-label', visible: false, detail: key },
       { sourceStart: labelEnd, sourceEnd: destinationStart, role: 'delimiter', syntax: 'definition-separator', visible: false },
-      { sourceStart: destinationStart, sourceEnd: destinationEnd, role: 'definition-href', syntax: 'definition-href', visible: false, detail: href, referenceKey: key },
+      { sourceStart: destinationStart, sourceEnd: destinationEnd, role: 'definition-href', syntax: 'definition-href', visible: false, detail: href },
     ];
     if (syntaxEnd > destinationEnd) spans.push({
       sourceStart: destinationEnd, sourceEnd: syntaxEnd,

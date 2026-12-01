@@ -968,6 +968,19 @@ it("公式另存的图片重写使用已接受原文证明，并随写盘回执�
   expect(h.sent.at(-1)).toMatchObject({ text: candidate.text, imageOwnership: { revision: 1, imageURIs: [to] } });
 });
 
+it("只读图片描述符请求可读已加载源文件，普通保存仍要求投影证明", async () => {
+  const h = await bootMain();
+  const text = "  a\n===\n\n![图](Copy.assets/image.png)\n";
+  const binding = { documentID: "descriptor-only", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "load-older-source", ...binding, text });
+  h.receive({ type: "createSnapshot", requestID: "reject-ordinary-snapshot", ...binding });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+  h.receive({ type: "createSnapshot", requestID: "read-image-descriptors", ...binding, imageDescriptorsOnly: true });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", ...binding, text,
+    imageOwnership: { ...binding, raw: text, imageURIs: ["Copy.assets/image.png"] } });
+  expect(h.lastRevision()).toBe(0);
+});
+
 it("公式可写状态只更新当前加载代际，状态变化时不提交公式", async () => {
   const h = await bootMain();
   const document = h.dom.window.document;
