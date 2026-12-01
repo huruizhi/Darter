@@ -2,7 +2,7 @@ export const BRIDGE_PROTOCOL_VERSION = 1 as const;
 
 export const EDITOR_COMMANDS = [
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-  "insertTable", "insertImage", "find", "toggleOutline", "readingWidth760", "readingWidth900",
+  "insertTable", "insertImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 export type EditorErrorCode =
