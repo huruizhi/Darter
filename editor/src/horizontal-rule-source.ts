@@ -27,7 +27,9 @@ function leadingLineEnds(raw: string, start: number, limit: number): number[] {
   return ends;
 }
 
-type RuleCandidate = { patch: NativePatch; ruleStart: number; ruleEnd: number; caret?: number };
+type RuleCandidate = {
+  patch: NativePatch; ruleStart: number; ruleEnd: number; caret?: number; addedLines: number;
+};
 
 export function horizontalRuleCandidates(
   raw: string, owner: Range | undefined, needsParagraph: boolean, fallbackEol: "\r\n" | "\n",
@@ -38,13 +40,13 @@ export function horizontalRuleCandidates(
   const startsWithEol = /^\r?\n/.test(rest);
   const hasFollowingSource = /[^ \t\r\n]/.test(rest);
   if (owner ? rest !== "" && !startsWithEol : hasFollowingSource) return [];
-  const eol = eolForLine(raw, end, fallbackEol);
   const anchors = owner ? [end, ...leadingLineEnds(raw, end, 2)] : [end];
   // The new paragraph needs a writable caret line. A second separator after
   // that line keeps following source from joining it as the user types.
   const minAfter = needsParagraph ? (hasFollowingSource ? 4 : 2) : 0;
   const candidates: RuleCandidate[] = [];
   for (const [breaksBefore, at] of anchors.entries()) {
+    const eol = eolForLine(raw, at, fallbackEol);
     const marker = at === bomEnd ? "***" : "---";
     const existingEnds = leadingLineEnds(raw, at, minAfter);
     const ownLine = at < raw.length && raw[at] !== "\n" && !raw.startsWith("\r\n", at) ? 1 : 0;
@@ -52,15 +54,16 @@ export function horizontalRuleCandidates(
     // A single EOL can be enough after a heading or rule. Reparse before
     // accepting it, since a paragraph can turn into a Setext heading.
     for (const minBefore of owner && breaksBefore < 2 ? [1, 2] : [0]) {
-      const prefix = eol.repeat(Math.max(0, minBefore - breaksBefore));
+      const addBefore = Math.max(0, minBefore - breaksBefore);
+      const prefix = eol.repeat(addBefore);
       const ruleStart = at + prefix.length;
       const ruleEnd = ruleStart + marker.length;
       const caret = minAfter === 0 ? undefined : addAfter >= 2
         ? ruleEnd + 2 * eol.length
         : ruleEnd + addAfter * eol.length + existingEnds[1 - addAfter] - at;
       candidates.push({ patch: { from: at, to: at, insert: prefix + marker + eol.repeat(addAfter) },
-        ruleStart, ruleEnd, caret });
+        ruleStart, ruleEnd, caret, addedLines: addBefore + addAfter });
     }
   }
-  return candidates.sort((left, right) => left.patch.insert.length - right.patch.insert.length);
+  return candidates.sort((left, right) => left.addedLines - right.addedLines);
 }

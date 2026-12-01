@@ -943,24 +943,23 @@ export class SourceAuthoritySession {
       this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
     if (insertion) return insertion;
 
-    // The parser has no block for the projected empty paragraph at EOF.
-    // Its published source anchor can prove the gap after the last real block.
-    const { selection, doc } = this.state;
+    // The parser has no block for a projected empty paragraph. Its published
+    // source anchor can prove the gap after the preceding real block.
+    const { selection } = this.state;
     const { $head } = selection;
     const raw = this.currentRaw;
-    if (!selection.empty || $head.depth !== 1 || $head.parent !== doc.lastChild ||
-        $head.parent.type !== schema.nodes.paragraph || $head.parent.content.size ||
-        !this.hasExactVisualSelection()) return;
-    const parsed = this.parseSource(raw);
-    const owner = parsed.ranges.at(-1);
-    const pos = $head.before(1);
-    const boundary = this.projectionContext().ranges.at(-1);
     const caret = this.rawSelection.head;
-    if (!owner || boundary?.start !== owner.start || boundary.end !== owner.end ||
-        boundary.pos + boundary.size !== pos || caret < owner.end ||
-        /[^ \t\r\n]/.test(raw.slice(owner.end)) ||
-        !this.projection.anchors.some(anchor => anchor.visual === selection.head && anchor.raw === caret)) return;
-    return this.planHorizontalRule(raw, parsed, pos, doc.content.size, owner);
+    if (!selection.empty || $head.depth !== 1 || $head.parent.type !== schema.nodes.paragraph ||
+        $head.parent.content.size || this.rawSelection.anchor !== caret ||
+        !this.projection.anchors.some(anchor => anchor.visual === selection.head && anchor.raw === caret) ||
+        !this.hasExactVisualSelection()) return;
+    const pos = $head.before(1);
+    const boundary = this.projectionContext().ranges.find(range => range.pos + range.size === pos);
+    if (!boundary) return;
+    const parsed = this.parseSource(raw);
+    const owner = parsed.ranges.find(range => range.start === boundary.start && range.end === boundary.end);
+    if (!owner || caret < owner.end || /[^ \t\r\n]/.test(raw.slice(owner.end, caret))) return;
+    return this.planHorizontalRule(raw, parsed, pos, pos + $head.parent.nodeSize, owner);
   }
 
   private planHorizontalRule(
@@ -971,12 +970,13 @@ export class SourceAuthoritySession {
     const transaction = state.tr.replaceWith(from, to, rule);
     const boundary = from + rule.nodeSize;
     const next = Selection.findFrom(transaction.doc.resolve(boundary), 1, true);
-    if (next && next.$head.before(1) === boundary) {
+    if (next && next.$head.before(1) === boundary && next.$head.parent.content.size) {
       const plan = this.proveHorizontalRule(raw, parsed, transaction.setSelection(next), false, owner);
       if (plan) return plan;
     }
-    // An opaque block or a synthetic empty textblock inside a list has no
-    // editable raw boundary. Give the rule its own proven paragraph first.
+    // Use a separate paragraph when the next block has no proven body text
+    // boundary. A syntax position may round-trip as a selection and still
+    // insert text into a delimiter or other non-body content.
     transaction.insert(boundary, schema.nodes.paragraph.create());
     transaction.setSelection(TextSelection.create(transaction.doc, boundary + 1));
     return this.proveHorizontalRule(raw, parsed, transaction, true, owner);
@@ -1006,9 +1006,11 @@ export class SourceAuthoritySession {
         };
         trial.accept(candidate, target, [patch], trial.snapshot(),
           '菜单插入水平分隔线', caret, transaction.mapping, undefined, undefined, false, placement);
-        if (trial.saveEligible && trial.hasExactVisualSelection()) {
-          return { state, version: this.version, selection: this.rawSelection, trial };
-        }
+        if (!trial.saveEligible || !trial.hasExactVisualSelection()) continue;
+        if (caret === undefined && !trial.projectionContext().ledger.spans.some(span =>
+          span.visible && span.role === 'text' && span.sourceEnd > span.sourceStart &&
+          span.visualStart === target.selection.head && span.sourceStart === trial.rawSelection.head)) continue;
+        return { state, version: this.version, selection: this.rawSelection, trial };
       } catch {
         // Try another separator or touched boundary if this projection fails.
       }

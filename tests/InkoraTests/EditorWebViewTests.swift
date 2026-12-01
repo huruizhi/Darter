@@ -1309,8 +1309,135 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeHorizontalRuleMenuWritesBeforeAdjacentSyntaxAndPreservesItOnReopen() async throws {
+    let type = "net.daringfireball.markdown"
+    let samples = [
+      ("```\n```", ["CODE", "P"]),
+      ("-", ["UL", "P"]),
+      ("```js\nlet x = 1\n```", ["CODE", "P"]),
+      ("<!---->", ["SECTION", "P"]),
+    ]
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    let action = try XCTUnwrap(rule.action)
+
+    for (adjacent, tags) in samples {
+      let suffix = adjacent + "\n\n后文"
+      let raw = "前文\n\n" + suffix
+      let inserted = "前文\n\n---\n\n\n\n" + suffix
+      let saved = "前文\n\n---\n\n续写\n\n" + suffix
+      var snapshotController: EditorViewController?
+      let document = InkoraDocument(snapshotRequester: { completion in
+        snapshotController!.requestSnapshot(completion: completion)
+      })
+      try document.read(from: Data(raw.utf8), ofType: type)
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      snapshotController = controller
+      controller.loadViewIfNeeded()
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      _ = try await waitForSnapshot(from: controller)
+      _ = try await web.evaluateJavaScript(
+        """
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        const text = editor.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, 1, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+        """)
+
+      func checkSnapshot(_ text: String, revision: Int) async throws {
+        let snapshot = try await requestSnapshot(from: controller)
+        XCTAssertEqual(snapshot.revision, revision, adjacent)
+        XCTAssertEqual(Data(snapshot.text.utf8), Data(text.utf8), adjacent)
+      }
+
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(rule), adjacent)
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      try await checkSnapshot(inserted, revision: 1)
+      let typed = try await web.evaluateJavaScript(
+        "document.execCommand('insertText', false, '续写')")
+      XCTAssertEqual(typed as? Bool, true, adjacent)
+      try await checkSnapshot(saved, revision: 2)
+
+      controller.inkoraUndo(nil)
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      try await checkSnapshot(inserted, revision: 3)
+      controller.inkoraUndo(nil)
+      try await waitForEditorCommand(.undo, enabled: false, in: controller)
+      try await checkSnapshot(raw, revision: 4)
+      let selection = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const selection = getSelection();
+          const range = selection.getRangeAt(0);
+          return [selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset,
+            selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset,
+            range.cloneContents().textContent];
+        })()
+        """)
+      XCTAssertEqual(selection as? NSArray, [true, true, "前"], adjacent)
+      controller.inkoraRedo(nil)
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      try await checkSnapshot(inserted, revision: 5)
+      controller.inkoraRedo(nil)
+      try await waitForEditorCommand(.redo, enabled: false, in: controller)
+      try await checkSnapshot(saved, revision: 6)
+
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("rule-\(UUID()).md")
+      defer { try? FileManager.default.removeItem(at: url) }
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        document.save(to: url, ofType: type, for: .saveAsOperation) { error in
+          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+      }
+      XCTAssertEqual(try Data(contentsOf: url), Data(saved.utf8), adjacent)
+      document.close()
+      let reopened = InkoraDocument()
+      defer { reopened.close() }
+      try reopened.read(from: url, ofType: type)
+      let reopenedController = EditorViewController(
+        document: reopened, resourceBundle: Bundle(for: Self.self))
+      reopenedController.loadViewIfNeeded()
+      let reopenedWeb = try XCTUnwrap(reopenedController.view as? WKWebView)
+      XCTAssertEqual(try reopened.data(ofType: type), Data(saved.utf8), adjacent)
+      let snapshot = try await waitForSnapshot(from: reopenedController)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(saved.utf8), adjacent)
+      let blocks = try await reopenedWeb.evaluateJavaScript(
+        """
+        [...document.querySelector('#editor').children].map(node =>
+          node.matches('pre') || node.querySelector('pre > code') ? 'CODE' : node.tagName)
+        """)
+      XCTAssertEqual(blocks as? [String], ["P", "HR", "P"] + tags, adjacent)
+    }
+  }
+
+  @MainActor
   func testNativeHorizontalRuleMenuRepeatsAtWritableTailAndUndoesEachInsertion() async throws {
-    let (document, controller, web) = try await loadedEditor(initialText: "")
+    try await checkRepeatedHorizontalRuleInsertion(
+      raw: "", first: "***\n\n", second: "***\n---\n\n", saved: "***\n---\n\n续写")
+  }
+
+  @MainActor
+  func testNativeHorizontalRuleMenuRepeatsAtWritableParagraphBeforeComment() async throws {
+    let suffix = "<!-- 保留 -->\n\n后文"
+    try await checkRepeatedHorizontalRuleInsertion(
+      raw: "前文\n\n" + suffix, first: "前文\n\n---\n\n\n\n" + suffix,
+      second: "前文\n\n---\n---\n\n\n\n" + suffix,
+      saved: "前文\n\n---\n---\n\n续写\n\n" + suffix)
+  }
+
+  @MainActor
+  private func checkRepeatedHorizontalRuleInsertion(
+    raw: String, first: String, second: String, saved: String
+  ) async throws {
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
     defer { document.close() }
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
@@ -1322,7 +1449,7 @@ final class EditorWebViewTests: XCTestCase {
     for revision in 1...2 {
       await refreshMenu(insert, using: menus, in: controller)
       guard controller.validateUserInterfaceItem(rule) else {
-        return XCTFail("文末可写落点应允许第 \(revision) 次插入")
+        return XCTFail("已证明的可写落点应允许第 \(revision) 次插入")
       }
       XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: rule))
       _ = try await waitForJavaScriptValue(
@@ -1330,7 +1457,7 @@ final class EditorWebViewTests: XCTestCase {
       ) { $0 as? Int == revision }
       let snapshot = try await requestSnapshot(from: controller)
       XCTAssertEqual(snapshot.revision, revision)
-      XCTAssertEqual(snapshot.text, revision == 1 ? "***\n\n" : "***\n---\n\n")
+      XCTAssertEqual(snapshot.text, revision == 1 ? first : second)
     }
     for remaining in [1, 0] {
       controller.inkoraUndo(nil)
@@ -1339,7 +1466,7 @@ final class EditorWebViewTests: XCTestCase {
       ) { $0 as? Int == remaining }
       let snapshot = try await requestSnapshot(from: controller)
       XCTAssertEqual(snapshot.revision, 4 - remaining)
-      XCTAssertEqual(snapshot.text, remaining == 1 ? "***\n\n" : "")
+      XCTAssertEqual(snapshot.text, remaining == 1 ? first : raw)
     }
     for count in 1...2 {
       controller.inkoraRedo(nil)
@@ -1351,7 +1478,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(typed as? Bool, true)
     let written = try await requestSnapshot(from: controller)
     XCTAssertEqual(written.revision, 7)
-    XCTAssertEqual(written.text, "***\n---\n\n续写")
+    XCTAssertEqual(written.text, saved)
   }
 
   @MainActor
@@ -1363,10 +1490,12 @@ final class EditorWebViewTests: XCTestCase {
     let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
     let action = try XCTUnwrap(rule.action)
     let samples = [
-      ("# Title\nBody", "# Title\n---\nBody"),
-      ("正文\r\n\r\n后文", "正文\r\n\r\n---\r\n后文"),
+      ("# Title\nBody", "# Title\n---\nBody", "# Title\n---\n续写Body"),
+      ("正文\r\n\r\n后文", "正文\r\n\r\n---\r\n后文", "正文\r\n\r\n---\r\n续写后文"),
+      ("前文\r\n \n# 下文\n", "前文\r\n \n---\n# 下文\n", "前文\r\n \n---\n# 续写下文\n"),
+      ("前文\n \r\n# 下文\r\n", "前文\n \r\n---\r\n# 下文\r\n", "前文\n \r\n---\r\n# 续写下文\r\n"),
     ]
-    for (raw, expected) in samples {
+    for (raw, expected, written) in samples {
       let (document, controller, web) = try await loadedEditor(initialText: raw)
       defer { document.close() }
       _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
@@ -1377,6 +1506,12 @@ final class EditorWebViewTests: XCTestCase {
       let inserted = try await requestSnapshot(from: controller)
       XCTAssertEqual(inserted.revision, 1)
       XCTAssertEqual(Data(inserted.text.utf8), Data(expected.utf8))
+      let typed = try await web.evaluateJavaScript(
+        "document.execCommand('insertText', false, '续写')")
+      XCTAssertEqual(typed as? Bool, true)
+      let continued = try await requestSnapshot(from: controller)
+      XCTAssertEqual(continued.revision, 2)
+      XCTAssertEqual(Data(continued.text.utf8), Data(written.utf8))
     }
   }
 
