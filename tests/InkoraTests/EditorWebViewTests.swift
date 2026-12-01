@@ -1734,9 +1734,23 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeMathSaveAsPreservesManagedAndRelativeImageOwnership() async throws {
+    try await verifyMathSaveAsImages(collides: false)
+  }
+
+  @MainActor
+  func testNativeMathSaveAsAllocatesAroundMigratedImage() async throws {
+    try await verifyMathSaveAsImages(collides: true)
+  }
+
+  @MainActor
+  private func verifyMathSaveAsImages(collides: Bool) async throws {
     let png = Data(
       base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )!
+    let existingPNG = Data(
+      base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
     )!
     let type = "net.daringfireball.markdown"
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1748,20 +1762,26 @@ final class EditorWebViewTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     let input = source.appendingPathComponent("Original.md")
     let output = target.appendingPathComponent("Copy.md")
-    let originalImage = source.appendingPathComponent("relative.png")
-    let migratedImage = target.appendingPathComponent("relative.png")
-    let savedManagedImage = target.appendingPathComponent("Copy.assets/managed.png")
-    try png.write(to: originalImage)
+    let existingURI = collides ? "Copy.assets/managed.png" : "relative.png"
+    let managedURI = collides ? "Copy.assets/managed-2.png" : "Copy.assets/managed.png"
+    let originalImage = source.appendingPathComponent(existingURI)
+    let migratedImage = target.appendingPathComponent(existingURI)
+    let savedManagedImage = target.appendingPathComponent(managedURI)
+    try FileManager.default.createDirectory(
+      at: originalImage.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try existingPNG.write(to: originalImage)
     let writer = RetryableMathSaveWriter()
     let document = InkoraDocument(
       snapshotRequester: { $0(.failure(EditorBridgeError.editorUnavailable)) }, dataWriter: writer)
-    document.configureRecovery(
-      store: RecoveryStore(directory: root.appendingPathComponent("Recovery")))
+    let recovery = RecoveryStore(directory: root.appendingPathComponent("Recovery"))
+    document.configureRecovery(store: recovery)
     let asset = try document.importPastedPNG(
       png, preferredName: "managed.png", authorizedDirectory: nil)
     try document.localImages().markInsertionAccepted(assetID: asset.id)
-    let raw = "$$\nx\n$$\n\n![managed](\(asset.markdownURI))\n\n![relative](relative.png)\n"
-    let diskRaw = "$$\nx\n$$\n\n![relative](relative.png)\n"
+    let body = "正文\n\n"
+    let raw =
+      body + "$$\nx\n$$\n\n![managed](\(asset.markdownURI))\n\n![relative](\(existingURI))\n"
+    let diskRaw = body + "$$\nx\n$$\n\n![relative](\(existingURI))\n"
     try Data(diskRaw.utf8).write(to: input)
     try document.read(from: input, ofType: type)
     try document.read(from: Data(raw.utf8), ofType: type)
@@ -1789,6 +1809,16 @@ final class EditorWebViewTests: XCTestCase {
     defer { document.close() }
     let web = try XCTUnwrap(controller.view as? WKWebView)
     _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        const text = editor.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, 2, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
     _ = try await web.evaluateJavaScript(
       """
       document.querySelector('button[aria-label="编辑块公式"]').click();
@@ -1820,7 +1850,9 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(document.bridgeRevision, 0)
     XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
     XCTAssertEqual(try Data(contentsOf: input), Data(diskRaw.utf8))
-    XCTAssertEqual(try Data(contentsOf: originalImage), png)
+    XCTAssertEqual(try Data(contentsOf: originalImage), existingPNG)
+    XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
+    XCTAssertEqual(try Data(contentsOf: migratedImage), existingPNG)
     let draftAfterFailure = try await web.evaluateJavaScript(
       "document.querySelector('.block-math-editor textarea').value")
     XCTAssertEqual(draftAfterFailure as? String, "x^2")
@@ -1836,26 +1868,29 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertNil(saved)
     guard saved == nil else { return }
     let expected =
-      "$$\nx^2\n$$\n\n![managed](Copy.assets/managed.png)\n\n![relative](relative.png)\n"
+      body + "$$\nx^2\n$$\n\n![managed](\(managedURI))\n\n![relative](\(existingURI))\n"
     XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
     XCTAssertEqual(try Data(contentsOf: input), Data(externallyModified.utf8))
-    XCTAssertEqual(try Data(contentsOf: originalImage), png)
-    XCTAssertEqual(try Data(contentsOf: migratedImage), png)
+    XCTAssertEqual(try Data(contentsOf: originalImage), existingPNG)
+    XCTAssertEqual(try Data(contentsOf: migratedImage), existingPNG)
     XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
     let snapshot = try await requestSnapshot(from: controller)
     XCTAssertEqual(snapshot.text, expected)
     XCTAssertEqual(snapshot.revision, 1)
     XCTAssertEqual(
-      try snapshot.requireImageOwnership().imageURIs, ["Copy.assets/managed.png", "relative.png"])
-    _ = try await waitForJavaScriptValue(
-      in: web,
-      script: """
-        (() => {
-          const imgs = [...document.querySelectorAll('#editor .image-node img')];
-          return imgs.length === 2 && imgs.every(img => img.complete && img.naturalWidth === 1);
-        })()
-        """
-    ) { $0 as? Bool == true }
+      try snapshot.requireImageOwnership().imageURIs, [managedURI, existingURI])
+    func verifyImageRendering(in web: WKWebView) async throws {
+      _ = try await waitForJavaScriptValue(
+        in: web,
+        script: """
+          (() => {
+            const imgs = [...document.querySelectorAll('#editor .image-node img')];
+            return imgs.length === 2 && imgs[0].naturalWidth === 1 && imgs[1].naturalWidth === 2;
+          })()
+          """
+      ) { $0 as? Bool == true }
+    }
+    try await verifyImageRendering(in: web)
     _ = try await web.evaluateJavaScript(
       """
       document.querySelector('button[aria-label="编辑块公式"]').click();
@@ -1866,6 +1901,66 @@ final class EditorWebViewTests: XCTestCase {
     let continued = try await requestSnapshot(from: controller)
     XCTAssertEqual(continued.revision, 2)
     XCTAssertEqual(continued.text, expected.replacingOccurrences(of: "x^2", with: "x^3"))
+
+    func saveCurrent() async -> Error? {
+      await withCheckedContinuation { continuation in
+        document.save(to: output, ofType: type, for: .saveOperation) {
+          continuation.resume(returning: $0)
+        }
+      }
+    }
+    if collides {
+      let savedAfterEdit = await saveCurrent()
+      XCTAssertNil(savedAfterEdit)
+      XCTAssertEqual(try Data(contentsOf: output), Data(continued.text.utf8))
+      XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
+      XCTAssertEqual(try Data(contentsOf: migratedImage), existingPNG)
+      return
+    }
+
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let firstUndo = try await requestSnapshot(from: controller)
+    XCTAssertEqual(firstUndo.text, expected)
+    controller.inkoraUndo(nil)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(undone.revision, 4)
+    let beforeFormula = expected.replacingOccurrences(of: "x^2", with: "x")
+    XCTAssertEqual(undone.text, beforeFormula)
+    let restoredDirection = try await web.evaluateJavaScript(
+      "[getSelection().anchorOffset, getSelection().focusOffset]"
+    )
+    XCTAssertEqual(restoredDirection as? [Int], [2, 0])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: asset.storageURL.path))
+    try await verifyImageRendering(in: web)
+
+    let saveAfterUndo = await saveCurrent()
+    XCTAssertNil(saveAfterUndo)
+    XCTAssertEqual(try Data(contentsOf: output), Data(beforeFormula.utf8))
+    controller.inkoraRedo(nil)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, expected)
+    XCTAssertEqual(redone.revision, 5)
+    let saveAfterRedo = await saveCurrent()
+    XCTAssertNil(saveAfterRedo)
+    XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    defer { reopened.close() }
+    try reopened.read(from: output, ofType: type)
+    reopened.fileURL = output
+    reopened.fileType = type
+    reopened.configureRecovery(store: recovery)
+    XCTAssertEqual(try reopened.data(ofType: type), Data(expected.utf8))
+    XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
+    XCTAssertEqual(try Data(contentsOf: migratedImage), existingPNG)
+    let reopenedController = EditorViewController(
+      document: reopened, resourceBundle: Bundle(for: Self.self))
+    reopened.attachSidebarEditor(reopenedController)
+    reopenedController.loadViewIfNeeded()
+    let reopenedSnapshot = try await waitForSnapshot(from: reopenedController)
+    XCTAssertEqual(reopenedSnapshot.text, expected)
+    try await verifyImageRendering(in: XCTUnwrap(reopenedController.view as? WKWebView))
   }
 
   @MainActor

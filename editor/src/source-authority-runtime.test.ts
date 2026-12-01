@@ -324,6 +324,44 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
+  it("公式另存保留较早的图片插入和正文历史及反向 UTF-16 选区", () => {
+    const original = "\uFEFF正文\r\n\r\n$$\r\nx\r\n$$\r\n";
+    const session = new SourceAuthoritySession(original);
+    const image = {
+      assetID: "image-id", from: "darter-draft://asset/image-id", to: "Copy.assets/%E5%9B%BE.png",
+    };
+    expect(session.insertImage({ assetID: image.assetID, uri: image.from, alt: "图", title: null })).toBe(true);
+    const afterImport = session.currentRaw;
+    const imported = afterImport.replace(image.from, image.to);
+    const edited = afterImport.replace("正文", "中文正文");
+    const beforeFormula = edited.replace(image.from, image.to);
+    const saved = beforeFormula.replace("\r\nx\r\n", "\r\nx^2\r\n");
+    expect(session.beginSource() && session.updateDraft(edited) && session.applySource()).toBe(true);
+    const anchor = edited.indexOf("正文") + 2;
+    const head = anchor - 4;
+    expect(session.setRawSelection(anchor, head)).toBe(true);
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    session.markSaved(saved);
+    expect(session.status).toMatchObject({ dirty: false, revision: 3 });
+
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(beforeFormula);
+    expect(session.rawSelection).toMatchObject({
+      anchor: beforeFormula.indexOf("正文") + 2, head: beforeFormula.indexOf("中文"),
+    });
+    expect(session.state.selection.anchor).toBeGreaterThan(session.state.selection.head);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(imported);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(original);
+    for (const expected of [imported, beforeFormula, saved]) {
+      expect(session.redo()).toBe(true);
+      expect(session.currentRaw).toBe(expected);
+      expect(session.saveEligible).toBe(true);
+    }
+    expect(session.status.dirty).toBe(false);
+  });
+
   it("refreshes image capabilities and layered placeholders without changing document state", () => {
     const raw = "![本地](./doc.assets/a.png) ![外部](https://example.test/a.png)\n";
     const { runtime, session, dom } = createRuntime(raw);

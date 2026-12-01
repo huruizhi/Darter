@@ -84,6 +84,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。若含待落盘图片，Native 依照 `acceptedImageOwnership` 验证已接受原文中的图片归属，并用计划的 `rewrites` 请求最终候选。配套 `imageOwnership` 描述最终候选。Native 先写出副本，`markSaved` 携带回执和对应的图片重写。Web 仅在文档、加载代际、内容修订和草稿版本仍匹配时一次提交公式及图片路径并确认保存点。Native 收到该修订确认后采用新路径，随后按最终修订和归属刷新图片描述符。过期或拒绝的回执保留已写出的副本和原会话路径。普通保存、恢复和关闭快照继续拒绝未提交草稿。
 
+副本写出后的 `markSaved` 由配对响应、JS 执行失败或加载失效结束，避免仍可执行的回执落在已结束的保存之后。跨目录复制时，按已接受原文先预留原有图片的目标路径，待落盘图片沿用同名后缀规则分配剩余路径。公式另存确认后，撤销历史中的对应图片路径随文件一起迁移。撤销公式时仍引用已经落盘的资源。
+
 ### `markSaved`
 
 ```json

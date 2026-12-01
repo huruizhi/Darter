@@ -448,10 +448,17 @@ final class LocalImageSession {
   func prepareFirstSave(
     documentURL: URL,
     authorizedDirectory: URL,
-    ownerURIs: [String]
+    ownerURIs: [String],
+    migrationDestinations: Set<URL> = []
   ) throws -> LocalImageSavePlan {
     let assetsDirectory = try Self.assetsDirectory(
       documentURL: documentURL, authorizedDirectory: authorizedDirectory)
+    let directoryPath = assetsDirectory.path.lowercased()
+    let migrationReservedNames = Set(
+      migrationDestinations.compactMap { url in
+        url.deletingLastPathComponent().path.lowercased() == directoryPath
+          ? url.lastPathComponent.lowercased() : nil
+      })
     var reservedNames = Set<String>()
     var rewrites: [String: String] = [:]
     var items: [LocalImageSavePlan.Item] = []
@@ -468,7 +475,7 @@ final class LocalImageSession {
         preferredName: asset.originalName,
         dataSHA: asset.sha256,
         in: assetsDirectory,
-        additionallyReserved: reservedNames)
+        additionallyReserved: reservedNames, migrationReserved: migrationReservedNames)
       reservedNames.insert(allocation.name)
       let uri = Self.percentEncode(directoryName) + "/" + Self.percentEncode(allocation.name)
       if asset.markdownURI != uri { rewrites[asset.markdownURI] = uri }
@@ -693,7 +700,8 @@ final class LocalImageSession {
     preferredName: String,
     dataSHA: String,
     in directory: URL,
-    additionallyReserved: Set<String> = []
+    additionallyReserved: Set<String> = [],
+    migrationReserved: Set<String> = []
   ) throws -> (url: URL, name: String, reused: Bool) {
     let fileURL = URL(fileURLWithPath: preferredName)
     let base = fileURL.deletingPathExtension().lastPathComponent
@@ -702,7 +710,7 @@ final class LocalImageSession {
     while true {
       let suffix = index == 1 ? "" : "-\(index)"
       let name = ext.isEmpty ? base + suffix : "\(base)\(suffix).\(ext)"
-      if additionallyReserved.contains(name) {
+      if additionallyReserved.contains(name) || migrationReserved.contains(name.lowercased()) {
         index += 1
         continue
       }

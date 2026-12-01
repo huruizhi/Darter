@@ -492,13 +492,17 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       !this.composing && !view.composing && this.session.currentRaw === raw &&
       this.session.version === version && this.session.state.doc === doc;
     const finish = (candidate: string, caret: number, pos: number, focusEditor: boolean, mathPos?: number,
-      managedOwners?: ReadonlyMap<string, string>) => {
+      persistedImages?: readonly ManagedImageRewrite[]) => {
       const changed = candidate !== raw;
+      const previousDraft = this.session.draft;
       const accepted = changed
         ? this.session.updateDraft(candidate, { anchor: caret, head: caret, affinity: "right" }) &&
-          this.session.applySource(managedOwners)
+          this.session.applySource(persistedImages)
         : this.session.cancelSource();
-      if (!accepted) return false;
+      if (!accepted) {
+        if (previousDraft) this.session.updateDraft(previousDraft.raw, previousDraft.selection);
+        return false;
+      }
       const state = this.session.state;
       const boundary = state.doc.resolve(pos);
       const next = Selection.findFrom(boundary, 1, true) ??
@@ -513,7 +517,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       if (!isCurrent() || !isWellFormed(candidate) || /\r(?!\n)/.test(candidate)) return;
       const match = matchBlockMathSource(candidate, range, raw.length);
       if (!match) return;
-      if (!rewrites.length) return { raw: candidate, match, imageURIs: undefined, acceptedOwners: undefined };
+      if (!rewrites.length) return { raw: candidate, match, imageURIs: undefined };
       const result = this.session.previewManagedImageRewrites(candidate, range, rewrites);
       if (!result) return;
       const updated = result.parsed.ranges.find(item => item.start === match.start + result.formulaShift &&
@@ -536,8 +540,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       apply: (candidate, focusEditor, rewrites) => {
         const prepared = plan(candidate, rewrites);
         if (!prepared) return false;
-        const { match, acceptedOwners } = prepared;
-        return finish(prepared.raw, match.end, match.pos + match.size, focusEditor, match.pos, acceptedOwners);
+        const { match } = prepared;
+        return finish(prepared.raw, match.end, match.pos + match.size, focusEditor, match.pos, rewrites);
       },
       remove: committed ? () => {
         if (!isCurrent()) return false;

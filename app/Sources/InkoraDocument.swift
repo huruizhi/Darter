@@ -308,7 +308,7 @@ final class InkoraDocument: NSDocument {
     authorizedDirectory: URL,
     snapshot: BridgeSnapshot
   ) throws -> LocalImageSavePlan? {
-    let ownership = try snapshot.requireImageOwnership()
+    let ownership = try snapshot.requireAcceptedImageOwnership()
     let session = try localImages()
     guard
       session.assets.contains(where: {
@@ -319,9 +319,21 @@ final class InkoraDocument: NSDocument {
     else { return nil }
     let accessed = authorizedDirectory.startAccessingSecurityScopedResource()
     defer { if accessed { authorizedDirectory.stopAccessingSecurityScopedResource() } }
+    let destinations: Set<URL>
+    if snapshot.blockMathSaveAsReceipt != nil,
+      let fileURL,
+      fileURL.deletingLastPathComponent().standardizedFileURL
+        != documentURL.deletingLastPathComponent().standardizedFileURL
+    {
+      destinations = try LocalImageMigrationCoordinator.migrationDestinations(
+        for: ownership.imageURIs, documentURL: documentURL, authorizedDirectory: authorizedDirectory
+      )
+    } else {
+      destinations = []
+    }
     return try session.prepareFirstSave(
       documentURL: documentURL, authorizedDirectory: authorizedDirectory,
-      ownerURIs: ownership.imageURIs)
+      ownerURIs: ownership.imageURIs, migrationDestinations: destinations)
   }
 
   var text: String {
@@ -829,7 +841,8 @@ final class InkoraDocument: NSDocument {
         if targetAccessed { targetGrant.stopAccessingSecurityScopedResource() }
       }
       do {
-        let ownership = try snapshot.requireImageOwnership()
+        let formulaCopy = snapshot.blockMathSaveAsReceipt != nil
+        let ownership = try snapshot.requireAcceptedImageOwnership()
         let migrator = LocalImageMigrationCoordinator(
           journalRoot: recoveryStore.directory.appendingPathComponent(
             "ImageMigrationJournal", isDirectory: true))
@@ -840,7 +853,8 @@ final class InkoraDocument: NSDocument {
           targetDocumentURL: save.url,
           sourceAuthorizedDirectory: sourceGrant,
           targetAuthorizedDirectory: targetGrant,
-          excludingURIs: Set(preparedImageSave?.managedPlan?.items.map(\.targetURI) ?? []))
+          excludingURIs: formulaCopy
+            ? [] : Set(preparedImageSave?.managedPlan?.items.map(\.targetURI) ?? []))
         try migrator.publish(migration)
         preparedImageMigration = migration
       } catch {

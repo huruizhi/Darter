@@ -77,6 +77,17 @@ final class LocalImageMigrationCoordinator {
       authorizedDirectory: authorizedDirectory, mustExist: true)
   }
 
+  static func migrationDestinations(
+    for ownerURIs: [String], documentURL: URL, authorizedDirectory: URL
+  ) throws -> Set<URL> {
+    try Set(
+      localImageURIs(in: ownerURIs).map {
+        try resolve(
+          uri: $0, relativeTo: documentURL.deletingLastPathComponent(),
+          authorizedDirectory: authorizedDirectory, mustExist: false)
+      })
+  }
+
   func prepare(
     markdown: String,
     ownerURIs: [String],

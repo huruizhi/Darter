@@ -2252,7 +2252,7 @@ export class SourceAuthoritySession {
     candidate: string, edited: { start: number; end: number }, rewrites: readonly ManagedImageRewrite[],
   ) {
     try {
-      const { patches, acceptedOwners } = this.planManagedImageRewrites(rewrites);
+      const { patches } = this.planManagedImageRewrites(rewrites);
       const formulaDelta = candidate.length - this.currentRaw.length;
       let formulaShift = 0;
       const mapped = patches.map(patch => {
@@ -2266,8 +2266,78 @@ export class SourceAuthoritySession {
       const raw = applyNativePatches(candidate, mapped);
       const parsed = parse(raw);
       if (parsed.issues.length) return;
-      return { raw, parsed, formulaShift, acceptedOwners, imageURIs: this.imageURIsIn(parsed.doc) };
+      return { raw, parsed, formulaShift, imageURIs: this.imageURIsIn(parsed.doc) };
     } catch { return; }
+  }
+
+  private rebasePersistedImages(snapshot: Snapshot, destinations: ReadonlyMap<string, string>): Snapshot {
+    const rewriteImages = (transform: Transaction) => {
+      let count = 0;
+      transform.doc.descendants((node, pos) => {
+        const href = node.type.name === 'image' ? destinations.get(node.attrs.href) : undefined;
+        if (href !== undefined) {
+          transform.setNodeAttribute(pos, 'href', href);
+          count++;
+        }
+      });
+      return count;
+    };
+    const transaction = snapshot.state.tr;
+    const count = rewriteImages(transaction);
+    if (!count) return snapshot;
+
+    const original = parse(snapshot.raw, snapshot.pendingMathFence, this.inheritedReferences);
+    const ledger = baseLedger(snapshot.raw, original);
+    const hrefSpans = new Map(ledger.spans.filter(span => span.role === 'href' && span.owner)
+      .map(span => [span.owner, span]));
+    const patches = ledger.spans.flatMap(atom => {
+      if (atom.syntax !== 'image' || !atom.visible || atom.visualStart === undefined) return [];
+      const node = original.doc.nodeAt(atom.visualStart);
+      if (node?.type.name !== 'image') return [];
+      const href = destinations.get(node.attrs.href);
+      if (href === undefined) return [];
+      const span = hrefSpans.get(atom.owner);
+      if (!span || snapshot.raw.slice(span.sourceStart, span.sourceEnd) !== node.attrs.href) {
+        throw Error('图片历史缺少准确的行内原文路径');
+      }
+      return [{ from: span.sourceStart, to: span.sourceEnd, insert: href }];
+    });
+    if (patches.length !== count) throw Error('图片历史的图片原文与投影不一致');
+    let canonicalDoc = transaction.doc;
+    if (!original.doc.eq(snapshot.state.doc)) {
+      const canonical = EditorState.create({ doc: original.doc }).tr;
+      if (rewriteImages(canonical) !== count) throw Error('图片历史的图片原文与投影不一致');
+      canonicalDoc = canonical.doc;
+    }
+    const raw = applyNativePatches(snapshot.raw, patches);
+    const mapOffset = (offset: number, side: -1 | 1 = -1) => mapRawOffset(offset, patches, side);
+    const pendingMathFence = snapshot.pendingMathFence === undefined
+      ? undefined : mapOffset(snapshot.pendingMathFence);
+    const parsed = parse(raw, pendingMathFence, this.inheritedReferences);
+    if (!parsed.doc.eq(canonicalDoc)) throw Error('更换图片历史路径改变了原文结构');
+
+    const state = snapshot.state.apply(transaction);
+    const { anchor, head, affinity } = snapshot.rawSelection;
+    const anchorSide = anchor === head ? (affinity === 'left' ? -1 : 1) : anchor < head ? -1 : 1;
+    const mappedAnchor = mapOffset(anchor, anchorSide);
+    const mappedHead = anchor === head ? mappedAnchor : mapOffset(head, anchorSide === -1 ? 1 : -1);
+    const managedImageOwners = new Map(snapshot.managedImageOwners);
+    for (const [assetID, uri] of managedImageOwners) {
+      const target = destinations.get(uri);
+      if (target !== undefined) managedImageOwners.set(assetID, target);
+    }
+    const sourceCommit = snapshot.sourceCommit;
+    return {
+      ...snapshot,
+      raw, state, pendingMathFence, managedImageOwners,
+      projection: { ...snapshot.projection, anchors: snapshot.projection.anchors.map(anchor => ({
+        ...anchor, raw: mapOffset(anchor.raw),
+      })) },
+      issues: parsed.issues,
+      rawSelection: { anchor: mappedAnchor, head: mappedHead, affinity },
+      sourceCommit: sourceCommit?.raw === snapshot.raw && sourceCommit.doc === snapshot.state.doc
+        ? { ...sourceCommit, raw, doc: state.doc } : sourceCommit,
+    };
   }
 
   rewriteManagedImages(rewrites: readonly ManagedImageRewrite[]): boolean {
@@ -2348,7 +2418,7 @@ export class SourceAuthoritySession {
     this.sourceCommit = { raw: this.currentRaw, doc: this.state.doc, epoch: this.epoch };
   }
 
-  applySource(managedOwners?: ReadonlyMap<string, string>): boolean {
+  applySource(persistedImages: readonly ManagedImageRewrite[] = []): boolean {
     if (this.composing) return this.guard('source_apply');
     if (!this.draft) return false;
     const draft = this.draft;
@@ -2371,6 +2441,13 @@ export class SourceAuthoritySession {
     if (anchorError || headError) { this.diagnostic = anchorError ?? headError ?? '非法源码选区'; return false; }
     const before = this.snapshot();
     try {
+      // The formula edit is undoable. Published image destinations are adopted
+      // by the document and must remain valid throughout the surviving history.
+      const destinations = new Map(persistedImages.filter(image => image.from !== image.to)
+        .map(image => [image.from, image.to]));
+      const history = destinations.size
+        ? [...this.past, before].map(snapshot => this.rebasePersistedImages(snapshot, destinations))
+        : undefined;
       this.pendingMathFence = undefined;
       const parsed = this.parseSource(draft.raw);
       const firstEol = draft.raw.match(/\r\n|\n/)?.[0];
@@ -2391,8 +2468,10 @@ export class SourceAuthoritySession {
         this.rawSelection = cloneSelection(draft.selection);
         this.diagnostic = '';
       }
-      this.past.push(before); this.future = []; this.version++;
-      for (const [assetID, owner] of managedOwners ?? []) this.managedImageOwners.set(assetID, owner);
+      if (history) this.past = history;
+      else this.past.push(before);
+      this.future = []; this.version++;
+      for (const { assetID, to } of persistedImages) this.managedImageOwners.set(assetID, to);
       this.logicalRevision++;
       this.recordSourceCommit();
       this.unresolvedIntent = null; this.diagnostic = '';
