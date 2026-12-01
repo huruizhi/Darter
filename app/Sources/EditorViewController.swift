@@ -199,6 +199,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     requestSnapshot(forSaveAs: true, completion: completion)
   }
 
+  func requestSaveAsImageSnapshot(
+    ownership: BridgeImageOwnershipProof, rewrites: [BridgeImageRewrite],
+    completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+  ) {
+    guard let bridge else {
+      completion(.failure(EditorBridgeError.editorUnavailable))
+      return
+    }
+    bridge.requestVersionedSnapshot(
+      forSaveAs: true, imageOwnership: ownership, imageRewrites: rewrites, completion: completion)
+  }
+
   private func requestSnapshot(
     forSaveAs: Bool, completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
   ) {
@@ -411,10 +423,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     if let completion {
-      bridge.confirmSaved(snapshot) { [weak self] accepted in
-        if accepted { self?.refreshImageDescriptors(using: snapshot) }
-        completion(accepted)
-      }
+      bridge.confirmSaved(snapshot, completion: completion)
     } else {
       bridge.confirmSaved(snapshot)
       refreshImageDescriptors(using: snapshot)
@@ -1078,7 +1087,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return capability
   }
 
-  private func refreshImageDescriptors() {
+  func refreshImageDescriptors() {
     bridge?.requestVersionedSnapshot { [weak self] result in
       guard let self, case .success(let snapshot) = result else { return }
       self.refreshImageDescriptors(using: snapshot)
@@ -1290,7 +1299,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     let ownership: BridgeImageOwnershipProof
     do {
-      ownership = try snapshot.requireImageOwnership()
+      ownership = try snapshot.requireAcceptedImageOwnership()
     } catch {
       completion(.failure(error))
       return
@@ -1358,13 +1367,15 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           }
           do {
             let currentSnapshot = try result.get()
-            guard try currentSnapshot.requireImageOwnership() == ownership else {
+            guard try currentSnapshot.requireAcceptedImageOwnership() == ownership,
+              snapshot.blockMathSaveAsReceipt == nil || currentSnapshot == snapshot
+            else {
               throw EditorBridgeError.staleRevision
             }
             let plan = try document.prepareLocalImagesForSave(
               documentURL: targetURL, authorizedDirectory: directory,
               snapshot: currentSnapshot)
-            let preparation = DocumentImageSavePreparation(
+            var preparation = DocumentImageSavePreparation(
               managedPlan: plan,
               sourceAuthorizedDirectory: sourceDirectory,
               targetAuthorizedDirectory: directory)
@@ -1382,6 +1393,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
                 assetID: asset.id.uuidString.lowercased(), from: source, to: target)
             }
             if rewrites.isEmpty {
+              completion(.success(preparation))
+              return
+            }
+            if snapshot.blockMathSaveAsReceipt != nil {
+              preparation.mathSaveRewrites = rewrites
               completion(.success(preparation))
               return
             }

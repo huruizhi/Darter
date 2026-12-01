@@ -67,6 +67,7 @@ type SnapshotOwnership = {
   readonly raw: string;
   readonly imageURIs: readonly string[];
   readonly blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+  readonly acceptedImageOwnership?: BridgeImageOwnershipProof;
 };
 
 export interface EditableState {
@@ -131,6 +132,8 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       saveAsLoadRequestID?: string;
+      imageOwnership?: BridgeImageOwnershipProof;
+      rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
       protocolVersion: 1;
@@ -140,6 +143,7 @@ export type NativeCommand = PresentationCommand
       revision: number;
       text: string;
       blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+      rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
       protocolVersion: 1;
@@ -217,6 +221,7 @@ export type EditorMessage =
       text: string;
       imageOwnership?: BridgeImageOwnershipProof;
       blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+      acceptedImageOwnership?: BridgeImageOwnershipProof;
     }
   | {
       protocolVersion: 1;
@@ -306,6 +311,8 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         revision: requireRevision(value),
         ...(value.saveAsLoadRequestID !== undefined
           ? { saveAsLoadRequestID: requireString(value, "saveAsLoadRequestID") } : {}),
+        ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites),
+          imageOwnership: requireImageOwnership(value.imageOwnership) } : {}),
       };
     case "markSaved":
       return {
@@ -317,6 +324,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         text: requireString(value, "text", true),
         ...(value.blockMathSaveAsReceipt !== undefined
           ? { blockMathSaveAsReceipt: requireBlockMathSaveAsReceipt(value.blockMathSaveAsReceipt) } : {}),
+        ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites) } : {}),
       };
     case "executeCommand": {
       const command = requireString(value, "command");
@@ -501,7 +509,7 @@ export class EditorProtocolSession {
 
   createSnapshot(
     command: Extract<NativeCommand, { type: "createSnapshot" }>,
-    ownership: SnapshotOwnership | string | (() => SnapshotOwnership | { error: string }),
+    ownership: SnapshotOwnership | string | (() => SnapshotOwnership | { error: string; code?: EditorErrorCode }),
     acceptedLoadRequestID?: string,
   ): EditorMessage {
     const duplicate = this.claimRequest(command.requestID);
@@ -518,10 +526,10 @@ export class EditorProtocolSession {
     }
     const source = typeof ownership === "function" ? ownership() : ownership;
     if (typeof source !== "string" && "error" in source) {
-      return this.error("editor_not_ready", command.requestID, source.error);
+      return this.error(source.code ?? "editor_not_ready", command.requestID, source.error);
     }
     const captured = typeof source === "string"
-      ? { raw: source, imageURIs: undefined, blockMathSaveAsReceipt: undefined } : source;
+      ? { raw: source, imageURIs: undefined, blockMathSaveAsReceipt: undefined, acceptedImageOwnership: undefined } : source;
     return {
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       type: "snapshotReady",
@@ -530,6 +538,7 @@ export class EditorProtocolSession {
       revision: this.state.revision,
       text: captured.raw,
       ...(captured.blockMathSaveAsReceipt ? { blockMathSaveAsReceipt: captured.blockMathSaveAsReceipt } : {}),
+      ...(captured.acceptedImageOwnership ? { acceptedImageOwnership: captured.acceptedImageOwnership } : {}),
       ...(captured.imageURIs ? {
         imageOwnership: {
           documentID: command.documentID,

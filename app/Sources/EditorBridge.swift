@@ -68,6 +68,8 @@ struct BridgeSnapshot: Equatable {
   let revision: Int
   let text: String
   let imageOwnership: BridgeImageOwnershipProof?
+  let acceptedImageOwnership: BridgeImageOwnershipProof?
+  let imageRewrites: [BridgeImageRewrite]?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
 
   init(
@@ -75,13 +77,27 @@ struct BridgeSnapshot: Equatable {
     revision: Int,
     text: String,
     imageOwnership: BridgeImageOwnershipProof? = nil,
-    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
+    acceptedImageOwnership: BridgeImageOwnershipProof? = nil,
+    imageRewrites: [BridgeImageRewrite]? = nil
   ) {
     self.documentID = documentID
     self.revision = revision
     self.text = text
     self.imageOwnership = imageOwnership
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
+    self.acceptedImageOwnership = acceptedImageOwnership
+    self.imageRewrites = imageRewrites
+  }
+
+  func requireAcceptedImageOwnership() throws -> BridgeImageOwnershipProof {
+    guard blockMathSaveAsReceipt != nil else { return try requireImageOwnership() }
+    guard let acceptedImageOwnership else {
+      throw BridgeProtocolValidationError.missingField("acceptedImageOwnership")
+    }
+    try acceptedImageOwnership.validate(
+      documentID: documentID, revision: revision, raw: acceptedImageOwnership.raw)
+    return acceptedImageOwnership
   }
 
   func requireImageOwnership() throws -> BridgeImageOwnershipProof {
@@ -119,6 +135,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   private struct SnapshotRequest {
     let phase: SnapshotPhase
     let saveAsLoadRequestID: String?
+    let imageOwnership: BridgeImageOwnershipProof?
+    let imageRewrites: [BridgeImageRewrite]?
     let attempt: Int
     let completion: (Result<BridgeSnapshot, Error>) -> Void
 
@@ -302,7 +320,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   func requestVersionedSnapshot(
-    forSaveAs: Bool = false, completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+    forSaveAs: Bool = false, imageOwnership: BridgeImageOwnershipProof? = nil,
+    imageRewrites: [BridgeImageRewrite]? = nil,
+    completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
       completion(
@@ -323,7 +343,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     }
     beginSnapshotBarrier(
       completion: completion, attempt: 1,
-      saveAsLoadRequestID: forSaveAs ? acceptedLoadRequestID : nil)
+      saveAsLoadRequestID: forSaveAs ? acceptedLoadRequestID : nil,
+      imageOwnership: imageOwnership, imageRewrites: imageRewrites)
   }
 
   func confirmSaved(_ snapshot: BridgeSnapshot, completion: ((Bool) -> Void)? = nil) {
@@ -364,7 +385,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         requestID: requestID,
         documentID: snapshot.documentID,
         revision: snapshot.revision,
-        text: snapshot.text, blockMathSaveAsReceipt: snapshot.blockMathSaveAsReceipt
+        text: snapshot.text, blockMathSaveAsReceipt: snapshot.blockMathSaveAsReceipt,
+        rewrites: snapshot.imageRewrites
       )
     ) { [weak self] error in
       guard let self, let error else { return }
@@ -816,7 +838,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       .success(
         BridgeSnapshot(
           documentID: documentID, revision: revision, text: text,
-          imageOwnership: event.imageOwnership, blockMathSaveAsReceipt: event.blockMathSaveAsReceipt
+          imageOwnership: event.imageOwnership,
+          blockMathSaveAsReceipt: event.blockMathSaveAsReceipt,
+          acceptedImageOwnership: event.acceptedImageOwnership, imageRewrites: request.imageRewrites
         ))
     )
   }
@@ -887,7 +911,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       if action == .retry && request.attempt < maximumSnapshotAttempts {
         beginSnapshotBarrier(
           completion: request.completion, attempt: request.attempt + 1,
-          saveAsLoadRequestID: request.saveAsLoadRequestID)
+          saveAsLoadRequestID: request.saveAsLoadRequestID,
+          imageOwnership: request.imageOwnership, imageRewrites: request.imageRewrites)
       } else {
         request.completion(.failure(error))
         if action == .notify {
@@ -999,7 +1024,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
   private func beginSnapshotBarrier(
     completion: @escaping (Result<BridgeSnapshot, Error>) -> Void,
-    attempt: Int, saveAsLoadRequestID: String?
+    attempt: Int, saveAsLoadRequestID: String?,
+    imageOwnership: BridgeImageOwnershipProof?, imageRewrites: [BridgeImageRewrite]?
   ) {
     if let saveAsLoadRequestID, saveAsLoadRequestID != acceptedLoadRequestID {
       completion(.failure(EditorBridgeError.staleRevision))
@@ -1016,6 +1042,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     snapshotRequests[requestID] = SnapshotRequest(
       phase: .snapshot(documentID: documentID, minimumRevision: revision),
       saveAsLoadRequestID: saveAsLoadRequestID,
+      imageOwnership: imageOwnership, imageRewrites: imageRewrites,
       attempt: attempt,
       completion: completion
     )
@@ -1032,7 +1059,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       .createSnapshot(
         requestID: requestID,
         documentID: documentID,
-        revision: revision, saveAsLoadRequestID: saveAsLoadRequestID
+        revision: revision, saveAsLoadRequestID: saveAsLoadRequestID,
+        imageOwnership: imageOwnership, rewrites: imageRewrites
       )
     ) { [weak self] error in
       guard let self, let error else { return }

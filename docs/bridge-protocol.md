@@ -18,7 +18,7 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 3. 相同文档的旧 `stateChanged` 不得覆盖较新状态；不同 `documentID` 的事件不得改变当前文档。
 4. `createSnapshot.revision` 是原生已确认的最低 revision；编辑器原子捕获不低于该值的当前 revision 与文本。文档不一致或请求 revision 超前时返回 `stale_revision`。
 5. `snapshotReady` 固定表示编辑器处理请求时捕获的 revision。之后发生的新编辑不会改变该 snapshot，也不得被旧 snapshot 反向覆盖。可选 `imageOwnership` 把同一次捕获的 `documentID`、revision、逐字 `raw` 与语义投影中的图片 URI 顺序绑定；四者任一不一致即为非法 proof。
-6. 磁盘提交成功后，原生以 `markSaved` 确认实际落盘的 snapshot。该命令不增加 revision；若期间已有更高 revision，编辑器仍保持 dirty。
+6. 磁盘提交成功后，原生以 `markSaved` 确认实际落盘的 snapshot。普通确认不增加 revision，若期间已有更高 revision，编辑器仍保持 dirty。匹配公式另存回执的确认会提交一次内容编辑并增加一次 revision。
 
 ## Native → Editor
 
@@ -82,7 +82,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。
 
-用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。写盘成功后，`markSaved` 携带回执，Web 仅在文档、加载代际、内容修订和草稿版本仍匹配时提交草稿并确认保存点。普通保存、恢复和关闭快照继续拒绝未提交草稿。
+用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。若含待落盘图片，Native 依照 `acceptedImageOwnership` 验证已接受原文中的图片归属，并用计划的 `rewrites` 请求最终候选。配套 `imageOwnership` 描述最终候选。Native 先写出副本，`markSaved` 携带回执和对应的图片重写。Web 仅在文档、加载代际、内容修订和草稿版本仍匹配时一次提交公式及图片路径并确认保存点。Native 收到该修订确认后采用新路径，随后按最终修订和归属刷新图片描述符。过期或拒绝的回执保留已写出的副本和原会话路径。普通保存、恢复和关闭快照继续拒绝未提交草稿。
 
 ### `markSaved`
 
@@ -97,7 +97,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 }
 ```
 
-只在原子磁盘提交成功后发送，正文必须与刚刚写入的 snapshot 完全一致。相同文档中低于或等于当前版本的 revision 均可接受，以支持“保存中继续编辑”；高于当前版本或文档不一致时返回 `stale_revision`。成功响应 `stateChanged`，但不增加当前 revision，也不清除该 snapshot 之后产生的 dirty 状态。
+只在原子磁盘提交成功后发送，正文必须与刚刚写入的 snapshot 完全一致。相同文档中低于或等于当前版本的 revision 均可接受，以支持“保存中继续编辑”；高于当前版本或文档不一致时返回 `stale_revision`。普通确认响应 `stateChanged`，保留当前 revision 和该 snapshot 之后产生的 dirty 状态。匹配公式另存回执时，`stateChanged` 返回提交草稿后的下一 revision。
 
 ### `queryState`
 

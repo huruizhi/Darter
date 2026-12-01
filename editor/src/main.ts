@@ -987,15 +987,23 @@ window.darter = {
                 return;
               }
               const response = session.createSnapshot(command, () => {
-                const draft = command.saveAsLoadRequestID && captureRuntime?.prepareBlockMathSaveAs?.();
+                const { saveAsLoadRequestID, rewrites, imageOwnership } = command;
                 const ownership = captureRuntime?.captureImageOwnership();
+                if (rewrites) {
+                  if (!saveAsLoadRequestID || !imageOwnership ||
+                      validateCurrentImageOwnership({ ...command, imageOwnership })) {
+                    return { error: "Image ownership proof no longer matches the accepted source", code: "stale_revision" };
+                  }
+                }
+                const draft = saveAsLoadRequestID && captureRuntime?.prepareBlockMathSaveAs?.(rewrites);
                 if (draft) {
                   if (!draft.ok) return { error: draft.message };
                   if (!ownership) return { error: "Formula draft image ownership is unavailable" };
-                  // The formula candidate changes only its protected source bytes.
-                  return { raw: draft.value.raw, imageURIs: ownership.imageURIs,
-                    blockMathSaveAsReceipt: { loadRequestID: command.saveAsLoadRequestID!, draftVersion: draft.value.draftVersion } };
+                  return { raw: draft.value.raw, imageURIs: draft.value.imageURIs,
+                    acceptedImageOwnership: { documentID: command.documentID, revision: activeRevision!, ...ownership },
+                    blockMathSaveAsReceipt: { loadRequestID: saveAsLoadRequestID!, draftVersion: draft.value.draftVersion } };
                 }
+                if (rewrites) return { error: "Formula draft no longer owns this save", code: "stale_revision" };
                 const snapshot = captureRuntime?.snapshotText();
                 if (!snapshot?.ok) return { error: snapshot?.message ?? "No document is loaded" };
                 if (!ownership || ownership.raw !== snapshot.value) {
@@ -1035,7 +1043,7 @@ window.darter = {
                 () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
                 () => {
                   const draft = command.blockMathSaveAsReceipt;
-                  if (draft && !runtime?.commitBlockMathSaveAs?.(command.text, draft.draftVersion)) return false;
+                  if (draft && !runtime?.commitBlockMathSaveAs?.(command.text, draft.draftVersion, command.rewrites)) return false;
                   runtime?.markSaved(command.text);
                 },
                 acceptedLoadRequestID,
@@ -1180,7 +1188,8 @@ window.darter = {
 };
 
 function validateCurrentImageOwnership(
-  command: Extract<NativeCommand, { type: "setImageDescriptors" | "prepareImageSave" }>,
+  command: Pick<Extract<NativeCommand, { type: "setImageDescriptors" }>,
+    "documentID" | "revision" | "requestID" | "imageOwnership">,
 ): EditorMessage | undefined {
   const proof = command.imageOwnership;
   const composing = runtime?.composing || searchPanel.isInputComposing || panel.isInputComposing ||

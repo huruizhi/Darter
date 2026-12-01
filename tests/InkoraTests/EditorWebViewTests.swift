@@ -1615,6 +1615,232 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeMathSaveAsStaleReceiptKeepsOriginalPathAndWrittenCopy() async throws {
+    let raw = "正文\n\n$$\nx\n$$\n"
+    let written = "正文\n\n$$\nx^2\n$$\n"
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let input = root.appendingPathComponent("Original.md")
+    let output = root.appendingPathComponent("Copy.md")
+    let retry = root.appendingPathComponent("Retry.md")
+    try Data(raw.utf8).write(to: input)
+    let document = InkoraDocument()
+    try document.read(from: input, ofType: type)
+    document.fileURL = input
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    defer { document.close() }
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      """
+      const receive = window.darter.receive;
+      window.holdMathReceipt = true;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (window.holdMathReceipt && message.type === 'markSaved' && message.blockMathSaveAsReceipt) {
+          window.holdMathReceipt = false;
+          window.heldMathReceipt = serialized;
+        } else receive(serialized);
+      };
+      window.changeFormula = value => {
+        document.activeElement.value = value;
+        document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      };
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      changeFormula('x^2');
+      """)
+    var saveError: Error?
+    let finished = expectation(description: "math copy receipt resolved")
+    document.save(to: output, ofType: type, for: .saveAsOperation) { error in
+      saveError = error
+      finished.fulfill()
+    }
+    _ = try await waitForJavaScriptValue(in: web, script: "!!window.heldMathReceipt") {
+      $0 as? Bool == true
+    }
+    XCTAssertEqual(try Data(contentsOf: output), Data(written.utf8))
+    XCTAssertEqual(document.fileURL, input)
+    _ = try await web.evaluateJavaScript(
+      """
+      changeFormula('x^3');
+      window.darter.receive(window.heldMathReceipt);
+      window.darter.receive(window.heldMathReceipt);
+      """)
+    await fulfillment(of: [finished], timeout: 5)
+    XCTAssertNotNil(saveError)
+    XCTAssertEqual(document.fileURL, input)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    let draft = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor textarea').value")
+    XCTAssertEqual(draft as? String, "x^3")
+    _ = try await web.evaluateJavaScript(
+      "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"
+    )
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+
+    func save(_ url: URL, _ operation: NSDocument.SaveOperationType) async -> Error? {
+      await withCheckedContinuation { continuation in
+        document.save(to: url, ofType: type, for: operation) { continuation.resume(returning: $0) }
+      }
+    }
+    let regularError = await save(input, .saveOperation)
+    XCTAssertNil(regularError)
+    XCTAssertEqual(try Data(contentsOf: output), Data(written.utf8))
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('button[aria-label=\"编辑块公式\"]').click(); changeFormula('x^3')")
+    let retryError = await save(retry, .saveAsOperation)
+    XCTAssertNil(retryError)
+    guard retryError == nil else { return }
+    XCTAssertEqual(document.fileURL, retry)
+    XCTAssertEqual(try Data(contentsOf: output), Data(written.utf8))
+    XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+    XCTAssertEqual(try Data(contentsOf: retry), Data("正文\n\n$$\nx^3\n$$\n".utf8))
+  }
+
+  @MainActor
+  func testNativeMathSaveAsPreservesManagedAndRelativeImageOwnership() async throws {
+    let png = Data(
+      base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )!
+    let type = "net.daringfireball.markdown"
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let source = root.appendingPathComponent("Source")
+    let target = root.appendingPathComponent("Dest")
+    for dir in [source, target] {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    defer { try? FileManager.default.removeItem(at: root) }
+    let input = source.appendingPathComponent("Original.md")
+    let output = target.appendingPathComponent("Copy.md")
+    let originalImage = source.appendingPathComponent("relative.png")
+    let migratedImage = target.appendingPathComponent("relative.png")
+    let savedManagedImage = target.appendingPathComponent("Copy.assets/managed.png")
+    try png.write(to: originalImage)
+    let writer = RetryableMathSaveWriter()
+    let document = InkoraDocument(
+      snapshotRequester: { $0(.failure(EditorBridgeError.editorUnavailable)) }, dataWriter: writer)
+    document.configureRecovery(
+      store: RecoveryStore(directory: root.appendingPathComponent("Recovery")))
+    let asset = try document.importPastedPNG(
+      png, preferredName: "managed.png", authorizedDirectory: nil)
+    try document.localImages().markInsertionAccepted(assetID: asset.id)
+    let raw = "$$\nx\n$$\n\n![managed](\(asset.markdownURI))\n\n![relative](relative.png)\n"
+    let diskRaw = "$$\nx\n$$\n\n![relative](relative.png)\n"
+    try Data(diskRaw.utf8).write(to: input)
+    try document.read(from: input, ofType: type)
+    try document.read(from: Data(raw.utf8), ofType: type)
+    document.fileURL = input
+    document.fileType = type
+    var cancelAuthorization = true
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self),
+      imageSaveDirectoryAuthorizer: { url, role, access, completion in
+        guard !cancelAuthorization else {
+          completion(nil)
+          return
+        }
+        let directory = url.deletingLastPathComponent()
+        do {
+          try document.rememberImageDirectory(directory, for: url, role: role, access: access)
+          completion(directory)
+        } catch {
+          XCTFail("Could not retain fixture directory grant: \(error)")
+          completion(nil)
+        }
+      })
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    defer { document.close() }
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^2';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: input.path)
+    document.refreshFileState()
+
+    func saveCopy() async -> Error? {
+      await withCheckedContinuation { continuation in
+        document.save(to: output, ofType: type, for: .saveAsOperation) {
+          continuation.resume(returning: $0)
+        }
+      }
+    }
+    let canceled = await saveCopy()
+    XCTAssertNotNil(canceled)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: savedManagedImage.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: migratedImage.path))
+
+    cancelAuthorization = false
+    let failedWrite = await saveCopy()
+    XCTAssertNotNil(failedWrite)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
+    XCTAssertEqual(try Data(contentsOf: input), Data(diskRaw.utf8))
+    XCTAssertEqual(try Data(contentsOf: originalImage), png)
+    let draftAfterFailure = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor textarea').value")
+    XCTAssertEqual(draftAfterFailure as? String, "x^2")
+    writer.allowWrites()
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: input.path)
+    let externallyModified = "外部修改\n" + diskRaw
+    try Data(externallyModified.utf8).write(to: input)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: input.path)
+    document.refreshFileState()
+    XCTAssertEqual(document.fileState, .externalChange)
+    let saved = await saveCopy()
+    XCTAssertNil(saved)
+    guard saved == nil else { return }
+    let expected =
+      "$$\nx^2\n$$\n\n![managed](Copy.assets/managed.png)\n\n![relative](relative.png)\n"
+    XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
+    XCTAssertEqual(try Data(contentsOf: input), Data(externallyModified.utf8))
+    XCTAssertEqual(try Data(contentsOf: originalImage), png)
+    XCTAssertEqual(try Data(contentsOf: migratedImage), png)
+    XCTAssertEqual(try Data(contentsOf: savedManagedImage), png)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, expected)
+    XCTAssertEqual(snapshot.revision, 1)
+    XCTAssertEqual(
+      try snapshot.requireImageOwnership().imageURIs, ["Copy.assets/managed.png", "relative.png"])
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script: """
+        (() => {
+          const imgs = [...document.querySelectorAll('#editor .image-node img')];
+          return imgs.length === 2 && imgs.every(img => img.complete && img.naturalWidth === 1);
+        })()
+        """
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^3';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      document.querySelector('.block-math-editor button').click();
+      """)
+    let continued = try await requestSnapshot(from: controller)
+    XCTAssertEqual(continued.revision, 2)
+    XCTAssertEqual(continued.text, expected.replacingOccurrences(of: "x^2", with: "x^3"))
+  }
+
+  @MainActor
   func testNativeMathDeletePreservesBOMAndTerminalCRLFAfterSaveAndReopen() async throws {
     let type = "net.daringfireball.markdown"
     let bom = Data([0xEF, 0xBB, 0xBF])
@@ -4524,6 +4750,18 @@ final class EditorWebViewTests: XCTestCase {
       return editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent;
     })()
     """
+  }
+}
+
+private final class RetryableMathSaveWriter: DocumentDataWriting, @unchecked Sendable {
+  private let lock = NSLock()
+  private var writesAllowed = false
+
+  func allowWrites() { lock.withLock { writesAllowed = true } }
+
+  func write(_ data: Data, to url: URL) throws {
+    guard lock.withLock({ writesAllowed }) else { throw CocoaError(.fileWriteNoPermission) }
+    try AtomicDocumentDataWriter().write(data, to: url)
   }
 }
 

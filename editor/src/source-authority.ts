@@ -861,13 +861,17 @@ export class SourceAuthoritySession {
   }
 
   captureImageOwnership(): CanonicalImageOwnership {
+    return { raw: this.currentRaw, imageURIs: this.imageURIsIn(this.state.doc) };
+  }
+
+  private imageURIsIn(doc: PMNode): string[] {
     const imageURIs: string[] = [];
-    this.state.doc.descendants(node => {
+    doc.descendants(node => {
       if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
         imageURIs.push(node.attrs.href);
       }
     });
-    return { raw: this.currentRaw, imageURIs };
+    return imageURIs;
   }
 
   captureBlockMathInsertion(): BlockMathSource | undefined {
@@ -2212,6 +2216,60 @@ export class SourceAuthoritySession {
     }
   }
 
+  private planManagedImageRewrites(rewrites: readonly ManagedImageRewrite[]) {
+    const patches: NativePatch[] = [];
+    const acceptedOwners = new Map<string, string>();
+    const seenAssets = new Set<string>();
+    for (const rewrite of rewrites) {
+      if (!rewrite.assetID || seenAssets.has(rewrite.assetID)) throw Error('图片保存映射包含重复 asset owner');
+      seenAssets.add(rewrite.assetID);
+      markdownImage({ uri: rewrite.to, alt: '', title: null });
+      const currentOwner = this.managedImageOwners.get(rewrite.assetID) ?? rewrite.from;
+      const hits: number[] = [];
+      for (let at = this.currentRaw.indexOf(currentOwner); at >= 0;
+        at = this.currentRaw.indexOf(currentOwner, at + currentOwner.length)) hits.push(at);
+      if (hits.length !== 1) throw Error(`图片草稿 owner ${rewrite.assetID} 不是唯一当前原文引用`);
+      let imageAtoms = 0;
+      this.state.doc.descendants(node => {
+        if (node.type.name === 'image' && node.attrs.href === currentOwner) imageAtoms++;
+      });
+      if (imageAtoms !== 1) {
+        throw Error(`图片草稿 owner ${rewrite.assetID} 不再对应唯一图片 atom`);
+      }
+      const from = hits[0];
+      if (this.currentRaw.slice(Math.max(0, from - 2), from) !== '](') {
+        throw Error(`图片草稿 owner ${rewrite.assetID} 不在行内图片 destination 边界`);
+      }
+      acceptedOwners.set(rewrite.assetID, rewrite.to);
+      if (currentOwner !== rewrite.to) {
+        patches.push({ from, to: from + currentOwner.length, insert: rewrite.to });
+      }
+    }
+    return { patches, acceptedOwners };
+  }
+
+  previewManagedImageRewrites(
+    candidate: string, edited: { start: number; end: number }, rewrites: readonly ManagedImageRewrite[],
+  ) {
+    try {
+      const { patches, acceptedOwners } = this.planManagedImageRewrites(rewrites);
+      const formulaDelta = candidate.length - this.currentRaw.length;
+      let formulaShift = 0;
+      const mapped = patches.map(patch => {
+        if (patch.to <= edited.start) {
+          formulaShift += patch.insert.length - (patch.to - patch.from);
+          return patch;
+        }
+        if (patch.from < edited.end) throw Error("公式范围与图片 owner 重叠");
+        return { ...patch, from: patch.from + formulaDelta, to: patch.to + formulaDelta };
+      });
+      const raw = applyNativePatches(candidate, mapped);
+      const parsed = parse(raw);
+      if (parsed.issues.length) return;
+      return { raw, parsed, formulaShift, acceptedOwners, imageURIs: this.imageURIsIn(parsed.doc) };
+    } catch { return; }
+  }
+
   rewriteManagedImages(rewrites: readonly ManagedImageRewrite[]): boolean {
     if (this.composing) return this.guard('image_save_prepare');
     if (!rewrites.length || this.draftDirty || this.issues.length || this.unresolvedIntent) {
@@ -2221,34 +2279,7 @@ export class SourceAuthoritySession {
     this.finishComposition();
     const before = this.snapshot();
     try {
-      const patches: NativePatch[] = [];
-      const acceptedOwners = new Map<string, string>();
-      const seenAssets = new Set<string>();
-      for (const rewrite of rewrites) {
-        if (!rewrite.assetID || seenAssets.has(rewrite.assetID)) throw Error('图片保存映射包含重复 asset owner');
-        seenAssets.add(rewrite.assetID);
-        markdownImage({ uri: rewrite.to, alt: '', title: null });
-        const currentOwner = this.managedImageOwners.get(rewrite.assetID) ?? rewrite.from;
-        const hits: number[] = [];
-        for (let at = this.currentRaw.indexOf(currentOwner); at >= 0;
-          at = this.currentRaw.indexOf(currentOwner, at + currentOwner.length)) hits.push(at);
-        if (hits.length !== 1) throw Error(`图片草稿 owner ${rewrite.assetID} 不是唯一当前原文引用`);
-        let imageAtoms = 0;
-        this.state.doc.descendants(node => {
-          if (node.type.name === 'image' && node.attrs.href === currentOwner) imageAtoms++;
-        });
-        if (imageAtoms !== 1) {
-          throw Error(`图片草稿 owner ${rewrite.assetID} 不再对应唯一图片 atom`);
-        }
-        const from = hits[0];
-        if (this.currentRaw.slice(Math.max(0, from - 2), from) !== '](') {
-          throw Error(`图片草稿 owner ${rewrite.assetID} 不在行内图片 destination 边界`);
-        }
-        acceptedOwners.set(rewrite.assetID, rewrite.to);
-        if (currentOwner !== rewrite.to) {
-          patches.push({ from, to: from + currentOwner.length, insert: rewrite.to });
-        }
-      }
+      const { patches, acceptedOwners } = this.planManagedImageRewrites(rewrites);
       if (!patches.length) {
         for (const [assetID, owner] of acceptedOwners) this.managedImageOwners.set(assetID, owner);
         this.diagnostic = '';
@@ -2317,7 +2348,7 @@ export class SourceAuthoritySession {
     this.sourceCommit = { raw: this.currentRaw, doc: this.state.doc, epoch: this.epoch };
   }
 
-  applySource(): boolean {
+  applySource(managedOwners?: ReadonlyMap<string, string>): boolean {
     if (this.composing) return this.guard('source_apply');
     if (!this.draft) return false;
     const draft = this.draft;
@@ -2361,6 +2392,7 @@ export class SourceAuthoritySession {
         this.diagnostic = '';
       }
       this.past.push(before); this.future = []; this.version++;
+      for (const [assetID, owner] of managedOwners ?? []) this.managedImageOwners.set(assetID, owner);
       this.logicalRevision++;
       this.recordSourceCommit();
       this.unresolvedIntent = null; this.diagnostic = '';

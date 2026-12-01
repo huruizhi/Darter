@@ -2,6 +2,7 @@ import { TextAreaEditorKernel } from "./editor-kernel";
 import { eolForLine } from "./native-source-edit";
 import { renderBlockMathContents } from "./technical-preview";
 import type { BlockMathSource } from "./block-math-source";
+import type { ManagedImageRewrite } from "./source-authority";
 
 export function mountBlockMathEditor(
   document: Document,
@@ -9,9 +10,10 @@ export function mountBlockMathEditor(
   range: BlockMathSource,
   actions: {
     readonly canEdit: () => boolean;
-    readonly canApply: (candidate: string) => boolean;
+    readonly previewSaveAs: (candidate: string, rewrites: readonly ManagedImageRewrite[]) =>
+      { raw: string; imageURIs: readonly string[] } | undefined;
     readonly draft: (candidate: string) => void;
-    readonly apply: (candidate: string, focusEditor: boolean) => boolean;
+    readonly apply: (candidate: string, focusEditor: boolean, rewrites: readonly ManagedImageRewrite[]) => boolean;
     readonly cancel: () => void;
     readonly remove?: () => boolean | string;
     readonly composition: (active: boolean) => void;
@@ -96,18 +98,17 @@ export function mountBlockMathEditor(
     done.disabled = compositionPending() || containsFence(value);
     if (remove) remove.disabled = compositionPending();
   };
-  const previewForSaveAs = (): string | undefined => {
+  const previewForSaveAs = (rewrites: readonly ManagedImageRewrite[]) => {
     if (compositionPending()) return;
     const value = kernel.getText();
     if (containsFence(value)) return;
-    const text = candidate(value);
-    if (actions.canApply(text)) return text;
+    return actions.previewSaveAs(candidate(value), rewrites);
   };
-  const apply = (focusEditor = true, forSaveAs = false): boolean => {
-    if (compositionPending() || (!forSaveAs && editingBlocked())) return false;
+  const apply = (focusEditor = true, saveAsRewrites?: readonly ManagedImageRewrite[]): boolean => {
+    if (compositionPending() || (!saveAsRewrites && editingBlocked())) return false;
     const value = kernel.getText();
     if (containsFence(value)) return false;
-    if (actions.apply(candidate(value), focusEditor)) return true;
+    if (actions.apply(candidate(value), focusEditor, saveAsRewrites ?? [])) return true;
     status.textContent = "无法确认块公式的原文边界，草稿已保留。";
     return false;
   };
@@ -168,7 +169,7 @@ export function mountBlockMathEditor(
     focus: () => area.focus(),
     apply: () => apply(),
     previewForSaveAs,
-    applyForSaveAs: () => apply(false, true),
+    applyForSaveAs: (rewrites: readonly ManagedImageRewrite[]) => apply(false, rewrites),
     destroy: () => {
       stopChanges();
       stopComposition();

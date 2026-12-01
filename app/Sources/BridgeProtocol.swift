@@ -289,7 +289,8 @@ struct BridgeNativeCommand: Codable, Equatable {
   }
 
   static func createSnapshot(
-    requestID: String, documentID: String, revision: Int, saveAsLoadRequestID: String? = nil
+    requestID: String, documentID: String, revision: Int, saveAsLoadRequestID: String? = nil,
+    imageOwnership: BridgeImageOwnershipProof? = nil, rewrites: [BridgeImageRewrite]? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -305,8 +306,9 @@ struct BridgeNativeCommand: Codable, Equatable {
       alt: nil,
       title: nil,
       displayURL: nil,
+      imageOwnership: imageOwnership,
       descriptors: nil,
-      rewrites: nil,
+      rewrites: rewrites,
       saveAsLoadRequestID: saveAsLoadRequestID
     )
   }
@@ -316,7 +318,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     documentID: String,
     revision: Int,
     text: String,
-    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
+    rewrites: [BridgeImageRewrite]? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -333,7 +336,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       title: nil,
       displayURL: nil,
       descriptors: nil,
-      rewrites: nil,
+      rewrites: rewrites,
       blockMathSaveAsReceipt: blockMathSaveAsReceipt
     )
   }
@@ -499,9 +502,19 @@ struct BridgeNativeCommand: Codable, Equatable {
       if saveAsLoadRequestID?.isEmpty == true {
         throw BridgeProtocolValidationError.missingField("saveAsLoadRequestID")
       }
+      if rewrites != nil {
+        guard saveAsLoadRequestID != nil, let imageOwnership, let documentID, let revision else {
+          throw BridgeProtocolValidationError.missingField("imageOwnership")
+        }
+        try imageOwnership.validate(
+          documentID: documentID, revision: revision, raw: imageOwnership.raw)
+      }
     case .markSaved:
       try validateDocumentRevision()
       try blockMathSaveAsReceipt?.validate()
+      if rewrites != nil && blockMathSaveAsReceipt == nil {
+        throw BridgeProtocolValidationError.missingField("blockMathSaveAsReceipt")
+      }
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
     case .executeCommand:
       try validateDocumentRevision()
@@ -650,6 +663,7 @@ struct BridgeEditorEvent: Codable, Equatable {
   let loadRequestID: String?
   let outcome: String?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
+  let acceptedImageOwnership: BridgeImageOwnershipProof?
 
   init(
     protocolVersion: Int,
@@ -667,7 +681,8 @@ struct BridgeEditorEvent: Codable, Equatable {
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
     viewMode: BridgeEditorViewMode? = nil,
     loadRequestID: String? = nil, outcome: String? = nil,
-    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
+    acceptedImageOwnership: BridgeImageOwnershipProof? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -687,6 +702,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     self.loadRequestID = loadRequestID
     self.outcome = outcome
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
+    self.acceptedImageOwnership = acceptedImageOwnership
   }
 
   func validate() throws {
@@ -731,6 +747,13 @@ struct BridgeEditorEvent: Codable, Equatable {
       guard let revision else { throw BridgeProtocolValidationError.missingField("revision") }
       try Self.validateRevision(revision)
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }
+      if let acceptedImageOwnership {
+        guard blockMathSaveAsReceipt != nil else {
+          throw BridgeProtocolValidationError.missingField("blockMathSaveAsReceipt")
+        }
+        try acceptedImageOwnership.validate(
+          documentID: documentID, revision: revision, raw: acceptedImageOwnership.raw)
+      }
       if let imageOwnership {
         try imageOwnership.validate(documentID: documentID, revision: revision, raw: text!)
       }

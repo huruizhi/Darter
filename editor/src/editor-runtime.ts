@@ -167,8 +167,9 @@ export interface EditorRuntime {
   applySourceDraft(): boolean;
   cancelSourceDraft(): boolean;
   snapshotText(): SourceNavigationResult<string>;
-  prepareBlockMathSaveAs?(): SourceNavigationResult<{ raw: string; draftVersion: number }> | undefined;
-  commitBlockMathSaveAs?(raw: string, draftVersion: number): boolean;
+  prepareBlockMathSaveAs?(rewrites?: readonly ManagedImageRewrite[]):
+    SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined;
+  commitBlockMathSaveAs?(raw: string, draftVersion: number, rewrites?: readonly ManagedImageRewrite[]): boolean;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -341,20 +342,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : { ok: false, message: "该结果无法安全映射到当前原文" };
   }
 
-  prepareBlockMathSaveAs(): SourceNavigationResult<{ raw: string; draftVersion: number }> | undefined {
+  prepareBlockMathSaveAs(rewrites: readonly ManagedImageRewrite[] = []):
+    SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined {
     const source = this.blockSource;
     if (!source || !("range" in source) || !this.session.draftDirty) return;
-    const raw = source.previewForSaveAs();
-    return raw === undefined
+    const preview = source.previewForSaveAs(rewrites);
+    return preview === undefined
       ? { ok: false, message: "当前公式草稿无法安全另存，已保留草稿" }
-      : { ok: true, value: { raw, draftVersion: this.blockMathDraftVersion } };
+      : { ok: true, value: { ...preview, draftVersion: this.blockMathDraftVersion } };
   }
 
-  commitBlockMathSaveAs(raw: string, draftVersion: number): boolean {
+  commitBlockMathSaveAs(raw: string, draftVersion: number, rewrites: readonly ManagedImageRewrite[] = []): boolean {
     const source = this.blockSource;
     if (!source || !("range" in source) || draftVersion !== this.blockMathDraftVersion ||
-        source.previewForSaveAs() !== raw) return false;
-    return source.applyForSaveAs();
+        source.previewForSaveAs(rewrites)?.raw !== raw) return false;
+    return source.applyForSaveAs(rewrites);
   }
 
   snapshotText(): SourceNavigationResult<string> {
@@ -489,11 +491,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const isCurrent = (): boolean => this.blockSource === source && this.view === view &&
       !this.composing && !view.composing && this.session.currentRaw === raw &&
       this.session.version === version && this.session.state.doc === doc;
-    const finish = (candidate: string, caret: number, pos: number, focusEditor: boolean, mathPos?: number) => {
+    const finish = (candidate: string, caret: number, pos: number, focusEditor: boolean, mathPos?: number,
+      managedOwners?: ReadonlyMap<string, string>) => {
       const changed = candidate !== raw;
       const accepted = changed
         ? this.session.updateDraft(candidate, { anchor: caret, head: caret, affinity: "right" }) &&
-          this.session.applySource()
+          this.session.applySource(managedOwners)
         : this.session.cancelSource();
       if (!accepted) return false;
       const state = this.session.state;
@@ -506,19 +509,35 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.notifyChange(changed ? "document" : "status");
       return true;
     };
+    const plan = (candidate: string, rewrites: readonly ManagedImageRewrite[]) => {
+      if (!isCurrent() || !isWellFormed(candidate) || /\r(?!\n)/.test(candidate)) return;
+      const match = matchBlockMathSource(candidate, range, raw.length);
+      if (!match) return;
+      if (!rewrites.length) return { raw: candidate, match, imageURIs: undefined, acceptedOwners: undefined };
+      const result = this.session.previewManagedImageRewrites(candidate, range, rewrites);
+      if (!result) return;
+      const updated = result.parsed.ranges.find(item => item.start === match.start + result.formulaShift &&
+        item.end === match.end + result.formulaShift);
+      if (updated?.kind !== "protected_block" || result.parsed.doc.nodeAt(updated.pos)?.attrs.kind !== "math") return;
+      return { ...result, match: updated };
+    };
     const source = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
       canEdit,
-      canApply: candidate => isCurrent() && isWellFormed(candidate) && !/\r(?!\n)/.test(candidate) &&
-        !!matchBlockMathSource(candidate, range, raw.length),
+      previewSaveAs: (candidate, rewrites) => {
+        const prepared = plan(candidate, rewrites);
+        if (prepared) return { raw: prepared.raw,
+          imageURIs: prepared.imageURIs ?? this.session.captureImageOwnership().imageURIs };
+      },
       draft: candidate => {
         if (candidate !== this.session.draft?.raw) this.blockMathDraftVersion++;
         this.session.updateDraft(candidate, selection);
         this.onChange(this.status, "status");
       },
-      apply: (candidate, focusEditor) => {
-        if (!isCurrent()) return false;
-        const match = matchBlockMathSource(candidate, range, raw.length);
-        return !!match && finish(candidate, match.end, match.pos + match.size, focusEditor, match.pos);
+      apply: (candidate, focusEditor, rewrites) => {
+        const prepared = plan(candidate, rewrites);
+        if (!prepared) return false;
+        const { match, acceptedOwners } = prepared;
+        return finish(prepared.raw, match.end, match.pos + match.size, focusEditor, match.pos, acceptedOwners);
       },
       remove: committed ? () => {
         if (!isCurrent()) return false;

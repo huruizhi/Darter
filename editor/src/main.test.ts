@@ -902,6 +902,44 @@ it("旧另存公式回执无法提交更新的草稿或重新加载的同一文�
   expect(h.lastRevision()).toBe(0);
 });
 
+it("公式另存的图片重写使用已接受原文证明，并随写盘回执一次提交", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const from = "darter-draft://asset/example";
+  const to = "Copy.assets/image.png";
+  const raw = "![before](" + from + ")\n\n$$\nx\n$$";
+  const binding = { documentID: "copy-formula-image", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "picture-load", ...binding, text: raw });
+  document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+  const area = document.activeElement as HTMLTextAreaElement;
+  area.value = "x^2";
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  const snapshot = (requestID: string, extra: Record<string, unknown> = {}) => {
+    h.receive({ type: "createSnapshot", requestID, ...binding, saveAsLoadRequestID: "picture-load", ...extra });
+    return h.sent.at(-1)!;
+  };
+  const before = snapshot("capture-image-owners");
+  expect(before).toMatchObject({
+    text: "![before](" + from + ")\n\n$$\nx^2\n$$",
+    acceptedImageOwnership: { raw, imageURIs: [from] },
+  });
+  const rewrites = [{ assetID: "image-id", from, to }];
+  expect(snapshot("invalid-image-proof", { imageOwnership: before.imageOwnership, rewrites }))
+    .toMatchObject({ type: "editorError", code: "stale_revision" });
+  const candidate = snapshot("plan-image-and-formula", { imageOwnership: before.acceptedImageOwnership, rewrites });
+  expect(candidate).toMatchObject({
+    type: "snapshotReady", revision: 0, text: "![before](" + to + ")\n\n$$\nx^2\n$$",
+    imageOwnership: { imageURIs: [to] }, blockMathSaveAsReceipt: before.blockMathSaveAsReceipt,
+  });
+  expect(h.lastRevision()).toBe(0);
+  expect(document.activeElement).toBe(area);
+  h.receive({ type: "markSaved", requestID: "reconcile-image-and-formula", ...binding, text: candidate.text,
+    blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt, rewrites });
+  expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 1, dirty: false, canUndo: true });
+  h.receive({ type: "createSnapshot", requestID: "committed-image-and-formula", ...binding, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ text: candidate.text, imageOwnership: { revision: 1, imageURIs: [to] } });
+});
+
 it("公式可写状态只更新当前加载代际，状态变化时不提交公式", async () => {
   const h = await bootMain();
   const document = h.dom.window.document;

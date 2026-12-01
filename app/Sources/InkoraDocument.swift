@@ -4,6 +4,7 @@ struct DocumentImageSavePreparation {
   let managedPlan: LocalImageSavePlan?
   let sourceAuthorizedDirectory: URL?
   let targetAuthorizedDirectory: URL?
+  var mathSaveRewrites: [BridgeImageRewrite] = []
 }
 
 enum InkoraDocumentError: LocalizedError {
@@ -31,6 +32,14 @@ enum InkoraDocumentError: LocalizedError {
 
   var recoverySuggestion: String? {
     "Convert the file to UTF-8 in another editor, then open it again."
+  }
+}
+
+private struct UnadoptedFormulaCopy: LocalizedError {
+  let destination: URL
+
+  var errorDescription: String? {
+    "已写入副本「\(destination.lastPathComponent)」。当前编辑会话已变化，仍在原文件中。"
   }
 }
 
@@ -467,7 +476,7 @@ final class InkoraDocument: NSDocument {
     // the original again, after the asynchronous snapshot and before writing.
     // This override is nonisolated, so read the lock-guarded storage directly.
     if let encodingError = encodingErrorStorage.get() { throw encodingError }
-    let text = saveOperation == .saveAsOperation ? textStorage.textForWriting() : textStorage.get()
+    let text = saveOperation == .saveToOperation ? textStorage.textForWriting() : textStorage.get()
     if Self.containsBareCR(text) { throw DocumentFileState.bareCR }
     if saveOperation == .saveOperation,
       let original = absoluteOriginalContentsURL, original == fileURL
@@ -693,7 +702,7 @@ final class InkoraDocument: NSDocument {
         switch result {
         case .success(let plan):
           self.preparedImageSave = plan
-          if plan?.managedPlan?.rewrites.isEmpty == false {
+          if snapshot.blockMathSaveAsReceipt == nil, plan?.managedPlan?.rewrites.isEmpty == false {
             self.requestSnapshotForSave(save, using: snapshotRequester)
           } else {
             self.completeSavePreparation(snapshot, for: save, using: snapshotRequester)
@@ -712,6 +721,28 @@ final class InkoraDocument: NSDocument {
   ) {
     guard snapshot.blockMathSaveAsReceipt != nil else {
       acceptSnapshotForSave(snapshot, for: save)
+      return
+    }
+    if let rewrites = preparedImageSave?.mathSaveRewrites, !rewrites.isEmpty {
+      guard let controller = editorViewController, controller.document === self,
+        let ownership = try? snapshot.requireAcceptedImageOwnership()
+      else {
+        finishCurrentSave(EditorBridgeError.staleRevision)
+        return
+      }
+      controller.requestSaveAsImageSnapshot(ownership: ownership, rewrites: rewrites) {
+        [weak self] result in
+        guard let self else { return }
+        guard case .success(let current) = result,
+          current.blockMathSaveAsReceipt == snapshot.blockMathSaveAsReceipt,
+          current.acceptedImageOwnership == ownership,
+          current.documentID == snapshot.documentID, current.revision == snapshot.revision
+        else {
+          self.finishCurrentSave(EditorBridgeError.staleRevision)
+          return
+        }
+        self.acceptSnapshotForSave(current, for: save)
+      }
       return
     }
     // A permission or save panel may have remained open while the author
@@ -817,67 +848,83 @@ final class InkoraDocument: NSDocument {
         return
       }
     }
-    if snapshot.blockMathSaveAsReceipt != nil {
-      textStorage.setSaveCandidate(snapshot.text)
-    }
+    let copiesFormulaDraft = snapshot.blockMathSaveAsReceipt != nil
+    if copiesFormulaDraft { textStorage.setSaveCandidate(snapshot.text) }
+    // Save To writes the copy without adopting it or changing the native
+    // save point before WebKit acknowledges the exact formula draft.
     super.save(
-      to: save.url,
-      ofType: save.typeName,
-      for: save.operation
+      to: save.url, ofType: save.typeName,
+      for: copiesFormulaDraft ? .saveToOperation : save.operation
     ) { [weak self] error in
       guard let self else { return }
       self.textStorage.setSaveCandidate(nil)
-      if error == nil {
-        if let session = self.localImageSession {
-          if let plan = self.preparedImageSave?.managedPlan {
-            try? session.confirmMarkdownCommit(plan)
-          }
-          try? session.retireTransferredStorageIfPossible()
-        }
-        if let migration = self.preparedImageMigration, let recoveryStore = self.recoveryStore {
-          try? LocalImageMigrationCoordinator(
-            journalRoot: recoveryStore.directory.appendingPathComponent(
-              "ImageMigrationJournal", isDirectory: true)
-          ).confirm(migration)
-        }
-        self.preparedImageSave = nil
-        self.preparedImageMigration = nil
-        self.invalidateRecoveryWork()
-        self.recoveredUnsaved = false
-        self.retireRecovery()
-        self.missingOriginal = false
-        if let committed = try? DocumentDiskVersion(url: save.url),
-          committed.data == self.encodedDocumentData(snapshot.text)
-        {
-          self.diskVersion = committed
-        }
-        self.refreshFileState()
-        if snapshot.blockMathSaveAsReceipt != nil,
-          snapshot.documentID == self.bridgeDocumentID,
-          let controller = self.editorViewController, controller.document === self
-        {
-          controller.confirmSaved(snapshot) { [weak self] accepted in
-            guard let self else { return }
-            if snapshot.documentID == self.bridgeDocumentID,
-              self.editorViewController === controller
-            {
-              if accepted {
-                self.textStorage.set(snapshot.text)
-              } else {
-                self.synchronizeEditedState(self.bridgeRevision > snapshot.revision)
-              }
-            }
-            self.finishCurrentSave(nil)
-          }
-          return
-        }
-        self.synchronizeEditedState(self.bridgeRevision > snapshot.revision)
-        if snapshot.blockMathSaveAsReceipt == nil {
-          self.editorViewController?.confirmSaved(snapshot)
-        }
+      if let error {
+        self.finishCurrentSave(error)
+      } else if copiesFormulaDraft {
+        self.adoptFormulaCopy(snapshot, for: save)
+      } else {
+        self.finishSavedDocument(snapshot, for: save)
       }
-      self.finishCurrentSave(error)
     }
+  }
+
+  private func adoptFormulaCopy(_ snapshot: BridgeSnapshot, for save: PendingSave) {
+    let unadopted = UnadoptedFormulaCopy(destination: save.url)
+    guard snapshot.documentID == bridgeDocumentID,
+      let controller = editorViewController, controller.document === self,
+      let committed = try? DocumentDiskVersion(url: save.url),
+      committed.data == encodedDocumentData(snapshot.text)
+    else {
+      finishCurrentSave(unadopted)
+      return
+    }
+    controller.confirmSaved(snapshot) { [weak self] accepted in
+      guard let self else { return }
+      guard accepted, snapshot.documentID == self.bridgeDocumentID,
+        self.editorViewController === controller, controller.document === self
+      else {
+        self.finishCurrentSave(unadopted)
+        return
+      }
+      self.fileURL = save.url
+      self.fileType = save.typeName
+      self.fileModificationDate = committed.modified
+      self.textStorage.set(snapshot.text)
+      self.finishSavedDocument(snapshot, for: save)
+      controller.refreshImageDescriptors()
+    }
+  }
+
+  private func finishSavedDocument(_ snapshot: BridgeSnapshot, for save: PendingSave) {
+    if let session = localImageSession {
+      if let plan = preparedImageSave?.managedPlan {
+        try? session.confirmMarkdownCommit(plan)
+      }
+      try? session.retireTransferredStorageIfPossible()
+    }
+    if let migration = preparedImageMigration, let recoveryStore {
+      try? LocalImageMigrationCoordinator(
+        journalRoot: recoveryStore.directory.appendingPathComponent(
+          "ImageMigrationJournal", isDirectory: true)
+      )
+      .confirm(migration)
+    }
+    preparedImageSave = nil
+    preparedImageMigration = nil
+    invalidateRecoveryWork()
+    recoveredUnsaved = false
+    retireRecovery()
+    missingOriginal = false
+    if let committed = try? DocumentDiskVersion(url: save.url),
+      committed.data == encodedDocumentData(snapshot.text)
+    {
+      diskVersion = committed
+    }
+    refreshFileState()
+    let acceptedRevision = snapshot.revision + (snapshot.blockMathSaveAsReceipt == nil ? 0 : 1)
+    synchronizeEditedState(bridgeRevision > acceptedRevision)
+    if snapshot.blockMathSaveAsReceipt == nil { editorViewController?.confirmSaved(snapshot) }
+    finishCurrentSave(nil)
   }
 
   func refreshFileState() {
