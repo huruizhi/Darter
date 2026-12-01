@@ -731,6 +731,120 @@ it.each([
   snapshot("redo-insert-snapshot", 3, created);
 });
 
+it.each([
+  { anchor: [1, 0], head: [0, 1], last: 0 },
+  { anchor: [0, 1], head: [1, 0], last: 0 },
+  { anchor: [1, 1], head: [0, 1], last: 1 },
+  { anchor: [1, 0], head: [1, 0], last: 1 },
+])("公式落点遵循相邻顶层块的半开端点 $anchor → $head", async ({ anchor, head, last }) => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const raw = "甲段\r\n\r\n乙段\r\n\r\n丙段";
+  const binding = { documentID: "math-edge", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "edge-load", ...binding, text: raw });
+  const view = document.querySelector<HTMLElement>("#editor")!;
+  const blocks = view.querySelectorAll("p");
+  view.focus();
+  h.dom.window.getSelection()!.setBaseAndExtent(blocks[anchor[0]].firstChild!, anchor[1],
+    blocks[head[0]].firstChild!, head[1]);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "edge-target", verifyMathBlock: true });
+  const target = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID: "edge-open", ...binding, command: "insertMathBlock",
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  const draft = document.querySelector(".block-math-editor");
+  expect(draft?.previousElementSibling?.textContent).toBe(blocks[last].textContent);
+  draft!.querySelector("button")!.click();
+  h.receive({ type: "executeCommand", requestID: "edge-undo", ...binding, revision: 1, command: "undo" });
+  expect(h.stateMessages().at(-1)?.state).toMatchObject({
+    revision: 2, dirty: false, selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead,
+  });
+  h.receive({ type: "createSnapshot", requestID: "edge-snapshot", ...binding, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+});
+
+it.each(["\r\n", "\n", ""])("插入并删除唯一公式后保留原有末尾换行 %j", async eol => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const raw = "\uFEFF" + eol;
+  const binding = { documentID: "math-tail", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "tail-load", ...binding, text: raw });
+  h.receive({ type: "queryState", requestID: "tail-target", verifyMathBlock: true });
+  const target = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID: "tail-open", ...binding, command: "insertMathBlock",
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  document.querySelector<HTMLButtonElement>(".block-math-editor button")!.click();
+  document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+  const remove = [...document.querySelectorAll<HTMLButtonElement>(".block-math-editor button")]
+    .find(button => button.textContent === "删除")!;
+  remove.click();
+  const snapshot = (requestID: string, revision: number, text: string) => {
+    h.receive({ type: "createSnapshot", requestID, ...binding, revision });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text, revision });
+  };
+  snapshot("tail-removed", 2, raw);
+  h.receive({ type: "executeCommand", requestID: "tail-undo", ...binding, revision: 2, command: "undo" });
+  snapshot("tail-restored", 3, "\uFEFF" + ["$$", "", "$$"].join(eol || "\n") + eol);
+  h.receive({ type: "executeCommand", requestID: "tail-redo", ...binding, revision: 3, command: "redo" });
+  snapshot("tail-deleted-again", 4, raw);
+});
+
+it("移除末尾公式保留相邻段落与原来的混合换行", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const before = "\uFEFF__前文__  \r\n\r\n中段";
+  const formula = "\n\n$$\r\nx^2\n$$";
+  const tail = "\r\n\n";
+  const raw = before + formula + tail;
+  const binding = { documentID: "math-neighbor", revision: 0 };
+  h.receive({ type: "loadDocument", requestID: "neighbor-load", ...binding, text: raw });
+  document.querySelector<HTMLButtonElement>('button[aria-label="编辑块公式"]')!.click();
+  [...document.querySelectorAll<HTMLButtonElement>(".block-math-editor button")]
+    .find(button => button.textContent === "删除")!.click();
+  const snapshot = (requestID: string, revision: number, text: string) => {
+    h.receive({ type: "createSnapshot", requestID, ...binding, revision });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text, revision });
+  };
+  snapshot("neighbor-removed", 1, before + tail);
+  h.receive({ type: "executeCommand", requestID: "neighbor-undo", ...binding, revision: 1, command: "undo" });
+  snapshot("neighbor-restored", 2, raw);
+  h.receive({ type: "executeCommand", requestID: "neighbor-redo", ...binding, revision: 2, command: "redo" });
+  snapshot("neighbor-deleted-again", 3, before + tail);
+});
+
+it("公式可写状态只更新当前加载代际，状态变化时不提交公式", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const documentID = "math-policy";
+  const raw = "甲段";
+  const load = (requestID: string, blockMathEditingAllowed: boolean) =>
+    h.receive({ type: "loadDocument", requestID, documentID, revision: 0, text: raw, blockMathEditingAllowed });
+  const permissions = (requestID: string, loadRequestID: string, blockMathEditingAllowed: boolean, doc = documentID) =>
+    h.receive({ type: "setBlockMathEditingAllowed", requestID, loadRequestID, documentID: doc, blockMathEditingAllowed });
+  const query = (requestID: string) => {
+    h.receive({ type: "queryState", requestID, verifyMathBlock: true });
+    return h.sent.at(-1)!.state!;
+  };
+  load("math-writable-old", true);
+  load("math-readonly-current", false);
+  permissions("math-invalid-load", "math-writable-old", true);
+  permissions("math-invalid-doc", "math-readonly-current", true, "old-document");
+  expect(query("math-query-readonly").availableCommands).not.toContain("insertMathBlock");
+  permissions("math-writable", "math-readonly-current", true);
+  const target = query("math-query-writable");
+  expect(target.availableCommands).toContain("insertMathBlock");
+  h.receive({ type: "executeCommand", requestID: "math-open-writable", documentID, revision: 0,
+    command: "insertMathBlock", selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+  const area = document.querySelector<HTMLTextAreaElement>(".block-math-editor textarea")!;
+  permissions("math-revoked", "math-readonly-current", false);
+  area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { bubbles: true, key: "Enter", metaKey: true }));
+  expect(document.querySelector(".block-math-error")?.textContent).toContain("只读");
+  area.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+  expect(query("math-query-cancel").availableCommands).not.toContain("insertMathBlock");
+  h.receive({ type: "createSnapshot", requestID: "math-policy-snapshot", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
 it("普通状态查询和选区广播只复用已有的块公式落点证明", async () => {
   const h = await bootMain();
   const { SourceAuthoritySession } = await import("./source-authority");

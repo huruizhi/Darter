@@ -890,12 +890,21 @@ export class SourceAuthoritySession {
         }
         return;
       }
+      const { $to } = selection;
+      let touchedEnd = $to.pos;
+      // A nonempty selection ending at the first caret of a block has
+      // crossed its opening tokens without selecting content from it.
+      if (!selection.empty) {
+        for (let depth = $to.depth; depth > 0 && touchedEnd === $to.start(depth); depth--) {
+          touchedEnd = $to.before(depth);
+        }
+      }
       const { ranges } = this.projectionContext();
       for (let index = ranges.length - 1; index >= 0; index--) {
         const range = ranges[index];
         const blockEnd = range.pos + range.size;
         if (blockEnd <= selection.from) break;
-        if (selection.empty ? range.pos > selection.to : range.pos >= selection.to) continue;
+        if (selection.empty ? range.pos > touchedEnd : range.pos >= touchedEnd) continue;
         const owner = parsed.ranges[index];
         if (owner?.start !== range.start || owner.end !== range.end) continue;
         const insertion = planBlockMathInsertion(raw, parsed, blockEnd, owner);

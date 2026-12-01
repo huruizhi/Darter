@@ -1036,6 +1036,25 @@ final class EditorWebViewTests: XCTestCase {
       (() => {
         const editor = document.querySelector('#editor');
         editor.focus();
+        const paragraphs = editor.querySelectorAll('p');
+        getSelection().setBaseAndExtent(paragraphs[1].firstChild, 0, paragraphs[0].firstChild, 3);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    try await openDraft()
+    let previousBlock = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor').previousElementSibling.textContent")
+    XCTAssertEqual(previousBlock as? String, "前😀中文后")
+    _ = try await web.evaluateJavaScript(
+      "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"
+    )
+    try await checkSnapshot(raw, revision: 0)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
         const text = editor.querySelector('p').firstChild;
         getSelection().setBaseAndExtent(text, 5, text, 3);
         document.dispatchEvent(new Event('selectionchange'));
@@ -1242,6 +1261,7 @@ final class EditorWebViewTests: XCTestCase {
     try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
     document.refreshFileState()
     XCTAssertEqual(document.fileState, .current)
+    await refreshMenu(insert, using: menus, in: controller)
     XCTAssertTrue(controller.validateUserInterfaceItem(math))
 
     let window = NSWindow(contentViewController: controller)
@@ -1256,6 +1276,147 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(snapshot.text, raw)
     XCTAssertEqual(snapshot.revision, 0)
     XCTAssertFalse(document.isDocumentEdited)
+  }
+
+  @MainActor
+  func testNativeMathDraftCannotCommitAfterFileBecomesReadOnly() async throws {
+    let type = "net.daringfireball.markdown"
+    let raw = "正文\r\n\r\n$$\r\nx\r\n$$\r\n"
+    for action in ["删除", "完成"] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "math-permissions-\(UUID()).md")
+      defer { try? FileManager.default.removeItem(at: url) }
+      try Data(raw.utf8).write(to: url)
+      let document = InkoraDocument()
+      try document.read(from: url, ofType: type)
+      document.fileURL = url
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      document.attachSidebarEditor(controller)
+      controller.loadViewIfNeeded()
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      _ = try await waitForSnapshot(from: controller)
+      if action == "删除" {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('button[aria-label=\"编辑块公式\"]').click()")
+      } else {
+        let mainMenu = NSMenu()
+        let menus = EditorCommandMenus()
+        menus.install(in: mainMenu, editMenu: NSMenu())
+        let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+        let math = try XCTUnwrap(insert.item(withTitle: "数学公式块…"))
+        await refreshMenu(insert, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(math))
+        controller.inkoraEditorAction(math)
+      }
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.activeElement.matches('.block-math-editor textarea')"
+      ) { $0 as? Bool == true }
+      _ = try await web.evaluateJavaScript(
+        """
+        document.activeElement.value = 'x^2';
+        document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        """)
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .readOnly)
+      _ = try await web.evaluateJavaScript(
+        """
+        [...document.querySelectorAll('.block-math-editor button')]
+          .find(button => button.textContent === '\(action)').click()
+        """)
+      _ = try await web.evaluateJavaScript(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))"
+      )
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.text, raw, action)
+      XCTAssertEqual(snapshot.revision, 0, action)
+      XCTAssertFalse(document.isDocumentEdited, action)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo), action)
+      XCTAssertFalse(controller.canPerformEditorCommand(.redo), action)
+      XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+      document.close()
+    }
+  }
+
+  @MainActor
+  func testNativeMathDeletePreservesBOMAndTerminalCRLFAfterSaveAndReopen() async throws {
+    let type = "net.daringfireball.markdown"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let raw = "\r\n"
+    let document = InkoraDocument()
+    try document.read(from: bom + Data(raw.utf8), ofType: type)
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let math = try XCTUnwrap(insert.item(withTitle: "数学公式块…"))
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(math))
+    controller.inkoraEditorAction(math)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.block-math-editor textarea')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-math-editor button').click()")
+    let created = try await requestSnapshot(from: controller)
+    XCTAssertEqual(created.text, "$$\r\n\r\n$$\r\n")
+    XCTAssertEqual(created.revision, 1)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      [...document.querySelectorAll('.block-math-editor button')]
+        .find(button => button.textContent === '删除').click();
+      """)
+    let deleted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(deleted.text, raw)
+    XCTAssertEqual(deleted.revision, 2)
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let restored = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(restored.text.utf8), Data(created.text.utf8))
+    XCTAssertEqual(restored.revision, 3)
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.redo, enabled: false, in: controller)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(redone.text, raw)
+    XCTAssertEqual(redone.revision, 4)
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "math-tail-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveAsOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    XCTAssertEqual(try Data(contentsOf: url), bom + Data(raw.utf8))
+    document.close()
+
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), bom + Data(raw.utf8))
+    let reopenedController = EditorViewController(
+      document: reopened, resourceBundle: Bundle(for: Self.self))
+    reopenedController.loadViewIfNeeded()
+    let reopenedWeb = try XCTUnwrap(reopenedController.view as? WKWebView)
+    _ = try await waitForSnapshot(from: reopenedController)
+    let inserted = try await reopenedWeb.evaluateJavaScript(
+      """
+      document.querySelector('#editor').focus();
+      document.execCommand('insertText', false, '续写');
+      """)
+    XCTAssertEqual(inserted as? Bool, true)
+    let continued = try await requestSnapshot(from: reopenedController)
+    XCTAssertEqual(continued.text, "续写\r\n")
+    reopened.close()
   }
 
   @MainActor

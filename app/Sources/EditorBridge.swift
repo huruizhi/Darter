@@ -215,6 +215,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
   private var pendingLoadRequestID: String?
   private var acceptedLoadRequestID: String?
+  private var blockMathEditingAllowed: Bool?
+  private var sentBlockMathEditingAllowed: Bool?
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
   private var editorCommandQueue: [EditorCommandRequest] = []
@@ -270,7 +272,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     becomeUnavailable(EditorBridgeError.editorUnavailable, recordsDiagnostic: false)
   }
 
-  func loadDocument(documentID: String, revision: Int, text: String) {
+  func loadDocument(
+    documentID: String, revision: Int, text: String, blockMathEditingAllowed: Bool? = nil
+  ) {
+    self.blockMathEditingAllowed = blockMathEditingAllowed
     failPresentationRequests(EditorBridgeError.staleRevision)
     acceptedLoadRequestID = nil
     pendingLoadRequestID = nil
@@ -354,6 +359,28 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
   }
 
   var canPresentDocument: Bool { lifecycle == .ready && acceptedLoadRequestID != nil }
+
+  func updateBlockMathEditingAllowed(_ allowed: Bool) {
+    blockMathEditingAllowed = allowed
+    guard canPresentDocument, let documentID = revisionTracker.documentID,
+      let loadRequestID = acceptedLoadRequestID, sentBlockMathEditingAllowed != allowed
+    else { return }
+    // A file permission change belongs to the accepted load, even when a
+    // Web content revision is already in flight.
+    sentBlockMathEditingAllowed = allowed
+    sendImmediately(
+      BridgeNativeCommand(
+        protocolVersion: 1, type: .setBlockMathEditingAllowed, requestID: UUID().uuidString,
+        documentID: documentID, revision: nil, text: nil, command: nil,
+        loadRequestID: loadRequestID, blockMathEditingAllowed: allowed)
+    ) { [weak self] error in
+      if error != nil, self?.acceptedLoadRequestID == loadRequestID,
+        self?.sentBlockMathEditingAllowed == allowed
+      {
+        self?.sentBlockMathEditingAllowed = nil
+      }
+    }
+  }
 
   func presentDocument(
     title: String? = nil, range: (Int, Int)? = nil,
@@ -970,12 +997,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let loadRequestID = UUID().uuidString
     pendingLoadRequestID = loadRequestID
     acceptedLoadRequestID = nil
+    sentBlockMathEditingAllowed = blockMathEditingAllowed
     sendImmediately(
       .loadDocument(
         requestID: loadRequestID,
         documentID: currentDocument.documentID,
         revision: currentDocument.revision,
-        text: currentDocument.text
+        text: currentDocument.text, blockMathEditingAllowed: blockMathEditingAllowed
       )
     ) { error in
       completion?(error)

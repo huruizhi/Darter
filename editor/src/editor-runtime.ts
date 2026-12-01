@@ -107,6 +107,7 @@ export interface LinkEditBinding {
 }
 
 export interface EditorRuntimeOptions {
+  readonly allowsBlockMathEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding) => void;
   readonly searchIdentity?: {
@@ -456,7 +457,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private openBlockMath(range: BlockMathSource, committed = false): boolean {
     const view = this.view;
-    if (!view?.editable || this.auxiliaryInputFocused || this.composing || view.composing ||
+    const canEdit = () => this.options.allowsBlockMathEditing?.() !== false;
+    if (!canEdit() || !view?.editable || this.auxiliaryInputFocused || this.composing || view.composing ||
         this.tableDialog || this.session.issues.length) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
@@ -485,6 +487,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return true;
     };
     const source = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
+      canEdit,
       draft: candidate => {
         this.session.updateDraft(candidate, selection);
         this.onChange(this.status, "status");
@@ -718,7 +721,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   };
 
   private mathInsertionTarget(view: EditorView, verify: boolean): BlockMathSource | undefined {
-    if (this.tableDialog) return;
+    if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
     const { state } = view;
     const { version, rawSelection } = this.session;
     const previous = this.provenMathInsertion;

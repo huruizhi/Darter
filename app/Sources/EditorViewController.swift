@@ -164,7 +164,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge.loadDocument(
         documentID: document.bridgeDocumentID,
         revision: document.bridgeRevision,
-        text: document.text
+        text: document.text, blockMathEditingAllowed: hasWritableMathDocument
       )
     }
 
@@ -229,7 +229,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     bridge?.loadDocument(
-      documentID: document.bridgeDocumentID, revision: document.bridgeRevision, text: document.text)
+      documentID: document.bridgeDocumentID, revision: document.bridgeRevision, text: document.text,
+      blockMathEditingAllowed: hasWritableMathDocument)
     documentEpoch = assetBroker.beginDocument(documentID: document.bridgeDocumentID)
     if let webView { presentEditor(webView) }
     NSApplication.shared.mainMenu?.update()
@@ -249,6 +250,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let document, editorState?.documentID == document.bridgeDocumentID,
       bridge?.canPresentDocument == true
     else { return }
+    bridge?.updateBlockMathEditingAllowed(hasWritableMathDocument)
     bridge?.presentDocument(title: document.displayName)
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil

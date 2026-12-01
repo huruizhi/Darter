@@ -85,7 +85,10 @@ export function planBlockMathDeletion(
   const leading = /(?:\r\n|\n){1,2}$/.exec(raw.slice(Math.max(0, owner.start - 4), owner.start))?.[0];
   const trailing = /^(?:\r\n|\n){1,2}/.exec(raw.slice(owner.end, owner.end + 4))?.[0];
   const start = owner.pos ? owner.start - (leading?.length ?? 0) : owner.start;
-  const end = owner.pos ? owner.end : owner.end + (trailing?.length ?? 0);
+  // A document's last line ending belongs to the file unless it separates
+  // this formula from another block.
+  const end = !owner.pos && before.ranges.length > 1
+    ? owner.end + (trailing?.length ?? 0) : owner.end;
   for (const [from, to] of [[start, end], [owner.start, owner.end]]) {
     const candidate = raw.slice(0, from) + raw.slice(to);
     const after = parseMathCandidate(candidate);

@@ -147,6 +147,7 @@ let activeDocumentID: string | undefined;
 let activeRevision: number | undefined;
 let loadEpoch = 0;
 let acceptedLoadRequestID: string | undefined;
+let blockMathEditingAllowed = true;
 let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
@@ -898,6 +899,12 @@ window.darter = {
             return revealRange(command);
           }));
           break;
+        case "setBlockMathEditingAllowed":
+          if (command.documentID === activeDocumentID && command.loadRequestID === acceptedLoadRequestID) {
+            blockMathEditingAllowed = command.blockMathEditingAllowed;
+            publishCommandAvailability();
+          }
+          break;
         case "loadDocument":
           {
             // 先验证再重置：被拒绝的 load（stale_revision/request_conflict）
@@ -914,6 +921,7 @@ window.darter = {
               searchPanel.resetForNewDocument();
               loadEpoch += 1;
               acceptedLoadRequestID = command.requestID;
+              blockMathEditingAllowed = command.blockMathEditingAllowed !== false;
               linkEditorHost.querySelector(".sidebar-source-location")?.remove();
               linkEditorHost.querySelector(".sidebar-navigation-review")?.remove();
               closeLinkEditor();
@@ -922,6 +930,7 @@ window.darter = {
               const runtimeEpoch = loadEpoch;
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
+                allowsBlockMathEditing: () => blockMathEditingAllowed,
                 onLinkRequest: (binding) => {
                   const owner = runtime;
                   if (owner) openLinkEditor(owner, binding);

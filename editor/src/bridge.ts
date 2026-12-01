@@ -103,6 +103,15 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       text: string;
+      blockMathEditingAllowed?: boolean;
+    }
+  | {
+      protocolVersion: 1;
+      type: "setBlockMathEditingAllowed";
+      requestID: string;
+      documentID: string;
+      loadRequestID: string;
+      blockMathEditingAllowed: boolean;
     }
   | {
       protocolVersion: 1;
@@ -244,7 +253,20 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       }
       return command;
     }
+    case "setBlockMathEditingAllowed":
+      if (typeof value.blockMathEditingAllowed !== "boolean") throw Error("Invalid block math edit permission");
+      return {
+        protocolVersion: BRIDGE_PROTOCOL_VERSION,
+        type: "setBlockMathEditingAllowed",
+        requestID,
+        documentID: requireString(value, "documentID"),
+        loadRequestID: requireString(value, "loadRequestID"),
+        blockMathEditingAllowed: value.blockMathEditingAllowed,
+      };
     case "loadDocument":
+      if (value.blockMathEditingAllowed !== undefined && typeof value.blockMathEditingAllowed !== "boolean") {
+        throw Error("Invalid block math edit permission");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "loadDocument",
@@ -252,6 +274,8 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         text: requireString(value, "text", true),
+        ...(value.blockMathEditingAllowed !== undefined
+          ? { blockMathEditingAllowed: value.blockMathEditingAllowed } : {}),
       };
     case "createSnapshot":
       return {

@@ -12,6 +12,7 @@ enum BridgeCommandType: String, Codable {
   case executeCommand
   case queryState
   case setDocumentTitle, revealRange
+  case setBlockMathEditingAllowed
   case applyImageImport
   case setImageDescriptors
   case prepareImageSave
@@ -194,6 +195,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyFormats: Bool?
   let verifyTables: Bool?
   let verifyMathBlock: Bool?
+  let blockMathEditingAllowed: Bool?
 
   init(
     protocolVersion: Int,
@@ -215,7 +217,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
-    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil
+    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -240,13 +242,15 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyFormats = verifyFormats
     self.verifyTables = verifyTables
     self.verifyMathBlock = verifyMathBlock
+    self.blockMathEditingAllowed = blockMathEditingAllowed
   }
 
   static func loadDocument(
     requestID: String,
     documentID: String,
     revision: Int,
-    text: String
+    text: String,
+    blockMathEditingAllowed: Bool? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -263,7 +267,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       title: nil,
       displayURL: nil,
       descriptors: nil,
-      rewrites: nil
+      rewrites: nil,
+      blockMathEditingAllowed: blockMathEditingAllowed
     )
   }
 
@@ -482,6 +487,10 @@ struct BridgeNativeCommand: Codable, Equatable {
           selectionHead >= 0, selectionHead <= BridgeProtocolV1.maxSafeRevision
         else { throw BridgeProtocolValidationError.missingField("selection") }
       }
+    case .setBlockMathEditingAllowed:
+      guard let documentID, !documentID.isEmpty, let loadRequestID, !loadRequestID.isEmpty,
+        blockMathEditingAllowed != nil, text == nil
+      else { throw BridgeProtocolValidationError.missingField("blockMathEditingAllowed") }
     case .setDocumentTitle, .revealRange:
       try validateDocumentRevision()
       guard let loadRequestID, !loadRequestID.isEmpty, text == nil, imageOwnership == nil else {
