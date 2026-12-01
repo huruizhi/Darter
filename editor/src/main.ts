@@ -52,6 +52,7 @@ declare global {
     webkit?: {
       messageHandlers?: {
         darter?: { postMessage(serialized: string): void };
+        darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -147,6 +148,7 @@ let activeDocumentID: string | undefined;
 let activeRevision: number | undefined;
 let loadEpoch = 0;
 let acceptedLoadRequestID: string | undefined;
+let blockMathEditingAllowed = true;
 let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
@@ -340,7 +342,7 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
     activeLinkEditor?.contains(document.activeElement) === true;
 }
 
-function availableEditorCommands(verifyFormats = false, verifyTables = false): EditorCommand[] {
+function availableEditorCommands(verifyFormats = false, verifyTables = false, verifyMathBlock = false): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
   const status = current.status;
@@ -362,17 +364,17 @@ function availableEditorCommands(verifyFormats = false, verifyTables = false): E
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
-  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions(),
+  commands.push(...current.availableVisualFormats(verifyFormats), ...current.availableVisualInsertions(verifyMathBlock),
     ...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
 
-function editorCommandState(verifyFormats = false, verifyTables = false) {
+function editorCommandState(verifyFormats = false, verifyTables = false, verifyMathBlock = false) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
-  return { availableCommands: availableEditorCommands(verifyFormats, verifyTables), readingWidth, viewMode };
+  return { availableCommands: availableEditorCommands(verifyFormats, verifyTables, verifyMathBlock), readingWidth, viewMode };
 }
 
 function publishCommandAvailability(): void {
@@ -402,6 +404,11 @@ function performEditorAction(command: EditorCommand): boolean {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
+  }
+  if (command === "insertMathBlock") {
+    const current = runtime;
+    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+      current.applyVisualInsertion(command);
   }
   if (!availableEditorCommands().includes(command)) return false;
   let applied: boolean;
@@ -828,11 +835,11 @@ function scheduleSearch(documentID: string, revision: number): void {
 }
 
 function postToNative(
-  message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false, verifyTables = false,
+  message: Parameters<typeof encodeEditorMessage>[0], verifyFormats = false, verifyTables = false, verifyMathBlock = false,
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const commandState = editorCommandState(verifyFormats, verifyTables);
+    const commandState = editorCommandState(verifyFormats, verifyTables, verifyMathBlock);
     message = { ...message, state: { ...message.state, ...commandState } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
@@ -844,8 +851,8 @@ function postToNative(
   // 既有的每一条 stateChanged（load/markSaved/executeCommand/runtime 变更）
   // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
   if (message.type === "stateChanged") {
-    // 表格菜单确认同一修订的能力时，正文和面板分析输入均未变化。
-    if (verifyTables && activeDocumentID === message.state.documentID &&
+    // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
+    if ((verifyTables || verifyMathBlock) && activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
     activeRevision = message.state.revision;
@@ -893,6 +900,12 @@ window.darter = {
             return revealRange(command);
           }));
           break;
+        case "setBlockMathEditingAllowed":
+          if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
+            blockMathEditingAllowed = command.blockMathEditingAllowed;
+            publishCommandAvailability();
+          }
+          break;
         case "loadDocument":
           {
             // 先验证再重置：被拒绝的 load（stale_revision/request_conflict）
@@ -909,6 +922,7 @@ window.darter = {
               searchPanel.resetForNewDocument();
               loadEpoch += 1;
               acceptedLoadRequestID = command.requestID;
+              blockMathEditingAllowed = command.blockMathEditingAllowed !== false;
               linkEditorHost.querySelector(".sidebar-source-location")?.remove();
               linkEditorHost.querySelector(".sidebar-navigation-review")?.remove();
               closeLinkEditor();
@@ -917,6 +931,7 @@ window.darter = {
               const runtimeEpoch = loadEpoch;
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
+                allowsBlockMathEditing: () => blockMathEditingAllowed,
                 onLinkRequest: (binding) => {
                   const owner = runtime;
                   if (owner) openLinkEditor(owner, binding);
@@ -972,29 +987,39 @@ window.darter = {
                 });
                 return;
               }
-              const snapshot = captureRuntime?.snapshotText();
-              if (!snapshot?.ok) {
-                postToNative({
-                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError",
-                  requestID: command.requestID, code: "editor_not_ready", action: "retry",
-                  message: snapshot?.message ?? "No document is loaded",
-                });
-                return;
+              const response = session.createSnapshot(command, () => {
+                const { saveAsLoadRequestID, rewrites, imageOwnership } = command;
+                const ownership = captureRuntime?.captureImageOwnership();
+                if (command.imageDescriptorsOnly) return ownership ?? { error: "No document is loaded" };
+                if (rewrites) {
+                  if (!saveAsLoadRequestID || !imageOwnership ||
+                      validateCurrentImageOwnership({ ...command, imageOwnership })) {
+                    return { error: "Image ownership proof no longer matches the accepted source", code: "stale_revision" };
+                  }
+                }
+                const draft = saveAsLoadRequestID && captureRuntime?.prepareBlockMathSaveAs?.(rewrites);
+                if (draft) {
+                  if (!draft.ok) return { error: draft.message };
+                  if (!ownership) return { error: "Formula draft image ownership is unavailable" };
+                  return { raw: draft.value.raw, imageURIs: draft.value.imageURIs,
+                    acceptedImageOwnership: { documentID: command.documentID, revision: activeRevision!, ...ownership },
+                    blockMathSaveAsReceipt: { loadRequestID: saveAsLoadRequestID!, draftVersion: draft.value.draftVersion } };
+                }
+                if (rewrites) return { error: "Formula draft no longer owns this save", code: "stale_revision" };
+                const snapshot = captureRuntime?.snapshotText();
+                if (!snapshot?.ok) return { error: snapshot?.message ?? "No document is loaded" };
+                if (!ownership || ownership.raw !== snapshot.value) {
+                  return { error: "Image ownership changed while capturing the snapshot" };
+                }
+                return ownership;
+              }, acceptedLoadRequestID);
+              if (response.type === "snapshotReady" && !command.imageDescriptorsOnly) {
+                postToNative(session.queryState({
+                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "queryState",
+                  requestID: `${command.requestID}-state`,
+                }));
               }
-              postToNative(session.queryState({
-                protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "queryState",
-                requestID: `${command.requestID}-state`,
-              }));
-              const ownership = captureRuntime?.captureImageOwnership();
-              if (!ownership || ownership.raw !== snapshot.value) {
-                postToNative({
-                  protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError",
-                  requestID: command.requestID, code: "editor_not_ready", action: "retry",
-                  message: "Image ownership changed while capturing the snapshot",
-                });
-                return;
-              }
-              postToNative(session.createSnapshot(command, ownership));
+              postToNative(response);
             };
             if (captureRuntime?.composing) {
               void captureRuntime.whenCompositionStable().then(stable => {
@@ -1012,19 +1037,7 @@ window.darter = {
           }
           break;
         case "markSaved":
-          executingCommand = true;
-          try {
-            postToNative(
-              session.markSaved(
-                command,
-                () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-                () => runtime?.markSaved(command.text),
-              ),
-            );
-          } finally {
-            executingCommand = false;
-            updateModeControls();
-          }
+          receiveSavedCopy(command);
           break;
         case "executeCommand":
           executingCommand = true;
@@ -1061,7 +1074,7 @@ window.darter = {
           postToNative(session.queryState(
             command,
             runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
-          ), command.verifyFormats === true, command.verifyTables === true);
+          ), command.verifyFormats === true, command.verifyTables === true, command.verifyMathBlock === true);
           break;
         case "applyImageImport":
           executingCommand = true;
@@ -1159,8 +1172,71 @@ window.darter = {
   },
 };
 
+const pendingCopyAuthorizations = new Set<string>();
+
+function receiveSavedCopy(command: Extract<NativeCommand, { type: "markSaved" }>): void {
+  if (pendingCopyAuthorizations.has(command.requestID)) return;
+  const draft = command.blockMathSaveAsReceipt;
+  const staged = draft && !command.verifyBlockMathSaveAs && draft.loadRequestID === acceptedLoadRequestID &&
+    command.documentID === activeDocumentID && command.revision === activeRevision &&
+    !session.hasUsedRequestID(command.requestID)
+    ? runtime?.stageBlockMathSaveAs?.(command.text, draft.draftVersion, command.rewrites)
+    : undefined;
+  const finish = (authorized: boolean) => {
+    executingCommand = true;
+    try {
+      postToNative(session.markSaved(
+        command,
+        () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
+        () => {
+          if (command.verifyBlockMathSaveAs && draft) {
+            const preview = runtime?.prepareBlockMathSaveAs?.(command.rewrites);
+            return preview?.ok === true && preview.value.raw === command.text &&
+              preview.value.draftVersion === draft.draftVersion;
+          }
+          if (draft && !staged?.(authorized)) return false;
+          runtime?.markSaved(command.text);
+        },
+        acceptedLoadRequestID,
+      ));
+    } finally {
+      // A different load may have made the protocol reject before invoking apply.
+      staged?.(false);
+      pendingCopyAuthorizations.delete(command.requestID);
+      executingCommand = false;
+      updateModeControls();
+    }
+  };
+
+  if (!command.authorizeBlockMathSaveAs) {
+    finish(true);
+    return;
+  }
+  const handler = window.webkit?.messageHandlers?.darterFormulaCopy;
+  if (!handler || !staged) {
+    finish(false);
+    return;
+  }
+  pendingCopyAuthorizations.add(command.requestID);
+  // Swift adopts the copy while the exact draft is staged. Replaying a late
+  // native command cannot mutate either editor until this live check answers.
+  try {
+    void handler.postMessage(command.requestID).then(
+      approved => finish(approved === true),
+      () => finish(false),
+    ).catch(error => postToNative({
+      protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError", requestID: command.requestID,
+      code: "internal_error", action: recoveryActionFor("internal_error"),
+      message: error instanceof Error ? error.message : "Formula copy confirmation failed",
+    }));
+  } catch {
+    finish(false);
+  }
+}
+
 function validateCurrentImageOwnership(
-  command: Extract<NativeCommand, { type: "setImageDescriptors" | "prepareImageSave" }>,
+  command: Pick<Extract<NativeCommand, { type: "setImageDescriptors" }>,
+    "documentID" | "revision" | "requestID" | "imageOwnership">,
 ): EditorMessage | undefined {
   const proof = command.imageOwnership;
   const composing = runtime?.composing || searchPanel.isInputComposing || panel.isInputComposing ||

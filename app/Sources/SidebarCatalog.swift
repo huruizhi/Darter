@@ -319,8 +319,10 @@ struct SidebarCatalog: Sendable {
     return OpenedFile(
       url: entry.components.reduce(root) { $0.appendingPathComponent($1) }, data: data,
       version: entry.version, location: location,
+      // Match URLResourceValues' Date precision before comparing disk baselines.
       modified: Date(
-        timeIntervalSince1970: Double(read.metadata.st_mtimespec.tv_sec)
+        timeIntervalSinceReferenceDate: Double(read.metadata.st_mtimespec.tv_sec)
+          - Date.timeIntervalBetween1970AndReferenceDate
           + Double(read.metadata.st_mtimespec.tv_nsec) / 1_000_000_000),
       revalidation: { try self.openFile(id: fileID, catalogID: catalogID, hit: hit) })
   }

@@ -5,7 +5,7 @@ import { inkoraSchema as schema } from "./schema";
 import { installReferenceCapture, referenceLineRanges, type EffectiveReferences, type ReferenceLineRange } from "./reference-context";
 import { installProtectedSyntax } from "./protected-syntax";
 import { installGfmAutolinks } from "./gfm-autolinks";
-import { installContainerProvenance, installInlineProvenance, bindOpaqueInlineSource, type AcceptedOpaqueInline } from "./source-token-provenance";
+import { installContainerProvenance, installInlineProvenance, installImageDestinationCapture, bindOpaqueInlineSource, type AcceptedOpaqueInline } from "./source-token-provenance";
 
 export { schema };
 
@@ -22,12 +22,15 @@ installReferenceCapture(tokenizer);
 installProtectedSyntax(tokenizer);
 installContainerProvenance(tokenizer);
 installInlineProvenance(tokenizer);
+installImageDestinationCapture(tokenizer);
 installGfmAutolinks(tokenizer);
 configureProjectionTokens(tokenizer);
-export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences) {
+export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences,
+  imageHistoryTargets?: ReadonlySet<string>) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
   const blockEnv: Record<string, unknown> = { source: source.replace(/^\uFEFF/, '') };
+  if (imageHistoryTargets) blockEnv.inkoraImageHistoryTargets = imageHistoryTargets;
   if (inheritedReferences) blockEnv.references = Object.assign(Object.create(null), inheritedReferences);
   if (pendingMathFence !== undefined) {
     const physicalStart = pendingMathFence === 1 && source.startsWith('\uFEFF') ? 0 : pendingMathFence;

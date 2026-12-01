@@ -21,7 +21,7 @@ import {
 } from "./source-navigation";
 import { searchSource, type DirectedSelection, type SourceReplacementPlan, type SourceSearchResult, type SearchOptions } from "./source-search";
 import { indexVisualText, locateVisualMatch, mapVisualMatches, sameSearchResult, searchVisualText, type VisualSearchNavigation, type VisualSearchLocation } from "./visual-search";
-import { validateSourceReplacementPlan } from "./source-replacement";
+import { isWellFormed, validateSourceReplacementPlan } from "./source-replacement";
 import { buildSourceLedger, sourceToVisual } from "./source-ledger";
 import { SourceAuthoritySession } from "./source-authority";
 import type { ManagedImageInsertion, ManagedImageRewrite, RawSelection } from "./source-authority";
@@ -32,7 +32,8 @@ import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
 import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-editor";
-import { mountBlockMathEditor, type BlockMathSource } from "./block-math-editor";
+import { mountBlockMathEditor } from "./block-math-editor";
+import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -106,6 +107,7 @@ export interface LinkEditBinding {
 }
 
 export interface EditorRuntimeOptions {
+  readonly allowsBlockMathEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding) => void;
   readonly searchIdentity?: {
@@ -153,7 +155,7 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
-  availableVisualInsertions(): VisualInsertionCommand[];
+  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   applyVisualTableCommand(command: TableMenuCommand): boolean;
@@ -165,6 +167,10 @@ export interface EditorRuntime {
   applySourceDraft(): boolean;
   cancelSourceDraft(): boolean;
   snapshotText(): SourceNavigationResult<string>;
+  prepareBlockMathSaveAs?(rewrites?: readonly ManagedImageRewrite[]):
+    SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined;
+  stageBlockMathSaveAs?(raw: string, draftVersion: number, rewrites?: readonly ManagedImageRewrite[]):
+    ((adopted: boolean) => boolean) | undefined;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -187,6 +193,7 @@ export type RuntimeChangeListener = (
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
   private view: EditorView | undefined;
+  private blockMathDraftVersion = 0;
   private blockSource: ReturnType<typeof mountBlockSourceEditor> | ReturnType<typeof mountBlockMathEditor> | undefined;
   private sourcePreview: ReturnType<typeof mountSourceSplitPreview> | undefined;
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
@@ -336,6 +343,33 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : { ok: false, message: "该结果无法安全映射到当前原文" };
   }
 
+  prepareBlockMathSaveAs(rewrites: readonly ManagedImageRewrite[] = []):
+    SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined {
+    const source = this.blockSource;
+    if (!source || !("range" in source) || !this.session.draftDirty) return;
+    const preview = source.previewForSaveAs(rewrites);
+    return preview === undefined
+      ? { ok: false, message: "当前公式草稿无法安全另存，已保留草稿" }
+      : { ok: true, value: { ...preview, draftVersion: this.blockMathDraftVersion } };
+  }
+
+  stageBlockMathSaveAs(raw: string, draftVersion: number, rewrites: readonly ManagedImageRewrite[] = []):
+    ((adopted: boolean) => boolean) | undefined {
+    const source = this.blockSource;
+    if (!source || !("range" in source) || draftVersion !== this.blockMathDraftVersion ||
+        source.previewForSaveAs(rewrites)?.raw !== raw) return;
+    const release = source.holdForSaveAs();
+    if (!release) return;
+    let pending = true;
+    return adopted => {
+      if (!pending) return false;
+      pending = false;
+      release();
+      return adopted && this.blockSource === source && draftVersion === this.blockMathDraftVersion &&
+        source.applyForSaveAs(rewrites);
+    };
+  }
+
   snapshotText(): SourceNavigationResult<string> {
     if (this.composing || !this.session.saveEligible) {
       const reason = this.session.draftDirty
@@ -453,47 +487,85 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private openBlockMath(range: BlockMathSource): boolean {
+  private openBlockMath(range: BlockMathSource, committed = false): boolean {
     const view = this.view;
-    if (!view || this.auxiliaryInputFocused || this.composing || view.composing ||
+    const canEdit = () => this.options.allowsBlockMathEditing?.() !== false;
+    if (!canEdit() || !view?.editable || this.auxiliaryInputFocused || this.composing || view.composing ||
         this.tableDialog || this.session.issues.length) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
+    const doc = this.session.state.doc;
     if (!this.session.beginSource()) return false;
+    this.blockMathDraftVersion++;
     const owner = {};
     const selection = { ...this.session.rawSelection };
-    this.blockSource = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
+    const isCurrent = (): boolean => this.blockSource === source && this.view === view &&
+      !this.composing && !view.composing && this.session.currentRaw === raw &&
+      this.session.version === version && this.session.state.doc === doc;
+    const finish = (candidate: string, caret: number, pos: number, focusEditor: boolean, mathPos?: number,
+      persistedImages?: readonly ManagedImageRewrite[]) => {
+      const changed = candidate !== raw;
+      const previousDraft = this.session.draft;
+      const accepted = changed
+        ? this.session.updateDraft(candidate, { anchor: caret, head: caret, affinity: "right" }) &&
+          this.session.applySource(persistedImages)
+        : this.session.cancelSource();
+      if (!accepted) {
+        if (previousDraft) this.session.updateDraft(previousDraft.raw, previousDraft.selection);
+        return false;
+      }
+      const state = this.session.state;
+      const boundary = state.doc.resolve(pos);
+      const next = Selection.findFrom(boundary, 1, true) ??
+        (mathPos === undefined ? Selection.findFrom(boundary, -1, true) : null);
+      if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
+      else if (mathPos !== undefined) this.session.selectBlockMath(mathPos);
+      this.closeBlockSource(focusEditor);
+      this.notifyChange(changed ? "document" : "status");
+      return true;
+    };
+    const plan = (candidate: string, rewrites: readonly ManagedImageRewrite[]) => {
+      if (!isCurrent() || !isWellFormed(candidate) || /\r(?!\n)/.test(candidate)) return;
+      const match = matchBlockMathSource(candidate, range, raw.length);
+      if (!match) return;
+      if (!rewrites.length) return { raw: candidate, match, imageURIs: undefined };
+      const result = this.session.previewManagedImageRewrites(candidate, range, rewrites);
+      if (!result) return;
+      const updated = result.parsed.ranges.find(item => item.start === match.start + result.formulaShift &&
+        item.end === match.end + result.formulaShift);
+      if (updated?.kind !== "protected_block" || result.parsed.doc.nodeAt(updated.pos)?.attrs.kind !== "math") return;
+      return { ...result, match: updated };
+    };
+    const source = mountBlockMathEditor(this.parent.ownerDocument, raw, range, {
+      canEdit,
+      previewSaveAs: (candidate, rewrites) => {
+        const prepared = plan(candidate, rewrites);
+        if (prepared) return { raw: prepared.raw,
+          imageURIs: prepared.imageURIs ?? this.session.captureImageOwnership().imageURIs };
+      },
       draft: candidate => {
+        if (candidate !== this.session.draft?.raw) this.blockMathDraftVersion++;
         this.session.updateDraft(candidate, selection);
         this.onChange(this.status, "status");
       },
-      apply: (candidate, focusEditor) => {
-        if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
-            this.session.version !== version) return false;
-        const changed = candidate !== raw;
-        const parsed = parseCanonicalSource(candidate);
-        const end = range.end + candidate.length - raw.length;
-        const match = parsed.ranges.find(item => item.start === range.start && item.end === end);
-        if (parsed.issues.length || match?.kind !== "protected_block" ||
-            parsed.doc.nodeAt(match.pos)?.attrs.kind !== "math") return false;
-        const caret = { anchor: end, head: end, affinity: "right" as const };
-        const accepted = changed
-          ? this.session.updateDraft(candidate, caret) && this.session.applySource()
-          : this.session.cancelSource();
-        if (!accepted) return false;
-        const state = this.session.state;
-        const next = Selection.findFrom(state.doc.resolve(match.pos + match.size), 1, true);
-        if (next) this.session.dispatch(state.tr.setSelection(next).setMeta("addToHistory", false));
-        else this.session.selectBlockMath(match.pos);
-        this.closeBlockSource(focusEditor);
-        this.notifyChange(changed ? "document" : "status");
-        return true;
+      apply: (candidate, focusEditor, rewrites) => {
+        const prepared = plan(candidate, rewrites);
+        if (!prepared) return false;
+        const { match } = prepared;
+        return finish(prepared.raw, match.end, match.pos + match.size, focusEditor, match.pos, rewrites);
       },
-      cancel: () => { this.cancelSourceDraft(); },
+      remove: committed ? () => {
+        if (!isCurrent()) return false;
+        const deletion = planBlockMathDeletion(raw, range);
+        if (typeof deletion === "string") return deletion;
+        return !!deletion && finish(deletion.candidate, deletion.caret, deletion.pos, true);
+      } : undefined,
+      cancel: () => { if (isCurrent()) this.cancelSourceDraft(); },
       composition: active => this.setQueryComposition(owner, active),
     });
+    this.blockSource = source;
     view.updateState(this.session.state);
-    this.blockSource.focus();
+    source.focus();
     this.onChange(this.status, "status");
     return true;
   }
@@ -502,10 +574,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const source = this.blockSource;
     if (!source || !("range" in source)) return [];
     const { pos, size } = source.range;
-    return [
-      Decoration.node(pos, pos + size, { class: "block-math-source-hidden" }),
-      Decoration.widget(pos + size, source.element, { side: -1, stopEvent: () => true }),
-    ];
+    const widget = Decoration.widget(pos + size, source.element, { side: -1, stopEvent: () => true });
+    return size ? [Decoration.node(pos, pos + size, { class: "block-math-source-hidden" }), widget] : [widget];
   }
 
   private closeBlockSource(focusEditor = true): void {
@@ -704,12 +774,30 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       view.state !== before;
   }
 
-  availableVisualInsertions(): VisualInsertionCommand[] {
+  private provenMathInsertion?: {
+    state: EditorState; version: number; selection: RawSelection; range: BlockMathSource | undefined;
+  };
+
+  private mathInsertionTarget(view: EditorView, verify: boolean): BlockMathSource | undefined {
+    if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
+    const { state } = view;
+    const { version, rawSelection } = this.session;
+    const previous = this.provenMathInsertion;
+    if (previous?.state === state && previous.version === version &&
+        previous.selection === rawSelection) return previous.range;
+    if (!verify) return;
+    const range = this.session.captureBlockMathInsertion();
+    this.provenMathInsertion = { state, version, selection: rawSelection, range };
+    return range;
+  }
+
+  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
+    if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
     return commands;
   }
 
@@ -718,6 +806,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view) return false;
     const before = view.state;
     if (command === "insertLink") return this.requestLink(before);
+    if (command === "insertMathBlock") {
+      const range = this.mathInsertionTarget(view, true);
+      return !!range && this.openBlockMath(range);
+    }
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }
 
@@ -1362,7 +1454,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         const range = this.technicalRange(currentPos, node)!;
         this.openBlockMath({
           start: range.sourceStart, end: range.sourceEnd, pos: currentPos, size: node.nodeSize,
-        });
+        }, true);
       } : undefined;
       dom = protectedPreview(node.attrs.raw, node.attrs.kind, mathContent,
         ["math", "footnote"].includes(node.attrs.kind) ? { edit, editMath, navigate } : undefined);

@@ -324,6 +324,138 @@ describe("production source authority runtime", () => {
     runtime.destroy();
   });
 
+  it("公式另存保留较早的图片插入和正文历史及反向 UTF-16 选区", () => {
+    const original = "\uFEFF正文\r\n\r\n$$\r\nx\r\n$$\r\n";
+    const session = new SourceAuthoritySession(original);
+    const image = {
+      assetID: "image-id", from: "darter-draft://asset/image-id", to: "Copy.assets/%E5%9B%BE.png",
+    };
+    expect(session.insertImage({ assetID: image.assetID, uri: image.from, alt: "图", title: null })).toBe(true);
+    const afterImport = session.currentRaw;
+    const imported = afterImport.replace(image.from, image.to);
+    const edited = afterImport.replace("正文", "中文正文");
+    const beforeFormula = edited.replace(image.from, image.to);
+    const saved = beforeFormula.replace("\r\nx\r\n", "\r\nx^2\r\n");
+    expect(session.beginSource() && session.updateDraft(edited) && session.applySource()).toBe(true);
+    const anchor = edited.indexOf("正文") + 2;
+    const head = anchor - 4;
+    expect(session.setRawSelection(anchor, head)).toBe(true);
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    session.markSaved(saved);
+    expect(session.status).toMatchObject({ dirty: false, revision: 3 });
+
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(beforeFormula);
+    expect(session.rawSelection).toMatchObject({
+      anchor: beforeFormula.indexOf("正文") + 2, head: beforeFormula.indexOf("中文"),
+    });
+    expect(session.state.selection.anchor).toBeGreaterThan(session.state.selection.head);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(imported);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(original);
+    for (const expected of [imported, beforeFormula, saved]) {
+      expect(session.redo()).toBe(true);
+      expect(session.currentRaw).toBe(expected);
+      expect(session.saveEligible).toBe(true);
+    }
+    expect(session.status.dirty).toBe(false);
+  });
+
+  it.each([
+    ["引用式", "![图][asset]\r\n\r\n[asset]: <OLD> '引用标题'", "![图][asset]\r\n\r\n[asset]: <NEW> '引用标题'"],
+    ["共享引用式", "![图][asset] [下载][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset]\r\n\r\n[asset]: <NEW>"],
+    ["紧邻同址直链", "![图][asset] [下载][asset][直链](OLD)\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset][直链](OLD)\r\n\r\n[asset]: <NEW>"],
+    ["同址直链在前及嵌套样式", "![图][asset] [直链](<OLD>)[下**载**][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [直链](<OLD>)[下**载**][asset]\r\n\r\n[asset]: <NEW>"],
+    ["行内图与引用图共享链接", "![首图](OLD) ![图][asset] **[下载][asset][直链](OLD)**\r\n\r\n[asset]: <OLD>", "![首图](NEW) ![图][asset] **[下载][asset][直链](OLD)**\r\n\r\n[asset]: <NEW>"],
+    ["尖括号", "![图](<OLD> '行内标题')", "![图](<NEW> '行内标题')"],
+    ["实体地址", "![图](darter-draft&#58;//asset/history)", "![图](NEW)"],
+    ["百分号编码自动链接", "![图](OLD) <https://example.com/Caf%C3%A9>", "![图](NEW) <https://example.com/Caf%C3%A9>"],
+    ["国际化域名自动链接", "![图](OLD) <https://xn--fsqu00a.xn--0zwm56d/path>", "![图](NEW) <https://xn--fsqu00a.xn--0zwm56d/path>"],
+    ["缩进 Setext", "![图](OLD)\r\n\r\n  a\r\n===", "![图](NEW)\r\n\r\n  a\r\n==="],
+    ["图片在缩进 Setext 标题", "  ![图](<OLD>)\r\n===", "  ![图](<NEW>)\r\n==="],
+    ["LF Setext 末尾 Tab", "  ![图](<OLD>)\t\n===", "  ![图](<NEW>)\t\n==="],
+    ["CRLF Setext 末尾空格与 Tab", "  ![图](OLD) \t \t\r\n===", "  ![图](NEW) \t \t\r\n==="],
+    ["多行 Setext 内部硬换行与末尾 Tab", "  ![图](OLD)  \r\n标题\t \r\n===", "  ![图](NEW)  \r\n标题\t \r\n==="],
+    ["LF ATX 末尾 Tab", "## ![图](OLD)\t", "## ![图](NEW)\t"],
+    ["CRLF 缩进 ATX 混合末尾空白", "  ##\t ![图](<OLD>) \t \t", "  ##\t ![图](<NEW>) \t \t"],
+    ["嵌套 ATX 闭合标记和混排", "> - ###\t![图](OLD) \t ##\t ", "> - ###\t![图](NEW) \t ##\t "],
+    ["嵌套 ATX 无闭合标记", "> - ###\t![图](OLD)\t", "> - ###\t![图](NEW)\t"],
+    ["ATX 字面井号和末尾 Tab", "## ![图](OLD) \\#\t", "## ![图](NEW) \\#\t"],
+    ["行内图段落末尾 Tab", "![图](OLD) \t", "![图](NEW) \t"],
+    ["反斜杠自动链接", "![图](OLD) <https://example.com/path\\>", "![图](NEW) <https://example.com/path\\>"],
+    ["相同路径的代码字面量", "`darter-draft://asset/history` ![图](OLD)", "`darter-draft://asset/history` ![图](NEW)"],
+  ])("公式另存后保留%s图片的旧历史语法与持久路径", (syntax, historical, migrated) => {
+    const image = {
+      assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png",
+    };
+    const eol = syntax.startsWith("LF ") ? "\n" : "\r\n";
+    const raw = `\uFEFF$$${eol}x${eol}$$${eol}${eol}`;
+    const inline = `![图](${image.from})`;
+    const before = raw + historical.replaceAll("OLD", image.from) + eol;
+    const restored = raw + migrated.replaceAll("NEW", image.to).replaceAll("OLD", image.from) + eol;
+    const imageCount = historical.match(/!\[/g)?.length ?? 0;
+    const session = new SourceAuthoritySession(raw + inline + eol);
+    expect(session.beginSource() && session.updateDraft(before) && session.applySource()).toBe(true);
+    expect(session.captureImageOwnership().imageURIs).toEqual(Array(imageCount).fill(image.from));
+    expect(session.beginSource() && session.updateDraft(raw + inline + eol) && session.applySource()).toBe(true);
+    const current = raw + `![图](${image.to})${eol}`;
+    const saved = current.replace(`${eol}x${eol}`, `${eol}x^2${eol}`);
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    session.markSaved(saved);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.undo()).toBe(true);
+    expect(session.captureImageOwnership()).toEqual({
+      raw: restored, imageURIs: Array(imageCount).fill(image.to),
+    });
+    if (historical.includes("[直链]")) {
+      const visible = new Map<string, string>();
+      session.state.doc.descendants(node => {
+        const link = node.marks.find(mark => mark.type.name === "link");
+        if (node.isText && link) visible.set(link.attrs.href, (visible.get(link.attrs.href) ?? "") + node.text);
+      });
+      expect(visible.get(image.from)).toBe("直链");
+      expect(visible.get(image.to)).toBe("下载");
+    }
+    expect(session.saveEligible).toBe(true);
+    expect(session.saveMemory()).toBe(true);
+    const reopened = new SourceAuthoritySession(session.currentRaw);
+    expect(reopened.captureImageOwnership()).toEqual(session.captureImageOwnership());
+    if (!syntax.includes("Setext") && !syntax.includes("ATX") && !syntax.includes("末尾 Tab") &&
+        syntax !== "反斜杠自动链接") {
+      expect(reopened.saveEligible).toBe(true);
+    }
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(restored);
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(saved);
+    expect(session.status.dirty).toBe(true);
+  });
+
+  it("缺少源文件引用定义时不猜测旧历史的图片路径", () => {
+    const image = { assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png" };
+    const raw = "$$\nx\n$$\n\n";
+    const session = new SourceAuthoritySession(raw + "![图][asset]", {}, undefined,
+      { ASSET: { href: image.from, title: "" } });
+    expect(session.captureImageOwnership().imageURIs).toEqual([image.from]);
+    expect(session.beginSource() && session.updateDraft(raw + `![图](${image.from})`) && session.applySource()).toBe(true);
+    const current = raw + `![图](${image.to})`;
+    const saved = current.replace("\nx\n", "\nx^2\n");
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    const before = session.status;
+    expect(session.undo()).toBe(false);
+    expect(session.diagnostic).toContain("引用缺少准确的源文件定义");
+    expect(session.currentRaw).toBe(current);
+    expect(session.status).toEqual(before);
+  });
+
   it("refreshes image capabilities and layered placeholders without changing document state", () => {
     const raw = "![本地](./doc.assets/a.png) ![外部](https://example.test/a.png)\n";
     const { runtime, session, dom } = createRuntime(raw);

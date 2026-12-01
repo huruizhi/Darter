@@ -1,5 +1,5 @@
 import { Fragment, Node as PMNode } from 'prosemirror-model';
-import { EditorState, NodeSelection, TextSelection, Transaction } from 'prosemirror-state';
+import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
 import { parse, schema, type Issue, type Range } from "./source-document";
 import {
   buildSourceLedger,
@@ -18,7 +18,9 @@ import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
 import type { TableCommandMeta } from "./table-commands";
-import type { EffectiveReferences } from "./reference-context";
+import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
+import { imageDestinationSources } from "./source-token-provenance";
+import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -775,6 +777,7 @@ export class SourceAuthoritySession {
   private readonly inheritedReferences?: EffectiveReferences;
   private preferredEol: '\r\n' | '\n';
   private managedImageOwners = new Map<string, string>();
+  private persistedImageDestinations = new Map<string, string>();
   private sourceCommit: SourceCommit | null = null;
   // Parsing is a pure function of raw within this document epoch. Keep one
   // immutable result across validation/acceptance/ledger construction;
@@ -860,13 +863,63 @@ export class SourceAuthoritySession {
   }
 
   captureImageOwnership(): CanonicalImageOwnership {
+    return { raw: this.currentRaw, imageURIs: this.imageURIsIn(this.state.doc) };
+  }
+
+  private imageURIsIn(doc: PMNode): string[] {
     const imageURIs: string[] = [];
-    this.state.doc.descendants(node => {
+    doc.descendants(node => {
       if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
         imageURIs.push(node.attrs.href);
       }
     });
-    return { raw: this.currentRaw, imageURIs };
+    return imageURIs;
+  }
+
+  captureBlockMathInsertion(): BlockMathSource | undefined {
+    if (this.issues.length) return;
+    const { selection, doc } = this.state;
+    const raw = this.currentRaw;
+    try {
+      if (!this.hasExactVisualSelection()) {
+        // A newly loaded document still reports BOF before its first DOM
+        // selection change. Prove the default caret against the syntax edge.
+        const bof = raw.startsWith('\uFEFF') ? 1 : 0;
+        if (this.rawSelection.anchor !== bof || this.rawSelection.head !== bof ||
+            !selection.eq(Selection.atStart(doc)) ||
+            this.syntaxAwareRawMap(bof, 'left').visual !== selection.head) return;
+      }
+      const parsed = this.parseSource(raw);
+      if (!parsed.ranges.length) {
+        if (doc.childCount === 1 && doc.firstChild?.type === schema.nodes.paragraph && !doc.firstChild.content.size) {
+          return planBlockMathInsertion(raw, parsed, 0);
+        }
+        return;
+      }
+      const { $to } = selection;
+      let touchedEnd = $to.pos;
+      // A nonempty selection ending at the first caret of a block has
+      // crossed its opening tokens without selecting content from it.
+      if (!selection.empty) {
+        for (let depth = $to.depth; depth > 0 && touchedEnd === $to.start(depth); depth--) {
+          touchedEnd = $to.before(depth);
+        }
+      }
+      const { ranges } = this.projectionContext();
+      for (let index = ranges.length - 1; index >= 0; index--) {
+        const range = ranges[index];
+        const blockEnd = range.pos + range.size;
+        if (blockEnd <= selection.from) break;
+        if (selection.empty ? range.pos > touchedEnd : range.pos >= touchedEnd) continue;
+        const owner = parsed.ranges[index];
+        if (owner?.start !== range.start || owner.end !== range.end) continue;
+        const insertion = planBlockMathInsertion(raw, parsed, blockEnd, owner);
+        if (insertion) return insertion;
+      }
+    } catch {
+      // 无法证明插入后仍是同一份可编辑投影。
+      return;
+    }
   }
 
   captureBlockMathEntry(): { start: number; end: number; pos: number; size: number } | undefined {
@@ -2165,6 +2218,201 @@ export class SourceAuthoritySession {
     }
   }
 
+  private planManagedImageRewrites(rewrites: readonly ManagedImageRewrite[]) {
+    const patches: NativePatch[] = [];
+    const acceptedOwners = new Map<string, string>();
+    const seenAssets = new Set<string>();
+    for (const rewrite of rewrites) {
+      if (!rewrite.assetID || seenAssets.has(rewrite.assetID)) throw Error('图片保存映射包含重复 asset owner');
+      seenAssets.add(rewrite.assetID);
+      markdownImage({ uri: rewrite.to, alt: '', title: null });
+      const currentOwner = this.managedImageOwners.get(rewrite.assetID) ?? rewrite.from;
+      const hits: number[] = [];
+      for (let at = this.currentRaw.indexOf(currentOwner); at >= 0;
+        at = this.currentRaw.indexOf(currentOwner, at + currentOwner.length)) hits.push(at);
+      if (hits.length !== 1) throw Error(`图片草稿 owner ${rewrite.assetID} 不是唯一当前原文引用`);
+      let imageAtoms = 0;
+      this.state.doc.descendants(node => {
+        if (node.type.name === 'image' && node.attrs.href === currentOwner) imageAtoms++;
+      });
+      if (imageAtoms !== 1) {
+        throw Error(`图片草稿 owner ${rewrite.assetID} 不再对应唯一图片 atom`);
+      }
+      const from = hits[0];
+      if (this.currentRaw.slice(Math.max(0, from - 2), from) !== '](') {
+        throw Error(`图片草稿 owner ${rewrite.assetID} 不在行内图片 destination 边界`);
+      }
+      acceptedOwners.set(rewrite.assetID, rewrite.to);
+      if (currentOwner !== rewrite.to) {
+        patches.push({ from, to: from + currentOwner.length, insert: rewrite.to });
+      }
+    }
+    return { patches, acceptedOwners };
+  }
+
+  previewManagedImageRewrites(
+    candidate: string, edited: { start: number; end: number }, rewrites: readonly ManagedImageRewrite[],
+  ) {
+    try {
+      const { patches } = this.planManagedImageRewrites(rewrites);
+      const formulaDelta = candidate.length - this.currentRaw.length;
+      let formulaShift = 0;
+      const mapped = patches.map(patch => {
+        if (patch.to <= edited.start) {
+          formulaShift += patch.insert.length - (patch.to - patch.from);
+          return patch;
+        }
+        if (patch.from < edited.end) throw Error("公式范围与图片 owner 重叠");
+        return { ...patch, from: patch.from + formulaDelta, to: patch.to + formulaDelta };
+      });
+      const raw = applyNativePatches(candidate, mapped);
+      const parsed = parse(raw);
+      if (parsed.issues.length) return;
+      return { raw, parsed, formulaShift, imageURIs: this.imageURIsIn(parsed.doc) };
+    } catch { return; }
+  }
+
+  private reconcileHistoryReferenceLinks(
+    original: PMNode, updated: PMNode, canonical: Transaction, history: Transaction,
+    references: ReadonlyMap<string, string>,
+  ): void {
+    const link = original.type.schema.marks.link;
+    const linkedSpans = (doc: PMNode) => {
+      const found: Array<{ pos: number; node: PMNode; mark: PMNode['marks'][number] }> = [];
+      doc.descendants((node, pos) => {
+        const mark = link.isInSet(node.marks);
+        if (node.isInline && mark && references.has(mark.attrs.href)) found.push({ pos, node, mark });
+      });
+      return found;
+    };
+    const accepted = linkedSpans(original);
+    const visible = canonical === history ? accepted : linkedSpans(history.before);
+    let index = 0;
+    let offset = 0;
+    // Adjacent links can share a text node before the definition changes and
+    // split after it. Align affected text units and intersect the actual spans.
+    for (const before of accepted) {
+      let consumed = 0;
+      const target = link.create({ ...before.mark.attrs, href: references.get(before.mark.attrs.href) });
+      while (consumed < before.node.nodeSize) {
+        const peer = visible[index];
+        if (!peer || !peer.mark.eq(before.mark)) throw Error('共享引用的历史投影不一致');
+        const width = Math.min(before.node.nodeSize - consumed, peer.node.nodeSize - offset);
+        const matches = before.node.isText && peer.node.isText
+          ? before.node.text!.slice(consumed, consumed + width) === peer.node.text!.slice(offset, offset + width)
+          : consumed === 0 && offset === 0 && before.node.eq(peer.node);
+        if (!matches) throw Error('共享引用的历史投影不一致');
+
+        const from = before.pos + consumed;
+        const to = from + width;
+        const historyOffset = peer.pos + offset - from;
+        updated.nodesBetween(from, to, (node, pos) => {
+          if (!node.isInline) return;
+          const mark = link.isInSet(node.marks);
+          if (mark?.eq(before.mark)) return;
+          if (!mark?.eq(target)) throw Error('共享引用的原文路径与图片不一致');
+          const start = Math.max(from, pos), end = Math.min(to, pos + node.nodeSize);
+          canonical.removeMark(start, end, link).addMark(start, end, target);
+          if (canonical !== history) {
+            history.removeMark(start + historyOffset, end + historyOffset, link)
+              .addMark(start + historyOffset, end + historyOffset, target);
+          }
+        });
+        consumed += width;
+        offset += width;
+        if (offset === peer.node.nodeSize) { index++; offset = 0; }
+      }
+    }
+    if (index !== visible.length || offset) throw Error('共享引用的历史投影不一致');
+  }
+
+  private rebasePersistedImages(snapshot: Snapshot): Snapshot {
+    const destinations = this.persistedImageDestinations;
+    if (!destinations.size) return snapshot;
+    const rewriteImages = (transform: Transaction) => {
+      let count = 0;
+      transform.doc.descendants((node, pos) => {
+        const href = node.type.name === 'image' ? destinations.get(node.attrs.href) : undefined;
+        if (href !== undefined) {
+          transform.setNodeAttribute(pos, 'href', href);
+          count++;
+        }
+      });
+      return count;
+    };
+    const transaction = snapshot.state.tr;
+    const count = rewriteImages(transaction);
+    if (!count) return snapshot;
+
+    const original = parse(snapshot.raw, snapshot.pendingMathFence, this.inheritedReferences,
+      new Set(destinations.keys()));
+    const owners = imageDestinationSources(snapshot.raw, original.tokenEvidence.tokens);
+    if (owners.length !== count) throw Error('图片历史的图片原文与投影不一致');
+    const definitions = new Map<string, ReturnType<typeof referenceDefinitions>[number]>();
+    const references = new Map<string, string>();
+    const patchesByStart = new Map<number, NativePatch>();
+    for (const { href, destination } of owners) {
+      const target = destinations.get(href);
+      if (target === undefined) throw Error('图片历史含未知管理路径');
+      let range: SourceRange;
+      if ('referenceKey' in destination) {
+        if (!definitions.size) {
+          for (const definition of referenceDefinitions(snapshot.raw, original.tokenEvidence.references)) {
+            if (!definitions.has(definition.key)) definitions.set(definition.key, definition);
+          }
+        }
+        const definition = definitions.get(destination.referenceKey);
+        if (!definition || definition.href !== href) throw Error('图片引用缺少准确的源文件定义');
+        references.set(href, target);
+        range = definition.destination;
+      } else {
+        range = destination;
+      }
+      const patch = { ...range, insert: destinationToken(snapshot.raw, range, target) };
+      const existing = patchesByStart.get(range.from);
+      if (existing && (existing.to !== patch.to || existing.insert !== patch.insert)) {
+        throw Error('图片历史含冲突的原文路径');
+      }
+      patchesByStart.set(range.from, patch);
+    }
+
+    const patches = [...patchesByStart.values()];
+    const raw = applyNativePatches(snapshot.raw, patches);
+    const mapOffset = (offset: number, side: -1 | 1 = -1) => mapRawOffset(offset, patches, side);
+    const pendingMathFence = snapshot.pendingMathFence === undefined
+      ? undefined : mapOffset(snapshot.pendingMathFence);
+    const parsed = parse(raw, pendingMathFence, this.inheritedReferences);
+    const wasExact = original.doc.eq(snapshot.state.doc);
+    const canonical = wasExact ? transaction : EditorState.create({ doc: original.doc }).tr;
+    if (!wasExact && rewriteImages(canonical) !== count) throw Error('图片历史的图片原文与投影不一致');
+
+    if (references.size) this.reconcileHistoryReferenceLinks(original.doc, parsed.doc, canonical, transaction, references);
+    if (!parsed.doc.eq(canonical.doc)) throw Error('更换图片历史路径改变了原文结构');
+
+    const state = snapshot.state.apply(transaction);
+    const { anchor, head, affinity } = snapshot.rawSelection;
+    const anchorSide = anchor === head ? (affinity === 'left' ? -1 : 1) : anchor < head ? -1 : 1;
+    const mappedAnchor = mapOffset(anchor, anchorSide);
+    const mappedHead = anchor === head ? mappedAnchor : mapOffset(head, anchorSide === -1 ? 1 : -1);
+    const managedImageOwners = new Map(snapshot.managedImageOwners);
+    for (const [assetID, uri] of managedImageOwners) {
+      const target = destinations.get(uri);
+      if (target !== undefined) managedImageOwners.set(assetID, target);
+    }
+    const sourceCommit = snapshot.sourceCommit;
+    return {
+      ...snapshot,
+      raw, state, pendingMathFence, managedImageOwners,
+      projection: { ...snapshot.projection, anchors: snapshot.projection.anchors.map(anchor => ({
+        ...anchor, raw: mapOffset(anchor.raw),
+      })) },
+      issues: parsed.issues,
+      rawSelection: { anchor: mappedAnchor, head: mappedHead, affinity },
+      sourceCommit: sourceCommit?.raw === snapshot.raw && sourceCommit.doc === snapshot.state.doc
+        ? { ...sourceCommit, raw, doc: state.doc } : sourceCommit,
+    };
+  }
+
   rewriteManagedImages(rewrites: readonly ManagedImageRewrite[]): boolean {
     if (this.composing) return this.guard('image_save_prepare');
     if (!rewrites.length || this.draftDirty || this.issues.length || this.unresolvedIntent) {
@@ -2174,34 +2422,7 @@ export class SourceAuthoritySession {
     this.finishComposition();
     const before = this.snapshot();
     try {
-      const patches: NativePatch[] = [];
-      const acceptedOwners = new Map<string, string>();
-      const seenAssets = new Set<string>();
-      for (const rewrite of rewrites) {
-        if (!rewrite.assetID || seenAssets.has(rewrite.assetID)) throw Error('图片保存映射包含重复 asset owner');
-        seenAssets.add(rewrite.assetID);
-        markdownImage({ uri: rewrite.to, alt: '', title: null });
-        const currentOwner = this.managedImageOwners.get(rewrite.assetID) ?? rewrite.from;
-        const hits: number[] = [];
-        for (let at = this.currentRaw.indexOf(currentOwner); at >= 0;
-          at = this.currentRaw.indexOf(currentOwner, at + currentOwner.length)) hits.push(at);
-        if (hits.length !== 1) throw Error(`图片草稿 owner ${rewrite.assetID} 不是唯一当前原文引用`);
-        let imageAtoms = 0;
-        this.state.doc.descendants(node => {
-          if (node.type.name === 'image' && node.attrs.href === currentOwner) imageAtoms++;
-        });
-        if (imageAtoms !== 1) {
-          throw Error(`图片草稿 owner ${rewrite.assetID} 不再对应唯一图片 atom`);
-        }
-        const from = hits[0];
-        if (this.currentRaw.slice(Math.max(0, from - 2), from) !== '](') {
-          throw Error(`图片草稿 owner ${rewrite.assetID} 不在行内图片 destination 边界`);
-        }
-        acceptedOwners.set(rewrite.assetID, rewrite.to);
-        if (currentOwner !== rewrite.to) {
-          patches.push({ from, to: from + currentOwner.length, insert: rewrite.to });
-        }
-      }
+      const { patches, acceptedOwners } = this.planManagedImageRewrites(rewrites);
       if (!patches.length) {
         for (const [assetID, owner] of acceptedOwners) this.managedImageOwners.set(assetID, owner);
         this.diagnostic = '';
@@ -2270,7 +2491,7 @@ export class SourceAuthoritySession {
     this.sourceCommit = { raw: this.currentRaw, doc: this.state.doc, epoch: this.epoch };
   }
 
-  applySource(): boolean {
+  applySource(persistedImages: readonly ManagedImageRewrite[] = []): boolean {
     if (this.composing) return this.guard('source_apply');
     if (!this.draft) return false;
     const draft = this.draft;
@@ -2313,7 +2534,12 @@ export class SourceAuthoritySession {
         this.rawSelection = cloneSelection(draft.selection);
         this.diagnostic = '';
       }
-      this.past.push(before); this.future = []; this.version++;
+      this.past.push(before);
+      this.future = []; this.version++;
+      for (const { assetID, from, to } of persistedImages) {
+        this.managedImageOwners.set(assetID, to);
+        if (from !== to) this.persistedImageDestinations.set(from, to);
+      }
       this.logicalRevision++;
       this.recordSourceCommit();
       this.unresolvedIntent = null; this.diagnostic = '';
@@ -2338,6 +2564,18 @@ export class SourceAuthoritySession {
     this.savedRaw = raw;
   }
 
+  private restoreHistory(snapshot: Snapshot): boolean {
+    try {
+      // Resource publication survives undo. Rebase only the entry being
+      // restored so a save does not parse the entire retained history.
+      this.restore(this.rebasePersistedImages(snapshot));
+      return true;
+    } catch (error) {
+      this.diagnostic = error instanceof Error ? error.message : String(error);
+      return false;
+    }
+  }
+
   undo(): boolean {
     if (this.composing) return this.guard('undo');
     if (this.draftDirty) { this.diagnostic = '源码草稿尚未提交，拒绝 Undo；草稿、原文、历史与选区保持不变'; return false; }
@@ -2345,7 +2583,8 @@ export class SourceAuthoritySession {
     const previous = this.past.at(-1);
     if (!previous) return false;
     const current = this.snapshot();
-    this.past.pop(); this.future.push(current); this.restore(previous);
+    if (!this.restoreHistory(previous)) return false;
+    this.past.pop(); this.future.push(current);
     this.version++; this.unresolvedIntent = null; this.diagnostic = '';
     this.logicalRevision++;
     return true;
@@ -2358,7 +2597,8 @@ export class SourceAuthoritySession {
     const next = this.future.at(-1);
     if (!next) return false;
     const current = this.snapshot();
-    this.future.pop(); this.past.push(current); this.restore(next);
+    if (!this.restoreHistory(next)) return false;
+    this.future.pop(); this.past.push(current);
     this.version++; this.unresolvedIntent = null; this.diagnostic = '';
     this.logicalRevision++;
     return true;
@@ -2377,6 +2617,7 @@ export class SourceAuthoritySession {
     this.currentRaw = raw; this.savedRaw = raw;
     this.sourceCommit = null;
     this.managedImageOwners.clear();
+    this.persistedImageDestinations.clear();
     this.preferredEol = raw.match(/\r\n|\n/)?.[0] === '\r\n' ? '\r\n' : '\n';
     this.state = createInkoraProjectionState(parsed.doc, this.options); this.issues = parsed.issues;
     this.projection = { kind: 'exact', reason: 'scratch UTF-8 重开新 epoch', anchors: [], provenance: ['new epoch'] };

@@ -1,26 +1,26 @@
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { eolForLine } from "./native-source-edit";
 import { renderBlockMathContents } from "./technical-preview";
-
-export interface BlockMathSource {
-  readonly start: number;
-  readonly end: number;
-  readonly pos: number;
-  readonly size: number;
-}
+import type { BlockMathSource } from "./block-math-source";
+import type { ManagedImageRewrite } from "./source-authority";
 
 export function mountBlockMathEditor(
   document: Document,
   raw: string,
   range: BlockMathSource,
   actions: {
+    readonly canEdit: () => boolean;
+    readonly previewSaveAs: (candidate: string, rewrites: readonly ManagedImageRewrite[]) =>
+      { raw: string; imageURIs: readonly string[] } | undefined;
     readonly draft: (candidate: string) => void;
-    readonly apply: (candidate: string, focusEditor: boolean) => boolean;
+    readonly apply: (candidate: string, focusEditor: boolean, rewrites: readonly ManagedImageRewrite[]) => boolean;
     readonly cancel: () => void;
+    readonly remove?: () => boolean | string;
     readonly composition: (active: boolean) => void;
   },
 ) {
   const window = document.defaultView!;
+  const { insertion } = range;
   const original = raw.slice(range.start, range.end);
   const eol = eolForLine(raw, range.start);
   const openingEnd = original.indexOf("\n") + 1;
@@ -42,6 +42,7 @@ export function mountBlockMathEditor(
   area.autocapitalize = "off";
   area.setAttribute("aria-label", "块公式 LaTeX");
   const kernel = new TextAreaEditorKernel(area);
+  let saving = false;
   kernel.setText(body, eol);
   const opener = document.createElement("div");
   opener.textContent = "$$";
@@ -59,27 +60,56 @@ export function mountBlockMathEditor(
   status.className = "block-math-error";
   status.setAttribute("role", "status");
   element.append(source, output, status, done);
+  const removeBlock = actions.remove;
+  const remove = removeBlock && document.createElement("button");
+  if (remove) {
+    remove.type = "button";
+    remove.textContent = "删除";
+    element.append(remove);
+    // WebKit can blur a textarea before delivering a button click without
+    // focusing the button. Keep the draft open for the explicit deletion.
+    remove.addEventListener("pointerdown", event => event.preventDefault());
+    remove.addEventListener("click", () => {
+      if (saving || compositionPending() || editingBlocked()) return;
+      const result = removeBlock();
+      if (result !== true) status.textContent = typeof result === "string"
+        ? result : "无法确认可删除的块公式边界，草稿已保留。";
+    });
+  }
 
   const candidate = (value: string) => {
     const replacement = openingEnd && value === body ? original
       : opening + value + (closingEol ?? eol) + closing;
-    return raw.slice(0, range.start) + replacement + raw.slice(range.end);
+    return raw.slice(0, range.start) + (insertion?.prefix ?? "") + replacement +
+      (insertion?.suffix ?? "") + raw.slice(range.end);
   };
-  const containsFence = (value: string) => /^(?:[ \t]*)\$\$$/m.test(value.replace(/\r\n/g, "\n"));
+  const containsFence = (value: string) => /^[ \t]*\$\$[ \t]*$/m.test(value.replace(/\r\n/g, "\n"));
   let compositionTimer: number | undefined;
   const compositionPending = () => kernel.composing || compositionTimer !== undefined;
+  const editingBlocked = () => {
+    if (actions.canEdit()) return false;
+    status.textContent = "文档为只读，公式草稿已保留。";
+    return true;
+  };
   const refresh = () => {
     const value = kernel.getText();
     actions.draft(candidate(value));
     status.textContent = containsFence(value) ? "公式正文不能包含单独的 $$ 行"
       : renderBlockMathContents(output, value) ?? "";
     done.disabled = compositionPending() || containsFence(value);
+    if (remove) remove.disabled = compositionPending();
   };
-  const apply = (focusEditor = true): boolean => {
-    if (compositionPending()) return false;
+  const previewForSaveAs = (rewrites: readonly ManagedImageRewrite[]) => {
+    if (compositionPending()) return;
+    const value = kernel.getText();
+    if (containsFence(value)) return;
+    return actions.previewSaveAs(candidate(value), rewrites);
+  };
+  const apply = (focusEditor = true, saveAsRewrites?: readonly ManagedImageRewrite[]): boolean => {
+    if (saving || compositionPending() || (!saveAsRewrites && editingBlocked())) return false;
     const value = kernel.getText();
     if (containsFence(value)) return false;
-    if (actions.apply(candidate(value), focusEditor)) return true;
+    if (actions.apply(candidate(value), focusEditor, saveAsRewrites ?? [])) return true;
     status.textContent = "无法确认块公式的原文边界，草稿已保留。";
     return false;
   };
@@ -106,12 +136,14 @@ export function mountBlockMathEditor(
       compositionTimer = undefined;
       actions.composition(true);
       done.disabled = true;
+      if (remove) remove.disabled = true;
     } else {
       // WebKit can deliver the final input event after compositionend.
       settleComposition();
     }
   });
   element.addEventListener("focusout", event => {
+    if (saving) return;
     if (event.relatedTarget && element.contains(event.relatedTarget as Node)) return;
     if (compositionPending()) finishAfterComposition = true;
     else apply(false);
@@ -121,6 +153,10 @@ export function mountBlockMathEditor(
   element.addEventListener("compositionend", event => event.stopPropagation());
   element.addEventListener("keydown", event => {
     event.stopPropagation();
+    if (saving) {
+      event.preventDefault();
+      return;
+    }
     if (event.isComposing || event.keyCode === 229 || compositionPending()) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -137,7 +173,18 @@ export function mountBlockMathEditor(
     element,
     range,
     focus: () => area.focus(),
-    apply,
+    apply: () => apply(),
+    previewForSaveAs,
+    applyForSaveAs: (rewrites: readonly ManagedImageRewrite[]) => apply(false, rewrites),
+    holdForSaveAs: () => {
+      if (saving) return;
+      saving = true;
+      area.readOnly = true;
+      return () => {
+        saving = false;
+        area.readOnly = false;
+      };
+    },
     destroy: () => {
       stopChanges();
       stopComposition();

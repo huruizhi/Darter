@@ -105,6 +105,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       diagnostics: diagnostics
     )
     configuration.userContentController.add(bridge, name: "darter")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterFormulaCopy")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -164,7 +166,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge.loadDocument(
         documentID: document.bridgeDocumentID,
         revision: document.bridgeRevision,
-        text: document.text
+        text: document.text, blockMathEditingAllowed: hasWritableMathDocument
       )
     }
 
@@ -192,6 +194,28 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func requestSnapshot(completion: @escaping (Result<BridgeSnapshot, Error>) -> Void) {
+    requestSnapshot(forSaveAs: false, completion: completion)
+  }
+
+  func requestSaveAsSnapshot(completion: @escaping (Result<BridgeSnapshot, Error>) -> Void) {
+    requestSnapshot(forSaveAs: true, completion: completion)
+  }
+
+  func requestSaveAsImageSnapshot(
+    ownership: BridgeImageOwnershipProof, rewrites: [BridgeImageRewrite],
+    completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+  ) {
+    guard let bridge else {
+      completion(.failure(EditorBridgeError.editorUnavailable))
+      return
+    }
+    bridge.requestVersionedSnapshot(
+      forSaveAs: true, imageOwnership: ownership, imageRewrites: rewrites, completion: completion)
+  }
+
+  private func requestSnapshot(
+    forSaveAs: Bool, completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
+  ) {
     guard let bridge else {
       completion(.failure(EditorBridgeError.editorUnavailable))
       return
@@ -200,10 +224,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // the Web runtime drains compositionend and captures its revision.
     // An idle snapshot must not reset WebKit's native selection on focus restore.
     // If the client is unavailable, retain the existing conservative commit path.
-    let hasMarkedText = webView?.inputContext?.client.hasMarkedText() ?? true
+    let hasMarkedText = !forSaveAs && (webView?.inputContext?.client.hasMarkedText() ?? true)
     let restoreFocus = hasMarkedText && view.window?.firstResponder?.isKind(of: NSView.self) == true
     if hasMarkedText { view.window?.makeFirstResponder(nil) }
-    bridge.requestVersionedSnapshot { [weak self] result in
+    bridge.requestVersionedSnapshot(forSaveAs: forSaveAs) { [weak self] result in
       if restoreFocus, let self, self.view.window?.attachedSheet == nil {
         self.view.window?.makeFirstResponder(self.webView)
       }
@@ -229,7 +253,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     bridge?.loadDocument(
-      documentID: document.bridgeDocumentID, revision: document.bridgeRevision, text: document.text)
+      documentID: document.bridgeDocumentID, revision: document.bridgeRevision, text: document.text,
+      blockMathEditingAllowed: hasWritableMathDocument)
     documentEpoch = assetBroker.beginDocument(documentID: document.bridgeDocumentID)
     if let webView { presentEditor(webView) }
     NSApplication.shared.mainMenu?.update()
@@ -249,6 +274,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let document, editorState?.documentID == document.bridgeDocumentID,
       bridge?.canPresentDocument == true
     else { return }
+    bridge?.updateBlockMathEditingAllowed(hasWritableMathDocument)
     bridge?.presentDocument(title: document.displayName)
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil
@@ -394,20 +420,39 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func confirmSaved(_ snapshot: BridgeSnapshot) {
-    bridge?.confirmSaved(snapshot)
-    publishDocumentPresentation()
+    guard let bridge else { return }
+    bridge.confirmSaved(snapshot)
     refreshImageDescriptors(using: snapshot)
+    publishDocumentPresentation()
+  }
+
+  func confirmFormulaCopy(
+    _ snapshot: BridgeSnapshot, adoptWrittenCopy: @escaping () -> Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
+    guard let bridge else {
+      completion(false)
+      return
+    }
+    bridge.confirmFormulaCopy(
+      snapshot, adoptWrittenCopy: adoptWrittenCopy, completion: completion)
   }
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
+    if command == .insertMathBlock, !hasWritableMathDocument { return false }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
     default: return editorState.availableCommands?.contains(command) == true
     }
+  }
+
+  private var hasWritableMathDocument: Bool {
+    guard let state = document?.fileState else { return false }
+    return state == .current || state == .moved
   }
 
   private var ownsEditorCommandFocus: Bool {
@@ -424,14 +469,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func refreshEditorCommands(
-    verifyFormats: Bool = false, verifyTables: Bool = false,
+    verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
       completion()
       return
     }
-    bridge.requestState(verifyFormats: verifyFormats, verifyTables: verifyTables) { _ in
+    bridge.requestState(
+      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock
+    ) { _ in
       completion()
     }
   }
@@ -449,17 +496,20 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
-    if command.isVisualFormat || command.isTableOperation, !ownsEditorCommandFocus { return }
-    let tableActionOrigin = command.isTableOperation ? editorState : nil
-    if command.isTableOperation {
+    let verifyMathBlock = command == .insertMathBlock
+    let bindsMenuOrigin = command.isTableOperation || verifyMathBlock
+    if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
+    let menuOrigin = bindsMenuOrigin ? editorState : nil
+    if bindsMenuOrigin {
       guard canPerformEditorCommand(command),
-        tableActionOrigin?.selectionAnchor != nil, tableActionOrigin?.selectionHead != nil
+        menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
       else { return }
     }
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
-    bridge?.requestState(verifyTables: command.isTableOperation) { [weak self] result in
+    bridge?.requestState(verifyTables: command.isTableOperation, verifyMathBlock: verifyMathBlock) {
+      [weak self] result in
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
@@ -468,7 +518,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
       else { return }
-      if let origin = tableActionOrigin {
+      if let origin = menuOrigin {
         guard state.documentID == origin.documentID, state.revision == origin.revision,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
@@ -481,6 +531,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
+            if command == .insertMathBlock, !self.hasWritableMathDocument { return false }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {
@@ -1043,8 +1094,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return capability
   }
 
-  private func refreshImageDescriptors() {
-    bridge?.requestVersionedSnapshot { [weak self] result in
+  func refreshImageDescriptors() {
+    bridge?.requestVersionedSnapshot(imageDescriptorsOnly: true) { [weak self] result in
       guard let self, case .success(let snapshot) = result else { return }
       self.refreshImageDescriptors(using: snapshot)
     }
@@ -1206,7 +1257,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let expectedEpoch = documentEpoch
-    bridge.requestVersionedSnapshot { [weak self, weak bridge] result in
+    bridge.requestVersionedSnapshot(imageDescriptorsOnly: true) { [weak self, weak bridge] result in
       guard let self, let bridge, self.documentEpoch == expectedEpoch,
         case .success(let snapshot) = result,
         let currentOwnership = try? snapshot.requireImageOwnership(),
@@ -1255,7 +1306,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     let ownership: BridgeImageOwnershipProof
     do {
-      ownership = try snapshot.requireImageOwnership()
+      ownership = try snapshot.requireAcceptedImageOwnership()
     } catch {
       completion(.failure(error))
       return
@@ -1315,20 +1366,23 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           completion(.failure(EditorBridgeError.editorUnavailable))
           return
         }
-        bridge.requestVersionedSnapshot { [weak self, weak bridge] result in
+        bridge.requestVersionedSnapshot(forSaveAs: snapshot.blockMathSaveAsReceipt != nil) {
+          [weak self, weak bridge] result in
           guard let self, let bridge, self.documentEpoch == ownershipEpoch else {
             completion(.failure(EditorBridgeError.staleRevision))
             return
           }
           do {
             let currentSnapshot = try result.get()
-            guard try currentSnapshot.requireImageOwnership() == ownership else {
+            guard try currentSnapshot.requireAcceptedImageOwnership() == ownership,
+              snapshot.blockMathSaveAsReceipt == nil || currentSnapshot == snapshot
+            else {
               throw EditorBridgeError.staleRevision
             }
             let plan = try document.prepareLocalImagesForSave(
               documentURL: targetURL, authorizedDirectory: directory,
               snapshot: currentSnapshot)
-            let preparation = DocumentImageSavePreparation(
+            var preparation = DocumentImageSavePreparation(
               managedPlan: plan,
               sourceAuthorizedDirectory: sourceDirectory,
               targetAuthorizedDirectory: directory)
@@ -1346,6 +1400,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
                 assetID: asset.id.uuidString.lowercased(), from: source, to: target)
             }
             if rewrites.isEmpty {
+              completion(.success(preparation))
+              return
+            }
+            if snapshot.blockMathSaveAsReceipt != nil {
+              preparation.mathSaveRewrites = rewrites
               completion(.success(preparation))
               return
             }

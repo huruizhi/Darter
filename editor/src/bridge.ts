@@ -9,7 +9,7 @@ export const VISUAL_FORMAT_COMMANDS = [
   "formatOrderedList", "formatBulletList", "formatQuote",
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
-const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock"] as const;
+const VISUAL_INSERTION_COMMANDS = ["insertLink", "insertCodeBlock", "insertMathBlock"] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
 export const EDITOR_COMMANDS = [
@@ -31,7 +31,7 @@ export function isTableEditorCommand(command: string): command is TableMenuComma
 }
 
 export function commandBindsSelection(command: EditorCommand): boolean {
-  return command === "insertTable" || command === "insertLink" || command === "insertCodeBlock" ||
+  return command === "insertTable" || (VISUAL_INSERTION_COMMANDS as readonly string[]).includes(command) ||
     isVisualFormatCommand(command) || isTableEditorCommand(command);
 }
 
@@ -57,6 +57,18 @@ export interface EditorState {
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
 }
+
+interface BlockMathSaveAsReceipt {
+  readonly loadRequestID: string;
+  readonly draftVersion: number;
+}
+
+type SnapshotOwnership = {
+  readonly raw: string;
+  readonly imageURIs: readonly string[];
+  readonly blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+  readonly acceptedImageOwnership?: BridgeImageOwnershipProof;
+};
 
 export interface EditableState {
   dirty: boolean;
@@ -103,6 +115,15 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       text: string;
+      blockMathEditingAllowed?: boolean;
+    }
+  | {
+      protocolVersion: 1;
+      type: "setBlockMathEditingAllowed";
+      requestID: string;
+      documentID: string;
+      loadRequestID: string;
+      blockMathEditingAllowed: boolean;
     }
   | {
       protocolVersion: 1;
@@ -110,6 +131,10 @@ export type NativeCommand = PresentationCommand
       requestID: string;
       documentID: string;
       revision: number;
+      saveAsLoadRequestID?: string;
+      imageDescriptorsOnly?: boolean;
+      imageOwnership?: BridgeImageOwnershipProof;
+      rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
       protocolVersion: 1;
@@ -118,6 +143,10 @@ export type NativeCommand = PresentationCommand
       documentID: string;
       revision: number;
       text: string;
+      blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+      verifyBlockMathSaveAs?: boolean;
+      authorizeBlockMathSaveAs?: boolean;
+      rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
       protocolVersion: 1;
@@ -136,6 +165,7 @@ export type NativeCommand = PresentationCommand
       observeCommands?: boolean;
       verifyFormats?: boolean;
       verifyTables?: boolean;
+      verifyMathBlock?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -193,6 +223,8 @@ export type EditorMessage =
       revision: number;
       text: string;
       imageOwnership?: BridgeImageOwnershipProof;
+      blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+      acceptedImageOwnership?: BridgeImageOwnershipProof;
     }
   | {
       protocolVersion: 1;
@@ -212,6 +244,12 @@ export type EditorMessage =
       href: string;
       imageOwnership?: BridgeImageOwnershipProof;
     };
+
+function requireBlockMathSaveAsReceipt(value: unknown): BlockMathSaveAsReceipt {
+  if (!isRecord(value)) throw Error("Invalid block math Save As receipt");
+  return { loadRequestID: requireString(value, "loadRequestID"),
+    draftVersion: requireSafePosition(value, "draftVersion") };
+}
 
 export function decodeNativeCommand(serialized: string): NativeCommand {
   const value: unknown = JSON.parse(serialized);
@@ -243,7 +281,20 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       }
       return command;
     }
+    case "setBlockMathEditingAllowed":
+      if (typeof value.blockMathEditingAllowed !== "boolean") throw Error("Invalid block math edit permission");
+      return {
+        protocolVersion: BRIDGE_PROTOCOL_VERSION,
+        type: "setBlockMathEditingAllowed",
+        requestID,
+        documentID: requireString(value, "documentID"),
+        loadRequestID: requireString(value, "loadRequestID"),
+        blockMathEditingAllowed: value.blockMathEditingAllowed,
+      };
     case "loadDocument":
+      if (value.blockMathEditingAllowed !== undefined && typeof value.blockMathEditingAllowed !== "boolean") {
+        throw Error("Invalid block math edit permission");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "loadDocument",
@@ -251,16 +302,35 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         text: requireString(value, "text", true),
+        ...(value.blockMathEditingAllowed !== undefined
+          ? { blockMathEditingAllowed: value.blockMathEditingAllowed } : {}),
       };
     case "createSnapshot":
+      if (value.imageDescriptorsOnly !== undefined && (typeof value.imageDescriptorsOnly !== "boolean" ||
+          (value.imageDescriptorsOnly && (value.saveAsLoadRequestID !== undefined || value.rewrites !== undefined)))) {
+        throw new Error("Invalid image descriptor snapshot scope");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "createSnapshot",
         requestID,
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
+        ...(value.saveAsLoadRequestID !== undefined
+          ? { saveAsLoadRequestID: requireString(value, "saveAsLoadRequestID") } : {}),
+        ...(value.imageDescriptorsOnly === true ? { imageDescriptorsOnly: true } : {}),
+        ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites),
+          imageOwnership: requireImageOwnership(value.imageOwnership) } : {}),
       };
     case "markSaved":
+      if (value.verifyBlockMathSaveAs !== undefined &&
+          (typeof value.verifyBlockMathSaveAs !== "boolean" || value.blockMathSaveAsReceipt === undefined)) {
+        throw new Error("Invalid formula Save As verification");
+      }
+      if (value.authorizeBlockMathSaveAs !== undefined && (typeof value.authorizeBlockMathSaveAs !== "boolean" ||
+          value.blockMathSaveAsReceipt === undefined || value.verifyBlockMathSaveAs === true)) {
+        throw new Error("Invalid formula Save As authorization");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "markSaved",
@@ -268,6 +338,11 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         text: requireString(value, "text", true),
+        ...(value.blockMathSaveAsReceipt !== undefined
+          ? { blockMathSaveAsReceipt: requireBlockMathSaveAsReceipt(value.blockMathSaveAsReceipt) } : {}),
+        ...(value.verifyBlockMathSaveAs === true ? { verifyBlockMathSaveAs: true } : {}),
+        ...(value.authorizeBlockMathSaveAs === true ? { authorizeBlockMathSaveAs: true } : {}),
+        ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites) } : {}),
       };
     case "executeCommand": {
       const command = requireString(value, "command");
@@ -297,6 +372,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyTables !== undefined && typeof value.verifyTables !== "boolean") {
         throw new Error("Invalid verifyTables");
       }
+      if (value.verifyMathBlock !== undefined && typeof value.verifyMathBlock !== "boolean") {
+        throw new Error("Invalid verifyMathBlock");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
@@ -304,6 +382,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
         ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
         ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
+        ...(value.verifyMathBlock !== undefined ? { verifyMathBlock: value.verifyMathBlock } : {}),
       };
     case "applyImageImport":
       return {
@@ -448,7 +527,8 @@ export class EditorProtocolSession {
 
   createSnapshot(
     command: Extract<NativeCommand, { type: "createSnapshot" }>,
-    ownership: { readonly raw: string; readonly imageURIs: readonly string[] } | string,
+    ownership: SnapshotOwnership | string | (() => SnapshotOwnership | { error: string; code?: EditorErrorCode }),
+    acceptedLoadRequestID?: string,
   ): EditorMessage {
     const duplicate = this.claimRequest(command.requestID);
     if (duplicate) return duplicate;
@@ -457,13 +537,17 @@ export class EditorProtocolSession {
     }
     if (
       command.documentID !== this.state.documentID ||
-      command.revision > this.state.revision
+      command.revision > this.state.revision ||
+      (command.saveAsLoadRequestID !== undefined && command.saveAsLoadRequestID !== acceptedLoadRequestID)
     ) {
       return this.error("stale_revision", command.requestID, "Revision is ahead or mismatched");
     }
-    const captured = typeof ownership === "string"
-      ? { raw: ownership, imageURIs: undefined }
-      : ownership;
+    const source = typeof ownership === "function" ? ownership() : ownership;
+    if (typeof source !== "string" && "error" in source) {
+      return this.error(source.code ?? "editor_not_ready", command.requestID, source.error);
+    }
+    const captured = typeof source === "string"
+      ? { raw: source, imageURIs: undefined, blockMathSaveAsReceipt: undefined, acceptedImageOwnership: undefined } : source;
     return {
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       type: "snapshotReady",
@@ -471,6 +555,8 @@ export class EditorProtocolSession {
       documentID: command.documentID,
       revision: this.state.revision,
       text: captured.raw,
+      ...(captured.blockMathSaveAsReceipt ? { blockMathSaveAsReceipt: captured.blockMathSaveAsReceipt } : {}),
+      ...(captured.acceptedImageOwnership ? { acceptedImageOwnership: captured.acceptedImageOwnership } : {}),
       ...(captured.imageURIs ? {
         imageOwnership: {
           documentID: command.documentID,
@@ -485,7 +571,8 @@ export class EditorProtocolSession {
   markSaved(
     command: Extract<NativeCommand, { type: "markSaved" }>,
     editable: EditableState | (() => EditableState),
-    apply?: () => void,
+    apply?: () => boolean | void,
+    acceptedLoadRequestID?: string,
   ): EditorMessage {
     const duplicate = this.claimRequest(command.requestID);
     if (duplicate) return duplicate;
@@ -498,9 +585,17 @@ export class EditorProtocolSession {
     ) {
       return this.error("stale_revision", command.requestID, "Saved revision is ahead or mismatched");
     }
-    apply?.();
+    const receipt = command.blockMathSaveAsReceipt;
+    if (receipt && (receipt.loadRequestID !== acceptedLoadRequestID || command.revision !== this.state.revision)) {
+      return this.error("stale_revision", command.requestID, "Saved formula draft no longer belongs to the current load");
+    }
+    if (apply?.() === false) {
+      return this.error("command_rejected", command.requestID, "Saved formula draft has changed");
+    }
+    if (command.verifyBlockMathSaveAs) return this.stateChanged(command.requestID);
     this.state = {
       ...this.state,
+      revision: this.state.revision + (receipt ? 1 : 0),
       ...(typeof editable === "function" ? editable() : editable),
     };
     return this.stateChanged(command.requestID);
@@ -541,6 +636,14 @@ export class EditorProtocolSession {
       ...getEditableState(),
     };
     return this.stateChanged(command.requestID);
+  }
+
+  acceptsBlockMathPermission(
+    command: Extract<NativeCommand, { type: "setBlockMathEditingAllowed" }>,
+    acceptedLoadRequestID: string | undefined,
+  ): boolean {
+    return !this.claimRequest(command.requestID) && command.documentID === this.state?.documentID &&
+      command.loadRequestID === acceptedLoadRequestID;
   }
 
   present(
@@ -589,8 +692,12 @@ export class EditorProtocolSession {
     return undefined;
   }
 
+  hasUsedRequestID(requestID: string): boolean {
+    return this.usedRequestIDs.has(requestID);
+  }
+
   private claimRequest(requestID: string): EditorMessage | undefined {
-    if (this.usedRequestIDs.has(requestID)) {
+    if (this.hasUsedRequestID(requestID)) {
       return this.error("request_conflict", requestID, "requestID was already used");
     }
     this.usedRequestIDs.add(requestID);
