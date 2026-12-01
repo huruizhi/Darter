@@ -2035,11 +2035,20 @@ final class EditorWebViewTests: XCTestCase {
       return
     }
 
+    func waitForHistoryRevision(_ revision: Int) async throws {
+      for _ in 0..<40 {
+        if document.bridgeRevision >= revision { return }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      throw EditorBridgeError.requestTimedOut
+    }
+
     controller.inkoraUndo(nil)
-    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    try await waitForHistoryRevision(3)
     let firstUndo = try await requestSnapshot(from: controller)
     XCTAssertEqual(firstUndo.text, expected)
     controller.inkoraUndo(nil)
+    try await waitForHistoryRevision(4)
     let undone = try await requestSnapshot(from: controller)
     XCTAssertEqual(undone.revision, 4)
     let beforeFormula = expected.replacingOccurrences(of: "x^2", with: "x")
@@ -2055,6 +2064,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertNil(saveAfterUndo)
     XCTAssertEqual(try Data(contentsOf: output), Data(beforeFormula.utf8))
     controller.inkoraRedo(nil)
+    try await waitForHistoryRevision(5)
     let redone = try await requestSnapshot(from: controller)
     XCTAssertEqual(redone.text, expected)
     XCTAssertEqual(redone.revision, 5)
