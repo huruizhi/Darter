@@ -778,6 +778,7 @@ export class SourceAuthoritySession {
   // immutable result across validation/acceptance/ledger construction;
   // projection proofs still bind raw + PM doc identity + projection identity.
   private parsedSourceCache: { raw: string; marker: number | undefined; parsed: ReturnType<typeof parse> } | null = null;
+  private baseLedgerCache: { raw: string; parsed: ReturnType<typeof parse>; ledger: SourceLedger } | null = null;
   private projectionContextCache: {
     raw: string;
     doc: PMNode;
@@ -1030,7 +1031,7 @@ export class SourceAuthoritySession {
     const literal = literalParagraphProjection(raw, parsed, state.doc)
       ?? ownerTrailingWhitespaceProjection(raw, parsed, state.doc);
     if (literal) return remember(literal);
-    const base = baseLedger(raw, parsed);
+    const base = this.cachedBaseLedger(raw, parsed);
     const listGap = listGapProjection(raw, parsed, state.doc, projection.anchors, base);
     if (listGap) return remember(listGap);
     if (parsed.doc.eq(state.doc)) {
@@ -1105,6 +1106,14 @@ export class SourceAuthoritySession {
       }),
     };
     return remember({ ledger, ranges, parsedDoc: parsed.doc });
+  }
+
+  private cachedBaseLedger(raw: string, parsed: ReturnType<typeof parse>): SourceLedger {
+    const cached = this.baseLedgerCache;
+    if (cached?.raw === raw && cached.parsed === parsed) return cached.ledger;
+    const ledger = baseLedger(raw, parsed);
+    this.baseLedgerCache = { raw, parsed, ledger };
+    return ledger;
   }
 
   private compositionOwnerContext(owner: CompositionHeadingOwner, state = this.state): ProjectionContext {
@@ -1523,7 +1532,7 @@ export class SourceAuthoritySession {
     const needsAnchorReproof = mapping && this.projection.anchors.some(anchor =>
       patches.some(patch => patch.from < anchor.raw && anchor.raw < patch.to));
     let exactTargetLedger = needsAnchorReproof && !parsed.issues.length && parsed.doc.eq(target.doc)
-      ? baseLedger(raw, parsed)
+      ? this.cachedBaseLedger(raw, parsed)
       : undefined;
     this.currentRaw = raw;
     this.issues = parsed.issues;
@@ -1567,7 +1576,7 @@ export class SourceAuthoritySession {
     // A consumed list marker has no remaining visual character boundary.
     // The same parse's empty-item insertion span proves the new label caret.
     if (parsed.doc.eq(target.doc) && consumedPrefix && sourceCaret !== undefined && target.selection.empty) {
-      const emptyItem = baseLedger(raw, parsed).spans.some(span => span.role === 'insertion-anchor' &&
+      const emptyItem = this.cachedBaseLedger(raw, parsed).spans.some(span => span.role === 'insertion-anchor' &&
         span.syntax === 'empty-list-item' && span.sourceStart === sourceCaret && span.sourceEnd === sourceCaret &&
         span.visualStart === target.selection.head && span.visualEnd === target.selection.head);
       if (emptyItem) for (let index = mappedAnchors.length - 1; index >= 0; index--) {
@@ -1587,7 +1596,7 @@ export class SourceAuthoritySession {
         // Never snap BOM/CRLF/surrogate boundaries or the new caret anchor.
         if (index < oldAnchorCount && !rawCodeUnitBoundaryError(raw, anchor.raw) &&
             !parsed.issues.length && parsed.doc.eq(target.doc)) {
-          exactTargetLedger ??= baseLedger(raw, parsed);
+          exactTargetLedger ??= this.cachedBaseLedger(raw, parsed);
           if (exactTargetLedger.spans.some(span =>
             span.visible && span.visualStart !== undefined && span.visualEnd !== undefined &&
             span.sourceStart < anchor.raw && anchor.raw < span.sourceEnd &&
@@ -1636,6 +1645,7 @@ export class SourceAuthoritySession {
 
   tableCommandProof(tablePos: number): (transaction: Transaction) => boolean {
     const full = (transaction: Transaction) => this.provesDocumentChange(transaction);
+    if (this.issues.length) return full;
     const state = this.state;
     const before = state.doc.nodeAt(tablePos);
     const { ranges, parsedDoc } = this.projectionContext();
@@ -1650,10 +1660,9 @@ export class SourceAuthoritySession {
     if ((!first && !/(?:\r\n|\n){2}$/.test(prefix)) ||
         (range.end + eol.length !== raw.length && !/^(?:\r\n|\n){2}/.test(suffix))) return full;
 
-    // 独立顶层表格的行列和对齐补丁始终留在表格原文内。保留末行
-    // 自己的换行，遇到跨块引用语法或删除整表时让整篇规划器核对。
+    // 保留末行自己的换行。引用到表外定义时，独立解析的表格投影
+    // 会与当前文档不同，由下方的整篇证明处理。
     const tableRaw = raw.slice(range.start, range.end) + eol;
-    if (tableRaw.includes('[')) return full;
     const anchors: ProjectionAnchor[] = [];
     for (const anchor of this.projection.anchors) {
       const inSource = anchor.raw >= range.start && anchor.raw <= range.end;
@@ -1686,12 +1695,29 @@ export class SourceAuthoritySession {
       const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
       candidate.setSelection(TextSelection.create(candidate.doc, caret))
         .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
-      return local.provesDocumentChange(candidate) || full(transaction);
+      const proved = local.provenDocumentChange(candidate);
+      // 前面存在其他块时，缩进表头可能被前面的列表接管。即使
+      // 该候选独立解析为表格，也需要在完整上下文重新核对。
+      if (proved && (first || !/^[\t ]/.test(proved.currentRaw))) return true;
+      return full(transaction);
     };
   }
 
   provesDocumentChange(transaction: Transaction): boolean {
-    if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
+    return this.provenDocumentChange(transaction) !== undefined;
+  }
+
+  prepareTableCommand(transaction: Transaction): boolean {
+    const proof = this.provenDocumentChange(transaction);
+    if (!proof) return false;
+    // 紧随的提交复用同一原文候选的解析和基础账本。
+    this.parsedSourceCache = proof.parsedSourceCache;
+    this.baseLedgerCache = proof.baseLedgerCache;
+    return true;
+  }
+
+  private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
+    if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
     const trial = new SourceAuthoritySession('', this.options);
     trial.restore(this.snapshot());
@@ -1699,12 +1725,12 @@ export class SourceAuthoritySession {
     trial.version = this.version;
     trial.preferredEol = this.preferredEol;
     trial.parsedSourceCache = this.parsedSourceCache;
+    trial.baseLedgerCache = this.baseLedgerCache;
     const context = this.projectionContextCache;
     if (context?.projection === this.projection) {
       trial.projectionContextCache = { ...context, projection: trial.projection };
     }
-    return trial.dispatchTransaction(transaction) &&
-      trial.currentRaw !== this.currentRaw && trial.saveEligible;
+    if (trial.dispatchTransaction(transaction) && trial.currentRaw !== this.currentRaw && trial.saveEligible) return trial;
   }
 
   dispatch(transaction: Transaction): boolean {

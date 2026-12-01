@@ -1081,6 +1081,115 @@ it("独立表格冷查与换格只做一次整篇证明，热查及普通查询�
   }
 });
 
+it("表格同修订的能力查询沿用面板分析，普通状态查询仍刷新", async () => {
+  const h = await bootMain();
+  const { DocumentAnalysisPanel } = await import("./document-analysis-panel");
+  const update = vi.spyOn(DocumentAnalysisPanel.prototype, "update");
+  try {
+    h.receive({ type: "loadDocument", requestID: "load-table-analysis", documentID: "table-analysis", revision: 0,
+      text: "# 标题\n\n| A |\n| --- |\n| 一 |" });
+    await settle();
+    update.mockClear();
+    h.receive({ type: "queryState", requestID: "table-analysis-read", verifyTables: true });
+    await settle();
+    expect(update).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "table-analysis-ordinary" });
+    await settle();
+    expect(update).toHaveBeenCalled();
+  } finally {
+    update.mockRestore();
+  }
+});
+
+it.each([
+  { name: "相邻列表会接管缩进", prefix: "- upper\n\n", table: "A |  B\n--- |  ---\n一 |  二\n",
+    command: "tableDeleteColumn", column: 0, enabled: false },
+  { name: "表外源码诊断", prefix: "[^bad label]: /target\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
+    command: "tableAlignRight", column: 1, enabled: false, sourceCommit: true },
+  { name: "正常独立表", prefix: "上文\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
+    command: "tableAlignRight", column: 1, enabled: true },
+])("表格菜单预检与实际提交一致：$name", async ({ prefix, table, command, column, enabled, sourceCommit }) => {
+  const h = await bootMain();
+  const documentID = "table-differential";
+  const raw = prefix + table;
+  let serial = 0;
+  const receive = (type: string, fields: Record<string, unknown> = {}) => {
+    const requestID = "table-differential-" + ++serial;
+    h.receive({ type, documentID, requestID, revision: h.lastRevision(), ...fields });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  receive("loadDocument", { text: sourceCommit ? table : raw });
+  if (sourceCommit) {
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector("textarea")!;
+    area.value = raw;
+    area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+    h.sourceApply().click();
+    h.visualMode().click();
+  }
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor.ProseMirror")!;
+  editor.focus();
+  const text = editor.querySelectorAll("td")[column].firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
+  h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  const basis = receive("queryState", { verifyTables: true })!.state!;
+  const result = receive("executeCommand", { command,
+    selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead });
+  expect(basis.availableCommands!.includes(command)).toBe(result?.type === "stateChanged");
+  expect(basis.availableCommands!.includes(command)).toBe(enabled);
+  if (!enabled) {
+    expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+    expect(receive("queryState")!.state).toMatchObject({
+      revision: basis.revision, dirty: basis.dirty, canUndo: basis.canUndo, canRedo: basis.canRedo,
+      selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", text: raw, revision: basis.revision });
+  } else {
+    expect(receive("createSnapshot")).toMatchObject({
+      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"), revision: basis.revision + 1,
+    });
+    receive("executeCommand", { command: "undo" });
+    expect(receive("queryState")!.state).toMatchObject({
+      canUndo: false, canRedo: true, selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    expect(receive("createSnapshot")).toMatchObject({ type: "snapshotReady", text: raw });
+  }
+});
+
+it.each([
+  ["行内代码", "`[一]`", false],
+  ["普通链接", "[一](/target)", false],
+  ["转义方括号", "\\[一\\]", false],
+  ["引用链接", "[一][ref]", true],
+] as const)("表格按解析出的引用依赖选择证明范围：%s", async (_name, cell, dependsOnReference) => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "provesDocumentChange");
+  try {
+    const raw = "上文\n\n[ref]: /target\n\n| A | B |\n| --- | --- |\n| " + cell + " | 二 |\n";
+    const documentID = "table-links-proof";
+    h.receive({ type: "loadDocument", requestID: "load-table-links", documentID, revision: 0, text: raw });
+    const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+    editor.focus();
+    h.dom.window.getSelection()!.collapse(editor.querySelector("td:last-child")!.firstChild!, 1);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    h.receive({ type: "queryState", requestID: "table-links-state", verifyTables: true });
+    const basis = h.sent.find(message => message.requestID === "table-links-state")!.state!;
+    expect(basis.availableCommands).toContain("tableAlignRight");
+    const whole = prove.mock.calls.filter(([transaction]) => transaction.before.childCount > 1).length;
+    if (dependsOnReference) expect(whole).toBeGreaterThan(1);
+    else expect(whole).toBe(1);
+    h.receive({ type: "executeCommand", requestID: "table-links-align", documentID, revision: 0,
+      command: "tableAlignRight", selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead });
+    h.receive({ type: "createSnapshot", requestID: "table-links-snapshot", documentID, revision: 1 });
+    expect(h.sent.find(message => message.requestID === "table-links-snapshot")).toMatchObject({
+      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"),
+    });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
 it("显示菜单模式随分栏快捷键、源码命令和编辑器控件同步，保留源码草稿与方向", async () => {
   const h = await bootMain();
   const raw = "# 原题\r\n\r\n正文  \n";

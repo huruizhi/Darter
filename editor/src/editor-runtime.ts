@@ -754,7 +754,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view || !cell) return false;
     const { tablePos, rowIndex, columnIndex } = cell;
     return applyTableCommand(view, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex },
-      transaction => this.session.provesDocumentChange(transaction));
+      transaction => this.session.prepareTableCommand(transaction));
   }
 
   private tableDialog?: () => void;
@@ -1055,7 +1055,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const codeDecorations = createCodeHighlightDecorations();
     const tableNodeView = createTableNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
-      prove: transaction => this.session.provesDocumentChange(transaction),
+      prove: transaction => this.session.prepareTableCommand(transaction),
     });
     const taskListItemNodeView = createTaskListItemNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,

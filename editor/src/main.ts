@@ -844,6 +844,9 @@ function postToNative(
   // 既有的每一条 stateChanged（load/markSaved/executeCommand/runtime 变更）
   // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
   if (message.type === "stateChanged") {
+    // 表格菜单确认同一修订的能力时，正文和面板分析输入均未变化。
+    if (verifyTables && activeDocumentID === message.state.documentID &&
+        activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
     activeRevision = message.state.revision;
     scheduleAnalysis(message.state.documentID, message.state.revision);
