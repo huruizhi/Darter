@@ -1104,6 +1104,8 @@ it("表格同修订的能力查询沿用面板分析，普通状态查询仍刷�
 it.each([
   { name: "相邻列表会接管缩进", prefix: "- upper\n\n", table: "A |  B\n--- |  ---\n一 |  二\n",
     command: "tableDeleteColumn", column: 0, enabled: false },
+  { name: "有表外引用的候选仍可能进入相邻列表", prefix: "[ref]: /target\n\n- upper\n\n",
+    table: "A |  [ref]\n--- |  ---\n一 |  二\n", command: "tableDeleteColumn", column: 0, enabled: false },
   { name: "表外源码诊断", prefix: "[^bad label]: /target\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
     command: "tableAlignRight", column: 1, enabled: false, sourceCommit: true },
   { name: "正常独立表", prefix: "上文\n\n", table: "| A | B |\n| --- | --- |\n| 一 | 二 |\n",
@@ -1157,33 +1159,62 @@ it.each([
 });
 
 it.each([
-  ["行内代码", "`[一]`", false],
-  ["普通链接", "[一](/target)", false],
-  ["转义方括号", "\\[一\\]", false],
-  ["引用链接", "[一][ref]", true],
-] as const)("表格按解析出的引用依赖选择证明范围：%s", async (_name, cell, dependsOnReference) => {
+  ["行内代码", "`[ref]`", undefined, undefined, 0],
+  ["普通链接", "[一](/direct)", "td a", "/direct", 1],
+  ["转义方括号", "\\[ref\\]", undefined, undefined, 0],
+  ["普通未匹配方括号", "[unknown]", undefined, undefined, 0],
+  ["完整引用", "[一][ref]", "td a", "/target", 1],
+  ["折叠引用", "[ref][]", "td a", "/target", 1],
+  ["快捷引用", "[ref]", "td a", "/target", 1],
+  ["重复使用有效引用", "[一][ref] [二][ref]", "td a", "/target", 2],
+  ["引用图片", "![一][ref]", "td [data-image-href]", "/target", 1],
+] as const)("表格沿用有效引用且避免重复整篇证明：%s", async (_name, cell, selector, target, count) => {
   const h = await bootMain();
   const { SourceAuthoritySession } = await import("./source-authority");
   const prove = vi.spyOn(SourceAuthoritySession.prototype, "provesDocumentChange");
   try {
-    const raw = "上文\n\n[ref]: /target\n\n| A | B |\n| --- | --- |\n| " + cell + " | 二 |\n";
+    const raw = "上文  \r\n\r\n[ref]: /target \"题名\"  \n[REF]: /duplicate\r\n\r\n| A | B |\n| --- | --- |\n| " +
+      cell + " | 二 |\n\n相邻段  \r\n";
     const documentID = "table-links-proof";
     h.receive({ type: "loadDocument", requestID: "load-table-links", documentID, revision: 0, text: raw });
     const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
     editor.focus();
-    h.dom.window.getSelection()!.collapse(editor.querySelector("td:last-child")!.firstChild!, 1);
+    const verifyTarget = () => {
+      if (!selector) {
+        expect(editor.querySelector("td a")).toBeNull();
+        return;
+      }
+      const resources = editor.querySelectorAll<HTMLElement>(selector);
+      expect(resources).toHaveLength(count);
+      for (const resource of resources) {
+        expect(resource.getAttribute("href") ?? resource.dataset.imageHref).toBe(target);
+        if (target === "/target" && selector === "td a") expect(resource.getAttribute("title")).toBe("题名");
+      }
+    };
+    verifyTarget();
+    const text = editor.querySelector("td:last-child")!.firstChild!;
+    h.dom.window.getSelection()!.setBaseAndExtent(text, 1, text, 0);
     h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
     h.receive({ type: "queryState", requestID: "table-links-state", verifyTables: true });
     const basis = h.sent.find(message => message.requestID === "table-links-state")!.state!;
     expect(basis.availableCommands).toContain("tableAlignRight");
     const whole = prove.mock.calls.filter(([transaction]) => transaction.before.childCount > 1).length;
-    if (dependsOnReference) expect(whole).toBeGreaterThan(1);
-    else expect(whole).toBe(1);
+    expect(whole).toBe(1);
     h.receive({ type: "executeCommand", requestID: "table-links-align", documentID, revision: 0,
       command: "tableAlignRight", selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead });
     h.receive({ type: "createSnapshot", requestID: "table-links-snapshot", documentID, revision: 1 });
     expect(h.sent.find(message => message.requestID === "table-links-snapshot")).toMatchObject({
-      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"),
+      type: "snapshotReady", text: raw.replace("| --- | --- |", "| --- | ---: |"), revision: 1,
+    });
+    verifyTarget();
+    h.receive({ type: "executeCommand", requestID: "table-links-undo", documentID, revision: 1, command: "undo" });
+    h.receive({ type: "queryState", requestID: "table-links-undone-state" });
+    expect(h.sent.find(message => message.requestID === "table-links-undone-state")!.state).toMatchObject({
+      revision: 2, canUndo: false, canRedo: true, selectionAnchor: basis.selectionAnchor, selectionHead: basis.selectionHead,
+    });
+    h.receive({ type: "createSnapshot", requestID: "table-links-undone", documentID, revision: 2 });
+    expect(h.sent.find(message => message.requestID === "table-links-undone")).toMatchObject({
+      type: "snapshotReady", text: raw, revision: 2,
     });
   } finally {
     prove.mockRestore();

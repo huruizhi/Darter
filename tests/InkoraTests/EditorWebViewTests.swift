@@ -1433,11 +1433,14 @@ final class EditorWebViewTests: XCTestCase {
     let paragraph = String(repeating: "中文原文编辑格式", count: 4) + "\r\n\r\n"
     let regular = "\n\n| 列甲 | 列乙 |\n| --- | --- |\n| 中文 | 二 |\n"
     let brackets = regular.replacingOccurrences(of: "中文", with: "`[一]`")
+    let reference = regular.replacingOccurrences(of: "中文", with: "[一][review-target]")
+    let definition = "[review-target]: /review-only\n\n"
     let large = String(repeating: sample + "\n", count: 3)
     let samples = [
       ("regular", String(repeating: paragraph, count: 3700), regular),
       ("regular", sample, regular), ("regular", large, regular),
       ("brackets", sample, brackets), ("brackets", large, brackets),
+      ("reference", definition + sample, reference), ("reference", definition + large, reference),
     ]
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
@@ -1446,9 +1449,18 @@ final class EditorWebViewTests: XCTestCase {
     let table = try XCTUnwrap(insert.item(withTitle: "表格")?.submenu)
     let align = try XCTUnwrap(table.item(withTitle: "右对齐"))
     let action = try XCTUnwrap(align.action)
-    for (variant, body, suffix) in samples {
+    let filter = environment["INKORA_TABLE_MENU_PROBE_CASE"]
+    let selected = samples.filter { filter == nil || filter == $0.0 }
+    XCTAssertFalse(selected.isEmpty)
+    let referenceHref =
+      "Array.from(document.querySelectorAll('#editor table')).at(-1).querySelector('td a').getAttribute('href')"
+    for (variant, body, suffix) in selected {
       let raw = body + suffix
       let (document, controller, web) = try await loadedEditor(initialText: raw)
+      if variant == "reference" {
+        let href = try await web.evaluateJavaScript(referenceHref)
+        XCTAssertEqual(href as? String, "/review-only")
+      }
       func select(_ column: String) async throws {
         _ = try await web.evaluateJavaScript(
           """
@@ -1456,7 +1468,7 @@ final class EditorWebViewTests: XCTestCase {
             document.querySelector('#editor').focus();
             const table = Array.from(document.querySelectorAll('#editor table')).at(-1);
             const cell = table.querySelector('td:\(column)');
-            getSelection().collapse((cell.querySelector('code') ?? cell).firstChild, 1);
+            getSelection().collapse((cell.querySelector('code, a') ?? cell).firstChild, 1);
             document.dispatchEvent(new Event('selectionchange'));
           })()
           """)
@@ -1486,6 +1498,10 @@ final class EditorWebViewTests: XCTestCase {
         }
         let submitted = start.duration(to: .now)
         XCTAssertEqual(document.bridgeRevision, 1)
+        if variant == "reference" {
+          let href = try await web.evaluateJavaScript(referenceHref)
+          XCTAssertEqual(href as? String, "/review-only")
+        }
         let column =
           "Array.from(document.querySelectorAll('#editor table')).at(-1).querySelector('th').style.textAlign"
         _ = try await waitForJavaScriptValue(in: web, script: column) { $0 as? String == "right" }

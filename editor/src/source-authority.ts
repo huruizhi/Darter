@@ -18,6 +18,7 @@ import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
 import type { TableCommandMeta } from "./table-commands";
+import type { EffectiveReferences } from "./reference-context";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -105,7 +106,7 @@ function baseLedger(raw: string, parsed: ReturnType<typeof parse>): SourceLedger
   if (direct.ok) return direct.ledger;
   const shadow = semanticWhitespaceShadow(raw);
   if (!shadow.removed.length) throw Error(`投影账本失败：${direct.reason}`);
-  const shadowParsed = parse(shadow.shadow);
+  const shadowParsed = parse(shadow.shadow, undefined, parsed.tokenEvidence.inheritedReferences);
   if (!shadowParsed.doc.eq(parsed.doc)) throw Error(`投影账本失败：${direct.reason}`);
   const fallback = buildSourceLedger(shadow.shadow, shadowParsed.doc, shadowParsed.ranges, shadowParsed.tokenEvidence);
   if (!fallback.ok) throw Error(`投影账本失败：${fallback.reason}`);
@@ -771,6 +772,7 @@ export class SourceAuthoritySession {
   private compositionStartRaw: string | undefined;
   private compositionGroup: CompositionGroup | null = null;
   private readonly options: EditorStateOptions;
+  private readonly inheritedReferences?: EffectiveReferences;
   private preferredEol: '\r\n' | '\n';
   private managedImageOwners = new Map<string, string>();
   private sourceCommit: SourceCommit | null = null;
@@ -794,8 +796,10 @@ export class SourceAuthoritySession {
     raw: string,
     options: EditorStateOptions = {},
     selection: RawSelection = { anchor: 0, head: 0, affinity: 'right' },
+    inheritedReferences?: EffectiveReferences,
   ) {
     this.options = options;
+    this.inheritedReferences = inheritedReferences;
     this.preferredEol = raw.match(/\r\n|\n/)?.[0] === '\r\n' ? '\r\n' : '\n';
     const parsed = this.parseSource(raw);
     this.currentRaw = raw;
@@ -954,7 +958,7 @@ export class SourceAuthoritySession {
   private parseSource(raw: string): ReturnType<typeof parse> {
     const marker = this.pendingMathFence;
     if (this.parsedSourceCache?.raw === raw && this.parsedSourceCache.marker === marker) return this.parsedSourceCache.parsed;
-    const parsed = parse(raw, marker);
+    const parsed = parse(raw, marker, this.inheritedReferences);
     this.parsedSourceCache = { raw, marker, parsed };
     return parsed;
   }
@@ -1660,8 +1664,8 @@ export class SourceAuthoritySession {
     if ((!first && !/(?:\r\n|\n){2}$/.test(prefix)) ||
         (range.end + eol.length !== raw.length && !/^(?:\r\n|\n){2}/.test(suffix))) return full;
 
-    // 保留末行自己的换行。引用到表外定义时，独立解析的表格投影
-    // 会与当前文档不同，由下方的整篇证明处理。
+    // 局部表格保留末行自己的换行。引用使用整篇解析已决定的值，
+    // 表外定义的原文范围仍由整篇账本持有。
     const tableRaw = raw.slice(range.start, range.end) + eol;
     const anchors: ProjectionAnchor[] = [];
     for (const anchor of this.projection.anchors) {
@@ -1673,9 +1677,9 @@ export class SourceAuthoritySession {
     const { anchor, head, affinity } = this.rawSelection;
     const local = new SourceAuthoritySession(tableRaw, {}, {
       anchor: anchor - range.start, head: head - range.start, affinity,
-    });
+    }, this.parseSource(raw).effectiveReferences);
     const isolated = local.state.doc.firstChild;
-    if (local.state.doc.childCount !== 1 || !isolated?.eq(before) ||
+    if (local.state.doc.childCount !== 1 || !isolated?.eq(before) || local.parseSource(tableRaw).tokenEvidence.references.length ||
         local.state.selection.anchor !== state.selection.anchor - tablePos ||
         local.state.selection.head !== state.selection.head - tablePos) return full;
     local.projection = { ...local.projection, anchors: dedupeAnchors([...local.projection.anchors, ...anchors]) };
@@ -1698,7 +1702,8 @@ export class SourceAuthoritySession {
       const proved = local.provenDocumentChange(candidate);
       // 前面存在其他块时，缩进表头可能被前面的列表接管。即使
       // 该候选独立解析为表格，也需要在完整上下文重新核对。
-      if (proved && (first || !/^[\t ]/.test(proved.currentRaw))) return true;
+      if (proved && (first || !/^[\t ]/.test(proved.currentRaw)) &&
+          !proved.parseSource(proved.currentRaw).tokenEvidence.references.length) return true;
       return full(transaction);
     };
   }
@@ -1719,7 +1724,7 @@ export class SourceAuthoritySession {
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
     if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
-    const trial = new SourceAuthoritySession('', this.options);
+    const trial = new SourceAuthoritySession('', this.options, undefined, this.inheritedReferences);
     trial.restore(this.snapshot());
     trial.epoch = this.epoch;
     trial.version = this.version;
