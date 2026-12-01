@@ -25,6 +25,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
     addEditorAction("数学公式块…", .insertMathBlock, to: insertMenu, modifiers: [])
+    addEditorAction("水平分隔线", .insertHorizontalRule, to: insertMenu, modifiers: [])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
     insertItem.submenu = insertMenu
     insertMenu.delegate = self
@@ -154,7 +155,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
   ) {
     controller.refreshEditorCommands(
       verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu,
-      verifyMathBlock: menu === insertMenu
+      verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu
     ) { [weak menu] in
       menu?.update()
       completion()

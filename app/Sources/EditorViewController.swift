@@ -166,7 +166,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge.loadDocument(
         documentID: document.bridgeDocumentID,
         revision: document.bridgeRevision,
-        text: document.text, blockMathEditingAllowed: hasWritableMathDocument
+        text: document.text, blockMathEditingAllowed: hasWritableDocument
       )
     }
 
@@ -254,7 +254,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     bridge?.loadDocument(
       documentID: document.bridgeDocumentID, revision: document.bridgeRevision, text: document.text,
-      blockMathEditingAllowed: hasWritableMathDocument)
+      blockMathEditingAllowed: hasWritableDocument)
     documentEpoch = assetBroker.beginDocument(documentID: document.bridgeDocumentID)
     if let webView { presentEditor(webView) }
     NSApplication.shared.mainMenu?.update()
@@ -274,7 +274,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let document, editorState?.documentID == document.bridgeDocumentID,
       bridge?.canPresentDocument == true
     else { return }
-    bridge?.updateBlockMathEditingAllowed(hasWritableMathDocument)
+    bridge?.updateBlockMathEditingAllowed(hasWritableDocument)
     bridge?.presentDocument(title: document.displayName)
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil
@@ -442,7 +442,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
-    if command == .insertMathBlock, !hasWritableMathDocument { return false }
+    if command.requiresWritableBlockInsertion, !hasWritableDocument { return false }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
@@ -450,7 +450,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
   }
 
-  private var hasWritableMathDocument: Bool {
+  private var hasWritableDocument: Bool {
     guard let state = document?.fileState else { return false }
     return state == .current || state == .moved
   }
@@ -470,6 +470,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func refreshEditorCommands(
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
+    verifyHorizontalRule: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -477,7 +478,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     bridge.requestState(
-      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock
+      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
+      verifyHorizontalRule: verifyHorizontalRule
     ) { _ in
       completion()
     }
@@ -496,8 +498,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
-    let verifyMathBlock = command == .insertMathBlock
-    let bindsMenuOrigin = command.isTableOperation || verifyMathBlock
+    let bindsMenuOrigin = command.isTableOperation || command.requiresWritableBlockInsertion
     if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     if bindsMenuOrigin {
@@ -508,7 +509,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // Cached menu validation is advisory. Revalidate on the same loaded document
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
-    bridge?.requestState(verifyTables: command.isTableOperation, verifyMathBlock: verifyMathBlock) {
+    bridge?.requestState(
+      verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
+      verifyHorizontalRule: command == .insertHorizontalRule
+    ) {
       [weak self] result in
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
@@ -531,7 +535,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
-            if command == .insertMathBlock, !self.hasWritableMathDocument { return false }
+            if command.requiresWritableBlockInsertion, !self.hasWritableDocument { return false }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {

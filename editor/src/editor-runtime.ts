@@ -155,7 +155,7 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
-  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[];
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   applyVisualTableCommand(command: TableMenuCommand): boolean;
@@ -791,13 +791,33 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return range;
   }
 
-  availableVisualInsertions(verifyMathBlock: boolean): VisualInsertionCommand[] {
+  private provenHorizontalRule?: {
+    state: EditorState; version: number; selection: RawSelection;
+    plan: ReturnType<SourceAuthoritySession["captureHorizontalRuleInsertion"]>;
+  };
+
+  private horizontalRulePlan(view: EditorView, verify: boolean) {
+    // The native permission update carries the document's write access.
+    if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
+    const { state } = view;
+    const { version, rawSelection } = this.session;
+    const previous = this.provenHorizontalRule;
+    if (previous?.state === state && previous.version === version &&
+        previous.selection === rawSelection) return previous.plan;
+    if (!verify) return;
+    const plan = this.session.captureHorizontalRuleInsertion();
+    this.provenHorizontalRule = { state, version, selection: rawSelection, plan };
+    return plan;
+  }
+
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
     if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
+    if (this.horizontalRulePlan(view, verifyHorizontalRule)) commands.push("insertHorizontalRule");
     return commands;
   }
 
@@ -809,6 +829,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (command === "insertMathBlock") {
       const range = this.mathInsertionTarget(view, true);
       return !!range && this.openBlockMath(range);
+    }
+    if (command === "insertHorizontalRule") {
+      const plan = this.horizontalRulePlan(view, true);
+      if (!plan || !this.session.applyHorizontalRuleInsertion(plan)) return false;
+      this.provenHorizontalRule = undefined;
+      view.updateState(this.session.state);
+      this.notifyChange("document");
+      return true;
     }
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }

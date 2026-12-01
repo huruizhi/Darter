@@ -34,7 +34,7 @@ enum BridgeEditorCommand: String, Codable {
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
-  case insertLink, insertCodeBlock, insertMathBlock
+  case insertLink, insertCodeBlock, insertMathBlock, insertHorizontalRule
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone, tableDelete
@@ -46,8 +46,12 @@ enum BridgeEditorCommand: String, Codable {
   var isHistory: Bool { self == .undo || self == .redo }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
-    self == .insertLink || self == .insertCodeBlock || self == .insertMathBlock || isVisualFormat
-      || isTableOperation
+    self == .insertLink || self == .insertCodeBlock || requiresWritableBlockInsertion
+      || isVisualFormat || isTableOperation
+  }
+
+  var requiresWritableBlockInsertion: Bool {
+    self == .insertMathBlock || self == .insertHorizontalRule
   }
 
   var isTableOperation: Bool {
@@ -205,6 +209,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyFormats: Bool?
   let verifyTables: Bool?
   let verifyMathBlock: Bool?
+  let verifyHorizontalRule: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
   let imageDescriptorsOnly: Bool?
@@ -232,7 +237,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
-    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
+    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
+    blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
     authorizeBlockMathSaveAs: Bool? = nil
@@ -260,6 +266,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyFormats = verifyFormats
     self.verifyTables = verifyTables
     self.verifyMathBlock = verifyMathBlock
+    self.verifyHorizontalRule = verifyHorizontalRule
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
     self.imageDescriptorsOnly = imageDescriptorsOnly
@@ -381,7 +388,7 @@ struct BridgeNativeCommand: Codable, Equatable {
 
   static func queryState(
     requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
-    verifyTables: Bool = false, verifyMathBlock: Bool = false
+    verifyTables: Bool = false, verifyMathBlock: Bool = false, verifyHorizontalRule: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -402,7 +409,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       observeCommands: observeCommands ? true : nil,
       verifyFormats: verifyFormats ? true : nil,
       verifyTables: verifyTables ? true : nil,
-      verifyMathBlock: verifyMathBlock ? true : nil
+      verifyMathBlock: verifyMathBlock ? true : nil,
+      verifyHorizontalRule: verifyHorizontalRule ? true : nil
     )
   }
 
