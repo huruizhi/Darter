@@ -417,18 +417,23 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
   }
 
-  func confirmSaved(_ snapshot: BridgeSnapshot, completion: ((Bool) -> Void)? = nil) {
+  func confirmSaved(_ snapshot: BridgeSnapshot) {
+    guard let bridge else { return }
+    bridge.confirmSaved(snapshot)
+    refreshImageDescriptors(using: snapshot)
+    publishDocumentPresentation()
+  }
+
+  func confirmFormulaCopy(
+    _ snapshot: BridgeSnapshot, verifyWrittenCopy: @escaping () -> Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
     guard let bridge else {
-      completion?(false)
+      completion(false)
       return
     }
-    if let completion {
-      bridge.confirmSaved(snapshot, completion: completion)
-    } else {
-      bridge.confirmSaved(snapshot)
-      refreshImageDescriptors(using: snapshot)
-    }
-    publishDocumentPresentation()
+    bridge.confirmFormulaCopy(
+      snapshot, verifyWrittenCopy: verifyWrittenCopy, completion: completion)
   }
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {

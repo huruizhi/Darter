@@ -37,9 +37,41 @@ enum InkoraDocumentError: LocalizedError {
 
 private struct UnadoptedFormulaCopy: LocalizedError {
   let destination: URL
+  var destinationChanged = false
 
   var errorDescription: String? {
-    "已写入副本「\(destination.lastPathComponent)」。当前编辑会话已变化，仍在原文件中。"
+    if destinationChanged {
+      return "副本「\(destination.lastPathComponent)」在另存期间被移除或修改。当前草稿仍在原文件中。"
+    }
+    return "已写入副本「\(destination.lastPathComponent)」。当前编辑会话已变化，仍在原文件中。"
+  }
+}
+
+private struct WrittenFormulaCopy: Equatable {
+  private struct Identity: Equatable {
+    let volume: UInt64
+    let file: UInt64
+
+    init(url: URL) throws {
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      guard attributes[.type] as? FileAttributeType == .typeRegular,
+        let volume = attributes[.systemNumber] as? NSNumber,
+        let file = attributes[.systemFileNumber] as? NSNumber
+      else { throw DocumentFileState.externalChange }
+      self.volume = volume.uint64Value
+      self.file = file.uint64Value
+    }
+  }
+
+  let disk: DocumentDiskVersion
+  private let identity: Identity
+
+  init(url: URL) throws {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    identity = try Identity(url: url)
+    disk = try DocumentDiskVersion(url: url)
+    guard try Identity(url: url) == identity else { throw DocumentFileState.externalChange }
   }
 }
 
@@ -883,16 +915,27 @@ final class InkoraDocument: NSDocument {
   }
 
   private func adoptFormulaCopy(_ snapshot: BridgeSnapshot, for save: PendingSave) {
-    let unadopted = UnadoptedFormulaCopy(destination: save.url)
+    var unadopted = UnadoptedFormulaCopy(destination: save.url)
     guard snapshot.documentID == bridgeDocumentID,
-      let controller = editorViewController, controller.document === self,
-      let committed = try? DocumentDiskVersion(url: save.url),
-      committed.data == encodedDocumentData(snapshot.text)
+      let controller = editorViewController, controller.document === self
     else {
       finishCurrentSave(unadopted)
       return
     }
-    controller.confirmSaved(snapshot) { [weak self] accepted in
+    guard let committed = try? WrittenFormulaCopy(url: save.url),
+      committed.disk.data == encodedDocumentData(snapshot.text)
+    else {
+      unadopted.destinationChanged = true
+      finishCurrentSave(unadopted)
+      return
+    }
+    let verifyWrittenCopy = {
+      let matches = (try? WrittenFormulaCopy(url: save.url)) == committed
+      unadopted.destinationChanged = !matches
+      return matches
+    }
+    controller.confirmFormulaCopy(snapshot, verifyWrittenCopy: verifyWrittenCopy) {
+      [weak self] accepted in
       guard let self else { return }
       guard accepted, snapshot.documentID == self.bridgeDocumentID,
         self.editorViewController === controller, controller.document === self
@@ -902,14 +945,17 @@ final class InkoraDocument: NSDocument {
       }
       self.fileURL = save.url
       self.fileType = save.typeName
-      self.fileModificationDate = committed.modified
+      self.fileModificationDate = committed.disk.modified
       self.textStorage.set(snapshot.text)
-      self.finishSavedDocument(snapshot, for: save)
+      self.finishSavedDocument(snapshot, for: save, verifiedDiskVersion: committed.disk)
       controller.refreshImageDescriptors()
     }
   }
 
-  private func finishSavedDocument(_ snapshot: BridgeSnapshot, for save: PendingSave) {
+  private func finishSavedDocument(
+    _ snapshot: BridgeSnapshot, for save: PendingSave,
+    verifiedDiskVersion: DocumentDiskVersion? = nil
+  ) {
     if let session = localImageSession {
       if let plan = preparedImageSave?.managedPlan {
         try? session.confirmMarkdownCommit(plan)
@@ -929,7 +975,9 @@ final class InkoraDocument: NSDocument {
     recoveredUnsaved = false
     retireRecovery()
     missingOriginal = false
-    if let committed = try? DocumentDiskVersion(url: save.url),
+    if let verifiedDiskVersion {
+      diskVersion = verifiedDiskVersion
+    } else if let committed = try? DocumentDiskVersion(url: save.url),
       committed.data == encodedDocumentData(snapshot.text)
     {
       diskVersion = committed

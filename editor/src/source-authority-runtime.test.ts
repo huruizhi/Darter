@@ -362,6 +362,44 @@ describe("production source authority runtime", () => {
     expect(session.status.dirty).toBe(false);
   });
 
+  it.each([
+    ["引用式", "![图][asset]\r\n\r\n[asset]: <OLD> '引用标题'", "![图][asset]\r\n\r\n[asset]: <NEW> '引用标题'"],
+    ["共享引用式", "![图][asset] [下载][asset]\r\n\r\n[asset]: <OLD>", "![图][asset] [下载][asset]\r\n\r\n[asset]: <NEW>"],
+    ["尖括号", "![图](<OLD> '行内标题')", "![图](<NEW> '行内标题')"],
+    ["实体地址", "![图](darter-draft&#58;//asset/history)", "![图](NEW)"],
+  ])("公式另存后保留%s图片的旧历史语法与持久路径", (_syntax, historical, migrated) => {
+    const image = {
+      assetID: "history", from: "darter-draft://asset/history", to: "Copy.assets/image.png",
+    };
+    const raw = "\uFEFF$$\r\nx\r\n$$\r\n\r\n";
+    const inline = `![图](${image.from})`;
+    const before = raw + historical.replace("OLD", image.from) + "\r\n";
+    const session = new SourceAuthoritySession(raw + inline + "\r\n");
+    expect(session.beginSource() && session.updateDraft(before) && session.applySource()).toBe(true);
+    expect(session.captureImageOwnership().imageURIs).toEqual([image.from]);
+    expect(session.beginSource() && session.updateDraft(raw + inline + "\r\n") && session.applySource()).toBe(true);
+    const current = raw + `![图](${image.to})\r\n`;
+    const saved = current.replace("\r\nx\r\n", "\r\nx^2\r\n");
+    expect(session.beginSource() && session.updateDraft(saved) && session.applySource([image])).toBe(true);
+    session.markSaved(saved);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.undo()).toBe(true);
+    expect(session.captureImageOwnership()).toEqual({
+      raw: raw + migrated.replace("NEW", image.to) + "\r\n", imageURIs: [image.to],
+    });
+    expect(session.saveEligible).toBe(true);
+    expect(session.undo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(raw + migrated.replace("NEW", image.to) + "\r\n");
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(current);
+    expect(session.redo()).toBe(true);
+    expect(session.currentRaw).toBe(saved);
+    expect(session.status.dirty).toBe(false);
+  });
+
   it("refreshes image capabilities and layered placeholders without changing document state", () => {
     const raw = "![本地](./doc.assets/a.png) ![外部](https://example.test/a.png)\n";
     const { runtime, session, dom } = createRuntime(raw);

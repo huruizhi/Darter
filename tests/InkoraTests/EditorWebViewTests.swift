@@ -1733,6 +1733,114 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeMathSaveAsRejectsChangedCopyBeforeAdopting() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let input = directory.appendingPathComponent("Original.md")
+    let raw = "正文\n\n$$\nx\n$$\n"
+    let expected = "正文\n\n$$\nx^2\n$$\n"
+    let type = "net.daringfireball.markdown"
+    try Data(raw.utf8).write(to: input)
+    let document = InkoraDocument()
+    defer { document.close() }
+    try document.read(from: input, ofType: type)
+    document.fileURL = input
+    document.fileType = type
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    _ = try await web.evaluateJavaScript(
+      """
+      const receive = window.darter.receive;
+      window.darter.receive = serialized => {
+        const command = JSON.parse(serialized);
+        if (window.holdNextCopyReceipt && command.type === 'markSaved' && command.blockMathSaveAsReceipt) {
+          window.heldCopyReceipt = serialized;
+          window.holdNextCopyReceipt = false;
+        } else receive(serialized);
+      };
+      document.querySelector('button[aria-label="编辑块公式"]').click();
+      document.activeElement.value = 'x^2';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    let mutations: [(String, (URL) throws -> Data?)] = [
+      (
+        "deleted",
+        { url in
+          try FileManager.default.removeItem(at: url)
+          return nil
+        }
+      ),
+      (
+        "edited",
+        { url in
+          let bytes = Data("外部内容".utf8)
+          try bytes.write(to: url)
+          return bytes
+        }
+      ),
+      (
+        "replaced",
+        { url in
+          let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
+          let bytes = try Data(contentsOf: url)
+          try bytes.write(to: url, options: .atomic)
+          try FileManager.default.setAttributes(
+            [.modificationDate: try XCTUnwrap(values.contentModificationDate)],
+            ofItemAtPath: url.path)
+          return bytes
+        }
+      ),
+    ]
+    for (name, mutate) in mutations {
+      let output = directory.appendingPathComponent("\(name).md")
+      _ = try await web.evaluateJavaScript(
+        "window.holdNextCopyReceipt = true; delete window.heldCopyReceipt; true")
+      let completed = expectation(description: "settled \(name) receipt")
+      var saveError: Error?
+      document.save(to: output, ofType: type, for: .saveAsOperation) { error in
+        saveError = error
+        completed.fulfill()
+      }
+      _ = try await waitForJavaScriptValue(in: web, script: "!!window.heldCopyReceipt") {
+        $0 as? Bool == true
+      }
+      XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
+      let remainingBytes = try mutate(output)
+      _ = try await web.evaluateJavaScript("window.darter.receive(window.heldCopyReceipt); true")
+      await fulfillment(of: [completed], timeout: 5)
+      XCTAssertNotNil(saveError, name)
+      XCTAssertEqual(document.fileURL, input, name)
+      XCTAssertEqual(document.bridgeRevision, 0, name)
+      let draft = try await web.evaluateJavaScript(
+        "document.activeElement.matches('.block-math-editor textarea') && document.activeElement.value"
+      )
+      XCTAssertEqual(draft as? String, "x^2", name)
+      XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+      XCTAssertEqual(try? Data(contentsOf: output), remainingBytes, name)
+      guard saveError != nil, document.fileURL == input, draft as? String == "x^2" else { return }
+    }
+    _ = try await web.evaluateJavaScript(
+      "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))"
+    )
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertFalse(document.isDocumentEdited)
+    let ordinaryError: Error? = await withCheckedContinuation { continuation in
+      document.save(to: input, ofType: type, for: .saveOperation) {
+        continuation.resume(returning: $0)
+      }
+    }
+    XCTAssertNil(ordinaryError)
+    XCTAssertEqual(try Data(contentsOf: input), Data(raw.utf8))
+  }
+
+  @MainActor
   func testNativeMathSaveAsPreservesManagedAndRelativeImageOwnership() async throws {
     try await verifyMathSaveAsImages(collides: false)
   }
@@ -1743,7 +1851,13 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
-  private func verifyMathSaveAsImages(collides: Bool) async throws {
+  func testNativeMathSaveAsAllocatesAroundMigratedImageDirectory() async throws {
+    try await verifyMathSaveAsImages(collides: true, directoryCollision: true)
+  }
+
+  @MainActor
+  private func verifyMathSaveAsImages(collides: Bool, directoryCollision: Bool = false) async throws
+  {
     let png = Data(
       base64Encoded:
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -1762,7 +1876,10 @@ final class EditorWebViewTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     let input = source.appendingPathComponent("Original.md")
     let output = target.appendingPathComponent("Copy.md")
-    let existingURI = collides ? "Copy.assets/managed.png" : "relative.png"
+    let existingURI =
+      if directoryCollision { "Copy.assets/managed.png/nested.png" } else {
+        collides ? "Copy.assets/managed.png" : "relative.png"
+      }
     let managedURI = collides ? "Copy.assets/managed-2.png" : "Copy.assets/managed.png"
     let originalImage = source.appendingPathComponent(existingURI)
     let migratedImage = target.appendingPathComponent(existingURI)

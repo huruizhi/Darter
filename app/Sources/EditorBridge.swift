@@ -351,56 +351,71 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
       imageOwnership: imageOwnership, imageRewrites: imageRewrites)
   }
 
-  func confirmSaved(_ snapshot: BridgeSnapshot, completion: ((Bool) -> Void)? = nil) {
-    if let receipt = snapshot.blockMathSaveAsReceipt {
-      guard receipt.loadRequestID == acceptedLoadRequestID,
-        snapshot.documentID == revisionTracker.documentID,
-        snapshot.revision == revisionTracker.latestRevision
-      else {
-        completion?(false)
-        return
-      }
+  func confirmSaved(_ snapshot: BridgeSnapshot) {
+    sendImmediately(
+      .markSaved(
+        requestID: UUID().uuidString, documentID: snapshot.documentID,
+        revision: snapshot.revision, text: snapshot.text)
+    ) { [weak self] error in
+      if let error { self?.becomeUnavailable(error) }
     }
-    let requestID = UUID().uuidString
-    if let completion {
-      guard pendingFormulaSaveConfirmationID == nil else {
+  }
+
+  func confirmFormulaCopy(
+    _ snapshot: BridgeSnapshot, verifyWrittenCopy: @escaping () -> Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
+    sendFormulaSaveConfirmation(snapshot, verifyOnly: true) { [weak self] verified in
+      guard let self, verified, verifyWrittenCopy() else {
         completion(false)
         return
       }
-      pendingFormulaSaveConfirmationID = requestID
-      // WebKit can still apply this write after a local request timer expires.
-      // Keep its callback until the receipt, evaluation failure or load change.
-      stateRequests[requestID] = { [weak self] result in
-        self?.pendingFormulaSaveConfirmationID = nil
-        guard let self, case .success(let state) = result,
-          snapshot.blockMathSaveAsReceipt?.loadRequestID == self.acceptedLoadRequestID,
-          state.documentID == snapshot.documentID,
-          self.revisionTracker.documentID == state.documentID,
-          state.revision == snapshot.revision + 1,
-          self.revisionTracker.latestRevision == state.revision
-        else {
-          completion(false)
-          return
-        }
+      self.sendFormulaSaveConfirmation(snapshot, verifyOnly: false, completion: completion)
+    }
+  }
+
+  private func sendFormulaSaveConfirmation(
+    _ snapshot: BridgeSnapshot, verifyOnly: Bool, completion: @escaping (Bool) -> Void
+  ) {
+    guard let receipt = snapshot.blockMathSaveAsReceipt,
+      receipt.loadRequestID == acceptedLoadRequestID,
+      snapshot.documentID == revisionTracker.documentID,
+      snapshot.revision == revisionTracker.latestRevision,
+      pendingFormulaSaveConfirmationID == nil
+    else {
+      completion(false)
+      return
+    }
+    let requestID = UUID().uuidString
+    pendingFormulaSaveConfirmationID = requestID
+    // A delayed WebKit command can still execute. The response or a load
+    // lifecycle failure ends this confirmation.
+    stateRequests[requestID] = { [weak self] result in
+      self?.pendingFormulaSaveConfirmationID = nil
+      guard let self, case .success(let state) = result,
+        receipt.loadRequestID == self.acceptedLoadRequestID,
+        state.documentID == snapshot.documentID,
+        self.revisionTracker.documentID == state.documentID,
+        state.revision == snapshot.revision + (verifyOnly ? 0 : 1),
+        self.revisionTracker.latestRevision == state.revision
+      else {
+        completion(false)
+        return
+      }
+      if !verifyOnly {
         self.currentDocument = LoadedDocument(
           documentID: state.documentID, revision: state.revision, text: snapshot.text)
-        completion(true)
       }
+      completion(true)
     }
     sendImmediately(
       .markSaved(
-        requestID: requestID,
-        documentID: snapshot.documentID,
-        revision: snapshot.revision,
-        text: snapshot.text, blockMathSaveAsReceipt: snapshot.blockMathSaveAsReceipt,
-        rewrites: snapshot.imageRewrites
-      )
+        requestID: requestID, documentID: snapshot.documentID, revision: snapshot.revision,
+        text: snapshot.text, blockMathSaveAsReceipt: receipt, rewrites: snapshot.imageRewrites,
+        verifyBlockMathSaveAs: verifyOnly ? true : nil)
     ) { [weak self] error in
-      guard let self, let error else { return }
-      if completion != nil {
-        self.stateRequests.removeValue(forKey: requestID)?(.failure(error))
-      } else {
-        self.becomeUnavailable(error)
+      if let error {
+        self?.stateRequests.removeValue(forKey: requestID)?(.failure(error))
       }
     }
   }

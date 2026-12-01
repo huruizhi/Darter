@@ -208,6 +208,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
+  let verifyBlockMathSaveAs: Bool?
 
   init(
     protocolVersion: Int,
@@ -231,7 +232,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil,
-    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil
+    blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.type = type
@@ -259,6 +260,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt
+    self.verifyBlockMathSaveAs = verifyBlockMathSaveAs
   }
 
   static func loadDocument(
@@ -319,7 +321,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     revision: Int,
     text: String,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
-    rewrites: [BridgeImageRewrite]? = nil
+    rewrites: [BridgeImageRewrite]? = nil,
+    verifyBlockMathSaveAs: Bool? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -337,7 +340,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: nil,
       descriptors: nil,
       rewrites: rewrites,
-      blockMathSaveAsReceipt: blockMathSaveAsReceipt
+      blockMathSaveAsReceipt: blockMathSaveAsReceipt,
+      verifyBlockMathSaveAs: verifyBlockMathSaveAs
     )
   }
 
@@ -512,7 +516,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     case .markSaved:
       try validateDocumentRevision()
       try blockMathSaveAsReceipt?.validate()
-      if rewrites != nil && blockMathSaveAsReceipt == nil {
+      if (rewrites != nil || verifyBlockMathSaveAs != nil) && blockMathSaveAsReceipt == nil {
         throw BridgeProtocolValidationError.missingField("blockMathSaveAsReceipt")
       }
       guard text != nil else { throw BridgeProtocolValidationError.missingField("text") }

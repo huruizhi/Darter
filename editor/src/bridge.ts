@@ -143,6 +143,7 @@ export type NativeCommand = PresentationCommand
       revision: number;
       text: string;
       blockMathSaveAsReceipt?: BlockMathSaveAsReceipt;
+      verifyBlockMathSaveAs?: boolean;
       rewrites?: Array<{ assetID: string; from: string; to: string }>;
     }
   | {
@@ -315,6 +316,10 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
           imageOwnership: requireImageOwnership(value.imageOwnership) } : {}),
       };
     case "markSaved":
+      if (value.verifyBlockMathSaveAs !== undefined &&
+          (typeof value.verifyBlockMathSaveAs !== "boolean" || value.blockMathSaveAsReceipt === undefined)) {
+        throw new Error("Invalid formula Save As verification");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "markSaved",
@@ -324,6 +329,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         text: requireString(value, "text", true),
         ...(value.blockMathSaveAsReceipt !== undefined
           ? { blockMathSaveAsReceipt: requireBlockMathSaveAsReceipt(value.blockMathSaveAsReceipt) } : {}),
+        ...(value.verifyBlockMathSaveAs === true ? { verifyBlockMathSaveAs: true } : {}),
         ...(value.rewrites !== undefined ? { rewrites: requireImageRewrites(value.rewrites) } : {}),
       };
     case "executeCommand": {
@@ -574,6 +580,7 @@ export class EditorProtocolSession {
     if (apply?.() === false) {
       return this.error("command_rejected", command.requestID, "Saved formula draft has changed");
     }
+    if (command.verifyBlockMathSaveAs) return this.stateChanged(command.requestID);
     this.state = {
       ...this.state,
       revision: this.state.revision + (receipt ? 1 : 0),

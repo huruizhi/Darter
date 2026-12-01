@@ -454,10 +454,15 @@ final class LocalImageSession {
     let assetsDirectory = try Self.assetsDirectory(
       documentURL: documentURL, authorizedDirectory: authorizedDirectory)
     let directoryPath = assetsDirectory.path.lowercased()
-    let migrationReservedNames = Set(
-      migrationDestinations.compactMap { url in
-        url.deletingLastPathComponent().path.lowercased() == directoryPath
-          ? url.lastPathComponent.lowercased() : nil
+    let migrationReservedNames = try Set(
+      migrationDestinations.compactMap { url -> String? in
+        let path = url.path.lowercased()
+        guard path != directoryPath, !directoryPath.hasPrefix(path + "/") else {
+          throw LocalImageError.targetConflict
+        }
+        let prefix = directoryPath + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        return path.dropFirst(prefix.count).split(separator: "/").first.map(String.init)
       })
     var reservedNames = Set<String>()
     var rewrites: [String: String] = [:]

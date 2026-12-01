@@ -933,6 +933,14 @@ it("公式另存的图片重写使用已接受原文证明，并随写盘回执�
   });
   expect(h.lastRevision()).toBe(0);
   expect(document.activeElement).toBe(area);
+  const verification = { type: "markSaved", requestID: "verify-written-image-and-formula", ...binding,
+    text: candidate.text, blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt,
+    rewrites, verifyBlockMathSaveAs: true };
+  h.receive(verification);
+  expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 0, dirty: false, canUndo: false });
+  h.receive(verification);
+  expect(h.lastRevision()).toBe(0);
+  expect(document.activeElement).toBe(area);
   h.receive({ type: "markSaved", requestID: "reconcile-image-and-formula", ...binding, text: candidate.text,
     blockMathSaveAsReceipt: candidate.blockMathSaveAsReceipt, rewrites });
   expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 1, dirty: false, canUndo: true });

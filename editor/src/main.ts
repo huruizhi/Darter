@@ -1043,6 +1043,11 @@ window.darter = {
                 () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
                 () => {
                   const draft = command.blockMathSaveAsReceipt;
+                  if (draft && command.verifyBlockMathSaveAs) {
+                    const preview = runtime?.prepareBlockMathSaveAs?.(command.rewrites);
+                    return preview?.ok === true && preview.value.raw === command.text &&
+                      preview.value.draftVersion === draft.draftVersion;
+                  }
                   if (draft && !runtime?.commitBlockMathSaveAs?.(command.text, draft.draftVersion, command.rewrites)) return false;
                   runtime?.markSaved(command.text);
                 },
