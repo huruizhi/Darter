@@ -993,7 +993,9 @@ function tableCommandPlan(
     if (meta.rowIndex <= 0) throw Error('不能删除表头行');
     const row = lines[meta.rowIndex + 1];
     if (!row) throw Error('删除行目标已过期');
-    if (row.end > row.contentEnd) patches.push({ from: row.start, to: row.end, insert: '' });
+    // The table range ends at the last row's content, before its physical EOL.
+    const rowEol = row.eol || /^(?:\r\n|\n)/.exec(source.slice(row.contentEnd, row.contentEnd + 2))?.[0];
+    if (rowEol) patches.push({ from: row.start, to: row.contentEnd + rowEol.length, insert: '' });
     else {
       let from = row.start;
       if (from > range.start && source[from - 1] === '\n') {

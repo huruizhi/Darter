@@ -72,6 +72,8 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 `queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。Web 执行时再核对焦点、组合输入和端点。
 
+显式查询可在边界独立、原文与投影一致的顶层表格内预检行列和对齐。跨块依赖或删除整表时预检整篇。执行时仍在当前文档提交同一事务。
+
 `insertImage`仅在能力列表中表示可打开Native文件选择器；Native重新queryState验证同一加载代际后复用既有图片流程，不向Web发送`executeCommand(insertImage)`。实际图片插入仍走`applyImageImport`，不另造DOM点击入口。
 
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。

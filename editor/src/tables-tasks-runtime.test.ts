@@ -463,6 +463,26 @@ describe("tables and tasks production runtime", () => {
     runtime.destroy();
   });
 
+  it.each([
+    ["| A | B |\r\n| --- | --- |\r\n| 一 | 二 |\n\n下文  \r\n", "| A | B |\r\n| --- | --- |\r\n\n下文  \r\n"],
+    ["| A | B |\r\n| --- | --- |\n| 一 | 二 |\r\n\n下文  \r\n", "| A | B |\r\n| --- | --- |\n\n下文  \r\n"],
+    ["| A | B |\n| --- | --- |\n| 留 | 旧 |\r\n| 一 | 二 |\n", "| A | B |\n| --- | --- |\n| 留 | 旧 |\r\n"],
+    ["| A | B |\n| --- | --- |\r\n| 一 | 二 |", "| A | B |\n| --- | --- |"],
+  ])("keeps the surviving row's own newline when deleting the final row", (raw, expected) => {
+    const { dom, parent, runtime, view } = runtimeFor(raw);
+    const selected = textPositionIn(view, "table_cell", node => node.textContent === "二");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, selected + 1, selected)));
+    clickTableCommand(dom, parent, "delete_row");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.status.canUndo).toBe(false);
+    expect(runtime.directedSelection.selectionAnchor - runtime.directedSelection.selectionHead).toBe(1);
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.getText()).toBe(expected);
+    runtime.destroy();
+  });
+
   it("inserts a reachable default two-column table into an empty document", () => {
     const expected = "| 列 1 | 列 2 |\n| --- | --- |\n|  |  |";
     const { parent, runtime } = runtimeFor("");

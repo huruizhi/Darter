@@ -767,6 +767,79 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeDeleteLastTableRowPreservesTheSurvivingLineEndings() async throws {
+    let header = "| A | B |\r\n| --- | --- |"
+    let finalRow = "| 一 | 二 |"
+    let cases = [
+      (header + "\r\n" + finalRow + "\n\n下文  \r\n", header + "\r\n\n下文  \r\n"),
+      (header + "\n" + finalRow + "\r\n\n下文  \r\n", header + "\n\n下文  \r\n"),
+      (
+        "上文\n\n" + header + "\n| 留 | 旧 |\r\n" + finalRow + "\n\n下文  \r\n",
+        "上文\n\n" + header + "\n| 留 | 旧 |\r\n\n下文  \r\n"
+      ),
+      (header + "\r\n" + finalRow, header),
+    ]
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let table = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let remove = try XCTUnwrap(table.item(withTitle: "删除当前行"))
+    let action = try XCTUnwrap(remove.action)
+    for (raw, expected) in cases {
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('#editor').focus();
+        const cell = document.querySelector('#editor tr:last-child td:last-child').firstChild;
+        getSelection().setBaseAndExtent(cell, 1, cell, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+        """)
+      await refreshMenu(table, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(remove))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: remove))
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      let deleted = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(deleted.text.utf8), Data(expected.utf8), deleted.text.debugDescription)
+      XCTAssertEqual(deleted.revision, 1)
+      controller.inkoraUndo(nil)
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      let undone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+      XCTAssertEqual(undone.revision, 2)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      let reverse = try await web.evaluateJavaScript(
+        "getSelection().anchorOffset === 1 && getSelection().focusOffset === 0")
+      XCTAssertEqual(reverse as? Bool, true)
+      controller.inkoraRedo(nil)
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      let redone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(redone.text.utf8), Data(expected.utf8), redone.text.debugDescription)
+      XCTAssertEqual(document.bridgeRevision, 3)
+      if raw.hasPrefix("上文") {
+        for (index, result) in [(0, "新上文"), (1, "新下文")] {
+          _ = try await web.evaluateJavaScript(
+            """
+            (() => {
+              const paragraph = document.querySelectorAll('#editor p')[\(index)];
+              getSelection().collapse(paragraph.firstChild, 0);
+              return document.execCommand('insertText', false, '新');
+            })()
+            """)
+          _ = try await waitForJavaScriptValue(
+            in: web, script: "document.querySelectorAll('#editor p')[\(index)]?.textContent"
+          ) { $0 as? String == result }
+        }
+        let continued = try await requestSnapshot(from: controller)
+        let written = expected.replacingOccurrences(of: "上文", with: "新上文")
+          .replacingOccurrences(of: "下文", with: "新下文")
+        XCTAssertEqual(Data(continued.text.utf8), Data(written.utf8))
+        XCTAssertEqual(continued.revision, 5)
+      }
+    }
+  }
+
+  @MainActor
   func testNativeTableMenuEditsTheLastColumnOfAnUnframedTable() async throws {
     let raw = "A | B\n--- | ---\n一 | 二\n"
     let (document, controller, web) = try await loadedEditor(initialText: raw)
@@ -1291,6 +1364,72 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertFalse(controller.validateUserInterfaceItem(code))
     let snapshot = try await requestSnapshot(from: controller)
     XCTAssertEqual(snapshot.text, document.text)
+  }
+
+  @MainActor
+  func testMeasureTableSubmenuOnProductionSamples() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let path = environment["INKORA_TABLE_MENU_PROBE_DIR"] else {
+      throw XCTSkip("需要仓库生成的性能样本")
+    }
+    let sample = try String(
+      contentsOf: URL(fileURLWithPath: path).appendingPathComponent("large.md"), encoding: .utf8)
+    let paragraph = String(repeating: "中文原文编辑格式", count: 4) + "\r\n\r\n"
+    let suffix = "\n\n| 列甲 | 列乙 |\n| --- | --- |\n| 中文 | 二 |\n"
+    let sizes = [
+      String(repeating: paragraph, count: 3700), sample, String(repeating: sample + "\n", count: 3),
+    ]
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let table = try XCTUnwrap(insert.item(withTitle: "表格")?.submenu)
+    let align = try XCTUnwrap(table.item(withTitle: "右对齐"))
+    let action = try XCTUnwrap(align.action)
+    for body in sizes {
+      let raw = body + suffix
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      func select(_ column: String) async throws {
+        _ = try await web.evaluateJavaScript(
+          """
+          (() => {
+            document.querySelector('#editor').focus();
+            const table = Array.from(document.querySelectorAll('#editor table')).at(-1);
+            getSelection().collapse(table.querySelector('td:\(column)').firstChild, 1);
+            document.dispatchEvent(new Event('selectionchange'));
+          })()
+          """)
+      }
+      func measure(_ label: String, in menu: NSMenu) async -> Bool {
+        let start = ContinuousClock.now
+        await refreshMenu(menu, using: menus, in: controller)
+        let elapsed = start.duration(to: .now)
+        let enabled = controller.validateUserInterfaceItem(align)
+        print("TABLE MENU PERF \(raw.utf8.count) \(label) \(elapsed) enabled=\(enabled)")
+        return enabled
+      }
+      try await select("last-child")
+      _ = await measure("ordinary", in: insert)
+      let cold = await measure("cold", in: table)
+      XCTAssertTrue(cold, "cold \(raw.utf8.count)")
+      let hot = await measure("hot", in: table)
+      XCTAssertTrue(hot, "hot \(raw.utf8.count)")
+      try await select("first-child")
+      let moved = await measure("moved", in: table)
+      XCTAssertTrue(moved, "moved \(raw.utf8.count)")
+      if moved {
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: align))
+        let column =
+          "Array.from(document.querySelectorAll('#editor table')).at(-1).querySelector('th').style.textAlign"
+        _ = try await waitForJavaScriptValue(in: web, script: column) { $0 as? String == "right" }
+        let delta = try await requestSnapshot(from: controller)
+        XCTAssertEqual(delta.revision, 1)
+        XCTAssertEqual(
+          delta.text,
+          body + suffix.replacingOccurrences(of: "| --- | --- |", with: "| ---: | --- |"))
+        XCTAssertEqual(document.bridgeRevision, 1)
+      }
+    }
   }
 
   @MainActor

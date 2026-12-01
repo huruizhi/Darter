@@ -735,10 +735,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (this.provenTableCommands?.state === view.state) return this.provenTableCommands.commands;
     if (!verifySelection) return [];
     const cell = this.visualTableTarget(view);
-    const commands = cell ? TABLE_EDITOR_COMMANDS.filter(command => {
-      const transaction = tableCommandTransaction(view.state, cell.tablePos, TABLE_MENU_COMMANDS[command], cell);
-      return transaction && this.session.provesDocumentChange(transaction);
-    }) : [];
+    const commands: TableMenuCommand[] = [];
+    if (cell) {
+      const { tablePos, rowIndex, columnIndex } = cell;
+      const prove = this.session.tableCommandProof(tablePos);
+      for (const command of TABLE_EDITOR_COMMANDS) {
+        const transaction = tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
+        if (transaction && prove(transaction)) commands.push(command);
+      }
+    }
     this.provenTableCommands = { state: view.state, commands };
     return commands;
   }

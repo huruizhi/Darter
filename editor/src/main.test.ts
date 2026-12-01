@@ -1034,6 +1034,53 @@ it("表格子菜单停用会合并相邻列表的删除动作", async () => {
   });
 });
 
+it("独立表格冷查与换格只做一次整篇证明，热查及普通查询复用当前状态", async () => {
+  const h = await bootMain();
+  const { SourceAuthoritySession } = await import("./source-authority");
+  const prove = vi.spyOn(SourceAuthoritySession.prototype, "provesDocumentChange");
+  try {
+    const prefix = "原文与表格分开。\n\n".repeat(80);
+    const raw = prefix + "| A | B |\r\n| --- | --- |\r\n| 一 | 二 |\n\n下文  \r\n";
+    const documentID = "scoped-table-proof";
+    let serial = 0;
+    const receive = (type: string, fields: Record<string, unknown> = {}) => {
+      const requestID = "scoped-table-" + ++serial;
+      h.receive({ type, documentID, requestID, revision: 0, ...fields });
+      return h.sent.find(message => message.requestID === requestID);
+    };
+    receive("loadDocument", { text: raw });
+    const select = (column: number) => {
+      const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+      editor.focus();
+      h.dom.window.getSelection()!.collapse(editor.querySelectorAll("td")[column].firstChild!, 1);
+      h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+    };
+    const wholeDocumentProofs = () => prove.mock.calls.filter(([transaction]) =>
+      transaction.before.childCount > 1);
+    select(1);
+    receive("queryState", { observeCommands: true });
+    expect(prove).not.toHaveBeenCalled();
+    const cold = receive("queryState", { verifyTables: true })!.state!;
+    expect(cold.availableCommands).toEqual(expect.arrayContaining(["tableAlignRight", "tableDeleteRow", "tableDelete"]));
+    expect(wholeDocumentProofs()).toHaveLength(1);
+    prove.mockClear();
+    receive("queryState", { verifyTables: true });
+    receive("queryState");
+    expect(prove).not.toHaveBeenCalled();
+    select(0);
+    const moved = receive("queryState", { verifyTables: true })!.state!;
+    expect(moved.availableCommands).toContain("tableDeleteRow");
+    expect(wholeDocumentProofs()).toHaveLength(1);
+    receive("executeCommand", { command: "tableDeleteRow",
+      selectionAnchor: moved.selectionAnchor, selectionHead: moved.selectionHead });
+    expect(receive("createSnapshot", { revision: 1 })).toMatchObject({
+      type: "snapshotReady", revision: 1, text: prefix + "| A | B |\r\n| --- | --- |\r\n\n下文  \r\n",
+    });
+  } finally {
+    prove.mockRestore();
+  }
+});
+
 it("显示菜单模式随分栏快捷键、源码命令和编辑器控件同步，保留源码草稿与方向", async () => {
   const h = await bootMain();
   const raw = "# 原题\r\n\r\n正文  \n";

@@ -17,6 +17,7 @@ import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
+import type { TableCommandMeta } from "./table-commands";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -1631,6 +1632,62 @@ export class SourceAuthoritySession {
     if (transaction.docChanged) return this.provesDocumentChange(transaction);
     if (this.draft || !this.saveEligible || transaction.before !== this.state.doc) return false;
     return transaction.storedMarksSet;
+  }
+
+  tableCommandProof(tablePos: number): (transaction: Transaction) => boolean {
+    const full = (transaction: Transaction) => this.provesDocumentChange(transaction);
+    const state = this.state;
+    const before = state.doc.nodeAt(tablePos);
+    const { ranges, parsedDoc } = this.projectionContext();
+    const range = ranges.find(owner => owner.pos === tablePos && owner.kind === 'table');
+    if (!range || before?.type.name !== 'table' || !parsedDoc.eq(state.doc)) return full;
+
+    const raw = this.currentRaw;
+    const prefix = raw.slice(Math.max(0, range.start - 4), range.start);
+    const suffix = raw.slice(range.end, range.end + 4);
+    const eol = /^(?:\r\n|\n)/.exec(suffix)?.[0] ?? '';
+    const first = range.start === (raw.startsWith('\uFEFF') ? 1 : 0);
+    if ((!first && !/(?:\r\n|\n){2}$/.test(prefix)) ||
+        (range.end + eol.length !== raw.length && !/^(?:\r\n|\n){2}/.test(suffix))) return full;
+
+    // 独立顶层表格的行列和对齐补丁始终留在表格原文内。保留末行
+    // 自己的换行，遇到跨块引用语法或删除整表时让整篇规划器核对。
+    const tableRaw = raw.slice(range.start, range.end) + eol;
+    if (tableRaw.includes('[')) return full;
+    const anchors: ProjectionAnchor[] = [];
+    for (const anchor of this.projection.anchors) {
+      const inSource = anchor.raw >= range.start && anchor.raw <= range.end;
+      const inProjection = anchor.visual >= tablePos && anchor.visual <= tablePos + before.nodeSize;
+      if (inSource !== inProjection) return full;
+      if (inSource) anchors.push({ ...anchor, raw: anchor.raw - range.start, visual: anchor.visual - tablePos });
+    }
+    const { anchor, head, affinity } = this.rawSelection;
+    const local = new SourceAuthoritySession(tableRaw, {}, {
+      anchor: anchor - range.start, head: head - range.start, affinity,
+    });
+    const isolated = local.state.doc.firstChild;
+    if (local.state.doc.childCount !== 1 || !isolated?.eq(before) ||
+        local.state.selection.anchor !== state.selection.anchor - tablePos ||
+        local.state.selection.head !== state.selection.head - tablePos) return full;
+    local.projection = { ...local.projection, anchors: dedupeAnchors([...local.projection.anchors, ...anchors]) };
+
+    return transaction => {
+      const meta = transaction.getMeta('inkoraTableCommand') as TableCommandMeta | undefined;
+      const replacement = transaction.doc.nodeAt(tablePos);
+      const caret = transaction.selection.head - tablePos;
+      if (!meta || meta.tablePos !== tablePos || meta.type === 'delete_table' ||
+          this.state !== state || transaction.before !== state.doc || transaction.steps.length !== 1 ||
+          replacement?.type !== before.type || !transaction.selection.empty ||
+          caret < 1 || caret >= replacement.nodeSize) return full(transaction);
+      const step = transaction.steps[0].toJSON();
+      if (step.stepType !== 'replace' || step.from !== tablePos || step.to !== tablePos + before.nodeSize) {
+        return full(transaction);
+      }
+      const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
+      candidate.setSelection(TextSelection.create(candidate.doc, caret))
+        .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
+      return local.provesDocumentChange(candidate) || full(transaction);
+    };
   }
 
   provesDocumentChange(transaction: Transaction): boolean {
