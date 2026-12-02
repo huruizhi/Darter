@@ -19,13 +19,14 @@ interface SourceBlock {
 }
 
 export function captureSourceBlock(raw: string, state: EditorState,
-  formula?: { pos: number; start: number; end: number }): SourceBlock | undefined {
+  formula?: { pos: number; start: number; end: number }, blockPos?: number): SourceBlock | undefined {
   const parsed = parse(raw);
   if (parsed.issues.length || !parsed.doc.eq(state.doc)) return undefined;
-  const index = formula ? state.doc.resolve(formula.pos).index(0) : state.selection.$from.index(0);
+  const position = formula?.pos ?? blockPos ?? state.selection.from;
+  const index = state.doc.resolve(position).index(0);
   const range = parsed.ranges[index];
   if (!range || (formula ? formula.start < range.start || formula.end > range.end
-    : state.selection.to > range.pos + range.size)) return undefined;
+    : blockPos !== undefined ? range.pos !== blockPos : state.selection.to > range.pos + range.size)) return undefined;
   return { raw, doc: parsed.doc, index, range, formula };
 }
 
@@ -92,15 +93,7 @@ export function mountBlockSourceEditor(
     from: Math.min(selection.anchor, selection.head) - range.start,
     to: Math.max(selection.anchor, selection.head) - range.start,
   });
-  if (block.formula) {
-    area.rows = 2;
-    area.setSelectionRange(1, area.value.length - 1);
-  } else if (localSelection.ok) {
-    area.setSelectionRange(localSelection.value.start, localSelection.value.end,
-      selection.anchor > selection.head ? "backward" : "forward");
-  } else {
-    area.setSelectionRange(0, 0);
-  }
+  if (block.formula) area.rows = 2;
 
   const preview = document.createElement("div");
   preview.className = "block-source-preview";
@@ -218,6 +211,11 @@ export function mountBlockSourceEditor(
   parent.append(dialog);
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
+  // WebKit's modal autofocus can reset a selection set on a detached textarea.
+  if (block.formula) area.setSelectionRange(1, area.value.length - 1);
+  else if (localSelection.ok) area.setSelectionRange(localSelection.value.start, localSelection.value.end,
+    selection.anchor > selection.head ? "backward" : "forward");
+  else area.setSelectionRange(0, 0);
   refreshPreview();
   return {
     focus: () => area.focus({ preventScroll: true }),

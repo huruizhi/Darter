@@ -120,6 +120,55 @@ it("retains a canonical footnote definition as visible opaque source", () => {
   expect(session.saveEligible, session.diagnostic).toBe(true);
 });
 
+it.each([
+  ["\uFEFF正文", 3, "1", "\n\n"],
+  ["正文  ", 2, "1", "\n\n"],
+  ["正文\r\n\r\n```\r\n[^1]: literal\r\n```\r\n", 2, "1", "\r\n"],
+  ["正文\n\n    [^1]: literal\n\n \t", 2, "1", "\n"],
+  ["正文[^01]\n\n[^2]: 定义\n    续行\n\n", 1, "1", ""],
+])("inserts footnote patches without re-encoding source %j", (raw, offset, label, separator) => {
+  const session = new SourceAuthoritySession(raw);
+  expect(session.setRawSelection(offset)).toBe(true);
+  const plan = session.captureFootnoteInsertion();
+  expect(plan).toBeDefined();
+  expect(session.applyBlockInsertion(plan!)).toBe(true);
+  const reference = `[^${label}]`;
+  const definition = `${reference}: `;
+  const expected = raw.slice(0, offset) + reference + raw.slice(offset) + separator + definition;
+  expect(session.currentRaw).toBe(expected);
+  expect(parse(expected).opaqueSpans.at(-1)).toMatchObject({ kind: "footnote", form: "block", raw: definition });
+  expect(session.past).toHaveLength(1);
+  expect(session.undo()).toBe(true);
+  expect(session.currentRaw).toBe(raw);
+  expect(session.rawSelection).toMatchObject({ anchor: offset, head: offset });
+});
+
+it("inserts after the document-order end of a forward selection across blocks", () => {
+  const raw = "# 标题\r\n\r\n普通正文\r\n\r\n下一段  ";
+  const start = raw.indexOf("标题");
+  const end = raw.indexOf("普通") + 2;
+  const session = new SourceAuthoritySession(raw);
+  expect(session.setRawSelection(start, end)).toBe(true);
+  const plan = session.captureFootnoteInsertion();
+  expect(plan).toBeDefined();
+  expect(session.applyBlockInsertion(plan!)).toBe(true);
+  expect(session.currentRaw).toBe(raw.replace("普通", "普通[^1]") + "\r\n\r\n[^1]: ");
+  expect(session.rawSelection).toMatchObject({ anchor: start, head: end });
+});
+
+it.each([
+  ["正文\n\n```\nno closing fence", 1],
+  ["**粗体**边界", 4],
+  ["正文[^n]段落", 2],
+  ["正文[^n]段落", 6],
+])("rejects an unproven footnote boundary in %j", (raw, offset) => {
+  const session = new SourceAuthoritySession(raw);
+  expect(session.setRawSelection(offset)).toBe(true);
+  expect(session.captureFootnoteInsertion()).toBeUndefined();
+  expect(session.currentRaw).toBe(raw);
+  expect(session.past).toHaveLength(0);
+});
+
 it("blocks an unclosed opening front matter candidate and permits source repair", () => {
   const raw = "---\ntitle: bad\n\nBody.\n";
   const session = new SourceAuthoritySession(raw);

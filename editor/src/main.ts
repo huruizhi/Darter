@@ -410,10 +410,11 @@ function isClipboardImageTargetCurrent(token: string): boolean {
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
   "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
-  "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid">;
+  "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid" | "verifyFootnote">;
 
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
+  verifyFootnote = false,
 }: CommandVerification = {}): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
@@ -441,7 +442,7 @@ function availableEditorCommands({
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
-    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid));
+    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote));
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
@@ -588,7 +589,8 @@ function performEditorAction(command: EditorCommand): boolean {
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
-  if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid") {
+  if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid" ||
+      command === "insertFootnote") {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualInsertion(command);
@@ -1044,7 +1046,7 @@ function postToNative(
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
     if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
         verification?.verifySourceLink || verification?.verifySourceCodeBlock ||
-        verification?.verifySourceTable || verification?.verifyMermaid) &&
+        verification?.verifySourceTable || verification?.verifyMermaid || verification?.verifyFootnote) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
@@ -1289,6 +1291,7 @@ window.darter = {
               command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
               command.selectionHead !== runtime?.directedSelection.selectionHead
             )) return false;
+            if (command.command === "insertFootnote" && command.loadRequestID !== acceptedLoadRequestID) return false;
             return performEditorAction(command.command);
           });
           break;

@@ -196,7 +196,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     func command(
       requestID: String,
       documentID: String,
-      revision: Int
+      revision: Int,
+      loadRequestID: String?
     ) -> BridgeNativeCommand {
       switch self {
       case .editorCommand(let command):
@@ -208,7 +209,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command, selectionAnchor: anchor, selectionHead: head,
-          sourceDraftBinding: sourceDraftBinding, tableCommandBinding: tableCommandBinding)
+          sourceDraftBinding: sourceDraftBinding, tableCommandBinding: tableCommandBinding,
+          loadRequestID: command == .insertFootnote ? loadRequestID : nil)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
         let selectionAnchor, let selectionHead, let clipboardImage):
@@ -466,7 +468,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false,
     verifySourceTable: Bool = false,
-    verifyMermaid: Bool = false,
+    verifyMermaid: Bool = false, verifyFootnote: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -481,7 +483,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
         verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
         verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
-        verifyMermaid: verifyMermaid)
+        verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote)
     ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
       else { return }
@@ -1166,7 +1168,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     scheduleEditorCommandTimeout(for: requestID)
     sendImmediately(
       request.payload.command(
-        requestID: requestID, documentID: commandDocumentID, revision: commandRevision)
+        requestID: requestID, documentID: commandDocumentID, revision: commandRevision,
+        loadRequestID: acceptedLoadRequestID)
     ) { [weak self] error in
       guard let self, let error else { return }
       guard self.activeEditorCommand?.requestID == requestID else { return }

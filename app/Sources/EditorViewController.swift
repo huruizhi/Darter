@@ -601,7 +601,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false, verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false, verifySourceTable: Bool = false,
-    verifyMermaid: Bool = false,
+    verifyMermaid: Bool = false, verifyFootnote: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -612,7 +612,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
       verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
       verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
-      verifyMermaid: verifyMermaid
+      verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote
     ) { _ in
       completion()
     }
@@ -649,7 +649,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
     let tablePermissionGeneration = bridge?.tableCommandPermissionGeneration
-    let guardsWindow = command.isTableOperation || sourceInsertion
+    let guardsWindow = command.isTableOperation || sourceInsertion || command == .insertFootnote
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
       || (sourceInsertion && !sourceShortcut)
@@ -669,7 +669,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
       verifySourceCodeBlock: sourceCode, verifySourceTable: sourceTable,
-      verifyMermaid: command == .insertMermaid
+      verifyMermaid: command == .insertMermaid, verifyFootnote: command == .insertFootnote
     ) {
       [weak self, weak menuWindow] result in
       guard let self, self.documentEpoch == epoch,
