@@ -293,12 +293,12 @@ final class BridgeProtocolTests: XCTestCase {
     XCTAssertEqual(command.command, .undo)
   }
 
-  func testFormatAndWholeTableCommandsRequireBothSafeDirectedEndpoints() throws {
+  func testFormatAndAuthorizedTableCommandsRequireBothSafeDirectedEndpoints() throws {
     let actions: [BridgeEditorCommand] = [
-      .formatBold, .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight,
+      .formatBold, .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight, .tableFormat,
     ]
     for action in actions {
-      let binding = action.alignsWholeTable ? "load:1" : nil
+      let binding = action.requiresTableAuthorization ? "load:1" : nil
       let reverse = BridgeNativeCommand.execute(
         requestID: "selection-1", documentID: "doc-1", revision: 8, command: action,
         selectionAnchor: 6, selectionHead: 2, tableCommandBinding: binding)
@@ -317,7 +317,7 @@ final class BridgeProtocolTests: XCTestCase {
           XCTAssertEqual(error as? BridgeProtocolValidationError, .missingField("selection"))
         }
       }
-      if action.alignsWholeTable {
+      if action.requiresTableAuthorization {
         let missingBinding = BridgeNativeCommand.execute(
           requestID: "binding-missing", documentID: "doc-1", revision: 8, command: action,
           selectionAnchor: 6, selectionHead: 2)

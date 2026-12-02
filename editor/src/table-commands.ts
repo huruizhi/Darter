@@ -13,13 +13,16 @@ export const TABLE_MENU_COMMANDS = {
   tableAlignAllLeft: "align_all_left",
   tableAlignAllCenter: "align_all_center",
   tableAlignAllRight: "align_all_right",
+  tableFormat: "format",
   tableDelete: "delete_table",
 } as const;
 export type TableMenuCommand = keyof typeof TABLE_MENU_COMMANDS;
-export type TableCommandType = typeof TABLE_MENU_COMMANDS[TableMenuCommand] | "move_row" | "move_column" | "resize";
+export type TableCommandType = typeof TABLE_MENU_COMMANDS[Exclude<TableMenuCommand, "tableFormat">] |
+  "move_row" | "move_column" | "resize";
 
-export function alignsWholeTable(command: string): boolean {
-  return command === "tableAlignAllLeft" || command === "tableAlignAllCenter" || command === "tableAlignAllRight";
+export function requiresTableAuthorization(command: string): boolean {
+  return command === "tableAlignAllLeft" || command === "tableAlignAllCenter" ||
+    command === "tableAlignAllRight" || command === "tableFormat";
 }
 
 export function tableCommandAlignment(type: TableCommandType): { alignment: TableAlignment; allColumns: boolean } | undefined {

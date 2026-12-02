@@ -158,7 +158,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceTable")
     configuration.userContentController.addScriptMessageHandler(
-      bridge, contentWorld: .page, name: "darterTableAlignment")
+      bridge, contentWorld: .page, name: "darterTableCommand")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardImage")
     let sidebarBridge = SidebarWorkspaceBridge(
@@ -527,7 +527,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
-    if command.alignsWholeTable, editorState.tableCommandBinding == nil { return false }
+    if command.requiresTableAuthorization, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command == .insertClipboardImage,
       clipboardImageImport != nil || !hasWritableDocument || !ownsEditorCommandFocus
@@ -690,7 +690,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
-        if command.alignsWholeTable,
+        if command.requiresTableAuthorization,
           state.tableCommandBinding != origin.tableCommandBinding
             || self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
         {
@@ -731,7 +731,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
-            if command.alignsWholeTable,
+            if command.requiresTableAuthorization,
               self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
             {
               return false

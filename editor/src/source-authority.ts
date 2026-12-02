@@ -23,6 +23,7 @@ import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
 import { horizontalRuleCandidates } from "./horizontal-rule-source";
 import { DEFAULT_MERMAID_SOURCE } from "./mermaid-preview";
+import { planTableFormatting } from "./table-source-format";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -2038,6 +2039,49 @@ export class SourceAuthoritySession {
     if (!trial) return;
     const plan = { state: this.state, version: this.version, selection: this.rawSelection, trial };
     return () => !this.composing && this.applyProvenEdit(plan);
+  }
+
+  captureTableFormatting(tablePos: number): (() => boolean) | undefined {
+    if (this.composing || this.draft || !this.saveEligible) return;
+    const { state, version, rawSelection: selection, currentRaw: raw } = this;
+    try {
+      const before = this.parseSource(raw);
+      if (before.issues.length || !before.doc.eq(state.doc)) return;
+      const tablePositions: number[] = [];
+      before.doc.descendants((node, pos) => {
+        if (node.type.name === 'table') tablePositions.push(pos);
+      });
+      const index = tablePositions.indexOf(tablePos);
+      const tables = before.tokenEvidence.tokens.filter(token => token.type === 'table_open');
+      if (index < 0 || tables.length !== tablePositions.length) return;
+      const table = tables[index];
+      const patches = planTableFormatting(raw, table);
+      if (!patches?.length || patches.some(patch => before.opaqueSpans.some(span =>
+        patch.from < span.sourceEnd && span.sourceStart < patch.to))) return;
+      const candidate = applyNativePatches(raw, patches);
+      const trial = this.createEditTrial();
+      const after = trial.parseSource(candidate);
+      if (after.issues.length || !after.doc.eq(state.doc)) return;
+      const formattedTables = after.tokenEvidence.tokens.filter(token => token.type === 'table_open');
+      const formatted = formattedTables[index];
+      if (formattedTables.length !== tables.length || !formatted?.map || !table.map ||
+          formatted.map[0] !== table.map[0] || formatted.map[1] !== table.map[1] ||
+          planTableFormatting(candidate, formatted)?.length !== 0) return;
+      // The projection is unchanged. Commit only the source patches and
+      // rebuild the position evidence against that same directed selection.
+      // An insertion between adjacent pipes moves the canonical empty-cell
+      // anchor to the end of the new padding. Retire affected raw aliases so
+      // the candidate ledger proves both endpoints, including empty cells.
+      trial.projection = { ...trial.projection, anchors: trial.projection.anchors.filter(anchor =>
+        !patches.some(patch => patch.from <= anchor.raw && anchor.raw <= patch.to)) };
+      const transaction = state.tr;
+      trial.accept(candidate, state.apply(transaction), patches, trial.snapshot(),
+        '菜单格式化表格', undefined, transaction.mapping);
+      if (!trial.hasExactVisualSelection()) return;
+      return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
+    } catch {
+      // Ambiguous row ownership or selection mapping leaves the menu disabled.
+    }
   }
 
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {

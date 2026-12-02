@@ -99,7 +99,7 @@ async function bootMain(): Promise<Harness> {
   (dom.window as unknown as { webkit: unknown }).webkit = {
     messageHandlers: {
       darter: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
-      darterTableAlignment: { postMessage: (): Promise<boolean> => Promise.resolve(true) },
+      darterTableCommand: { postMessage: (): Promise<boolean> => Promise.resolve(true) },
     },
   };
   // 动态导入例外：main.ts 有模块级副作用（查询 #app、注册 window.darter、

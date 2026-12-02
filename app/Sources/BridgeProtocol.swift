@@ -38,7 +38,7 @@ enum BridgeEditorCommand: String, Codable {
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone
-  case tableAlignAllLeft, tableAlignAllCenter, tableAlignAllRight, tableDelete
+  case tableAlignAllLeft, tableAlignAllCenter, tableAlignAllRight, tableFormat, tableDelete
   case formatBold, formatItalic, formatStrike, formatInlineCode
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
@@ -55,8 +55,9 @@ enum BridgeEditorCommand: String, Codable {
     self == .insertMathBlock || self == .insertHorizontalRule || self == .insertMermaid
   }
 
-  var alignsWholeTable: Bool {
+  var requiresTableAuthorization: Bool {
     self == .tableAlignAllLeft || self == .tableAlignAllCenter || self == .tableAlignAllRight
+      || self == .tableFormat
   }
 
   var isTableOperation: Bool {
@@ -64,7 +65,7 @@ enum BridgeEditorCommand: String, Codable {
     case .tableAddRowBefore, .tableAddRowAfter, .tableDeleteRow,
       .tableAddColumnBefore, .tableAddColumnAfter, .tableDeleteColumn,
       .tableAlignLeft, .tableAlignCenter, .tableAlignRight, .tableAlignNone,
-      .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight, .tableDelete:
+      .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight, .tableFormat, .tableDelete:
       true
     default: false
     }
@@ -610,7 +611,7 @@ struct BridgeNativeCommand: Codable, Equatable {
           selectionHead >= 0, selectionHead <= BridgeProtocolV1.maxSafeRevision
         else { throw BridgeProtocolValidationError.missingField("selection") }
       }
-      if command.alignsWholeTable, tableCommandBinding?.isEmpty != false {
+      if command.requiresTableAuthorization, tableCommandBinding?.isEmpty != false {
         throw BridgeProtocolValidationError.missingField("tableCommandBinding")
       }
       try sourceDraftBinding?.validate()

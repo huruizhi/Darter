@@ -606,7 +606,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     enqueueMutation(
       .selectionCommand(
         command, anchor: anchor, head: head, sourceDraftBinding: state.sourceDraftBinding,
-        tableCommandBinding: command.alignsWholeTable ? state.tableCommandBinding : nil,
+        tableCommandBinding: command.requiresTableAuthorization ? state.tableCommandBinding : nil,
         isCurrent: isCurrent),
       requiredBinding: (state.documentID, state.revision), completion: completion)
   }
@@ -754,8 +754,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       replyHandler(confirmation.isCurrent(), nil)
       return
     }
-    if message.name == "darterTableAlignment" {
-      replyHandler(authorizeTableAlignment(requestID), nil)
+    if message.name == "darterTableCommand" {
+      replyHandler(authorizeTableCommand(requestID), nil)
       return
     }
     if message.name == "darterClipboardImage" {
@@ -786,11 +786,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     replyHandler(authorize(), nil)
   }
 
-  private func authorizeTableAlignment(_ requestID: String) -> Bool {
+  private func authorizeTableCommand(_ requestID: String) -> Bool {
     guard var active = activeEditorCommand, active.requestID == requestID,
       !active.tableAuthorizationConsumed,
       case .selectionCommand(let command, _, _, _, _?, let isCurrent) = active.request.payload,
-      command.alignsWholeTable, let binding = active.request.binding
+      command.requiresTableAuthorization, let binding = active.request.binding
     else { return false }
     active.tableAuthorizationConsumed = true
     activeEditorCommand = active
