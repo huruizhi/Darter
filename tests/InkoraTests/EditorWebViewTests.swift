@@ -426,8 +426,14 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertTrue(alignment.items.allSatisfy { $0.keyEquivalent.isEmpty })
     XCTAssertEqual(
       insert.items.map { $0.isSeparatorItem ? "" : $0.title },
-      ["表格", "", "图片…", "从剪贴板插入图片…", "链接…", "", "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表"])
+      [
+        "表格", "", "图片…", "从剪贴板插入图片…", "链接…", "从剪贴板插入链接…", "",
+        "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表",
+      ])
     XCTAssertEqual(insert.item(withTitle: "从剪贴板插入图片…")?.keyEquivalent, "")
+    let clipboardLink = try XCTUnwrap(insert.item(withTitle: "从剪贴板插入链接…"))
+    XCTAssertTrue(clipboardLink.keyEquivalent.isEmpty)
+    XCTAssertEqual(clipboardLink.representedObject as? String, "insertClipboardLink")
     XCTAssertEqual(insert.item(withTitle: "数学公式块…")?.keyEquivalent, "")
     XCTAssertEqual(
       insert.item(withTitle: "数学公式块…")?.representedObject as? String, "insertMathBlock")
