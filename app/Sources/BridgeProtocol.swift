@@ -79,6 +79,19 @@ enum BridgeEditorViewMode: String, Codable {
   case visual, source, split
 }
 
+struct BridgeSourceDraftCommandBinding: Codable, Equatable {
+  let loadRequestID: String
+  let draftVersion: Int
+  let viewMode: BridgeEditorViewMode
+
+  func validate() throws {
+    guard !loadRequestID.isEmpty, draftVersion >= 0,
+      draftVersion <= BridgeProtocolV1.maxSafeRevision,
+      viewMode == .source || viewMode == .split
+    else { throw BridgeProtocolValidationError.missingField("sourceDraftBinding") }
+  }
+}
+
 enum BridgeImageStatus: String, Codable {
   case ready
   case missing
@@ -155,12 +168,14 @@ struct BridgeEditorState: Codable, Equatable {
   let availableCommands: [BridgeEditorCommand]?
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
+  let sourceDraftBinding: BridgeSourceDraftCommandBinding?
 
   init(
     documentID: String, revision: Int, dirty: Bool, canUndo: Bool, canRedo: Bool,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
-    viewMode: BridgeEditorViewMode? = nil
+    viewMode: BridgeEditorViewMode? = nil,
+    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil
   ) {
     self.documentID = documentID
     self.revision = revision
@@ -172,6 +187,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.availableCommands = availableCommands
     self.readingWidth = readingWidth
     self.viewMode = viewMode
+    self.sourceDraftBinding = sourceDraftBinding
   }
 }
 
@@ -206,6 +222,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let rewrites: [BridgeImageRewrite]?
   let loadRequestID: String?
   let observeCommands: Bool?
+  let sourceDraftBinding: BridgeSourceDraftCommandBinding?
   let verifyFormats: Bool?
   let verifyTables: Bool?
   let verifyMathBlock: Bool?
@@ -237,7 +254,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     imageOwnership: BridgeImageOwnershipProof? = nil,
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
-    observeCommands: Bool? = nil, loadRequestID: String? = nil, verifyFormats: Bool? = nil,
+    observeCommands: Bool? = nil, loadRequestID: String? = nil,
+    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
     verifyMermaid: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
@@ -264,6 +282,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.rewrites = rewrites
     self.observeCommands = observeCommands
     self.loadRequestID = loadRequestID
+    self.sourceDraftBinding = sourceDraftBinding
     self.verifyFormats = verifyFormats
     self.verifyTables = verifyTables
     self.verifyMathBlock = verifyMathBlock
@@ -366,7 +385,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     documentID: String,
     revision: Int,
     command: BridgeEditorCommand,
-    selectionAnchor: Int? = nil, selectionHead: Int? = nil
+    selectionAnchor: Int? = nil, selectionHead: Int? = nil,
+    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -384,7 +404,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: nil,
       selectionAnchor: selectionAnchor, selectionHead: selectionHead,
       descriptors: nil,
-      rewrites: nil
+      rewrites: nil, sourceDraftBinding: sourceDraftBinding
     )
   }
 
@@ -556,6 +576,7 @@ struct BridgeNativeCommand: Codable, Equatable {
           selectionHead >= 0, selectionHead <= BridgeProtocolV1.maxSafeRevision
         else { throw BridgeProtocolValidationError.missingField("selection") }
       }
+      try sourceDraftBinding?.validate()
     case .setBlockMathEditingAllowed:
       guard let documentID, !documentID.isEmpty, let loadRequestID, !loadRequestID.isEmpty,
         blockMathEditingAllowed != nil, text == nil
@@ -766,6 +787,12 @@ struct BridgeEditorEvent: Codable, Equatable {
         try Self.validateRevision(head)
       } else if state.selectionAnchor != nil || state.selectionHead != nil {
         throw BridgeProtocolValidationError.missingField("state.selection")
+      }
+      if let binding = state.sourceDraftBinding {
+        try binding.validate()
+        guard state.viewMode == binding.viewMode, state.selectionAnchor != nil,
+          state.selectionHead != nil
+        else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
       }
     case .snapshotReady:
       try blockMathSaveAsReceipt?.validate()
