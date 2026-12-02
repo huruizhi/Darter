@@ -2,13 +2,14 @@ import { TABLE_LIMITS, validTableSize, type TableSize } from './table-commands';
 import './table-size-dialog.css';
 
 export type TableInsertionAuthorization = true | false | 'permissionDenied';
+export type ConfirmTableInsertion = (apply: () => boolean) => Promise<TableInsertionAuthorization>;
 
 type Options = {
   title: string;
   initial: TableSize;
   grid?: boolean;
   isCurrent: () => boolean;
-  authorize?: () => Promise<TableInsertionAuthorization>;
+  confirmInsertion?: ConfirmTableInsertion;
   apply: (size: TableSize, confirmShrink: boolean) => boolean;
   closed: (restoreFocus: boolean) => void;
 };
@@ -115,7 +116,7 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
   columns.addEventListener('input', () => { confirm.checked = false; refresh(); });
   rows.addEventListener('input', () => { confirm.checked = false; refresh(); });
   confirm.addEventListener('change', refresh);
-  if (options.authorize) {
+  if (options.confirmInsertion) {
     doc.defaultView?.addEventListener('blur', invalidateFocus);
     dialog.addEventListener('focusout', event => {
       if (!dialog.contains(event.relatedTarget as Node | null)) invalidateFocus();
@@ -128,7 +129,7 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
     });
   }
   const cancelDialog = () => {
-    if (!composing) dispose(!options.authorize || ownsFocus() && options.isCurrent());
+    if (!composing) dispose(!options.confirmInsertion || ownsFocus() && options.isCurrent());
   };
   dialog.addEventListener('compositionstart', () => { composing = true; });
   dialog.addEventListener('compositionend', () => { composing = false; if (!options.isCurrent()) dispose(); });
@@ -140,26 +141,27 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (closed || composing || awaitingAuthorization) return;
-    if (!options.isCurrent() || options.authorize && !ownsFocus()) { dispose(); return; }
+    if (!options.isCurrent() || options.confirmInsertion && !ownsFocus()) { dispose(); return; }
     const requested = size();
     if (!validTableSize(requested) || options.grid && shrinking() && !confirm.checked) return;
-    const finish = () => {
-      if (options.apply(requested, confirm.checked)) dispose(true);
-      else error.textContent = '无法安全修改表格，请取消后重新选择。';
-    };
-    if (!options.authorize) { finish(); return; }
-    awaitingAuthorization = true;
-    void options.authorize().then(authorization => {
-      if (closed) return;
+    const isSubmissionCurrent = () => {
       const currentSize = size();
-      if (composing || !ownsFocus() || !options.isCurrent() ||
-          currentSize.columns !== requested.columns || currentSize.rows !== requested.rows) {
-        dispose();
-        return;
+      return !closed && !composing && ownsFocus() && options.isCurrent() &&
+        currentSize.columns === requested.columns && currentSize.rows === requested.rows;
+    };
+    const finish = () => {
+      if (options.confirmInsertion && !isSubmissionCurrent()) return false;
+      if (!options.apply(requested, confirm.checked)) {
+        error.textContent = '无法安全修改表格，请取消后重新选择。';
+        return false;
       }
-      if (authorization !== true) { dispose(authorization === 'permissionDenied'); return; }
-      awaitingAuthorization = false;
-      finish();
+      dispose(true);
+      return true;
+    };
+    if (!options.confirmInsertion) { finish(); return; }
+    awaitingAuthorization = true;
+    void options.confirmInsertion(finish).then(receipt => {
+      dispose(receipt === 'permissionDenied' && isSubmissionCurrent());
     }, () => dispose());
   });
   refresh();

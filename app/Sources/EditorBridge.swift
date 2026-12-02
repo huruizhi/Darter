@@ -244,6 +244,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     var clipboardLinkRead = false
   }
 
+  private struct TableInsertionConfirmation {
+    let requestID: String
+    let permissionGeneration: Int
+    let isCurrent: () -> Bool
+    var prepared = false
+  }
+
   weak var delegate: EditorBridgeDelegate?
   private let requestTimeout: Duration
   private let evaluator: JavaScriptEvaluator?
@@ -270,8 +277,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var authorizeFormulaCopy: (() -> Bool)?
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
-  private var tableInsertionConfirmation:
-    (requestID: String, permissionGeneration: Int, isCurrent: () -> Bool)?
+  private var tableInsertionConfirmation: TableInsertionConfirmation?
   private var clipboardLinkConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private var approvedClipboardImageRequestID: String?
   private let maximumSnapshotAttempts = 3
@@ -777,8 +783,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       replyHandler(delegate?.editorBridgeReadClipboardLink(self) as Any? ?? NSNull(), nil)
       return
     }
-    if message.name == "darterTableInsertion" {
-      guard let confirmation = tableInsertionConfirmation, confirmation.requestID == requestID
+    if message.name == "darterTableInsertion" || message.name == "darterTableInsertionCommit" {
+      let committing = message.name == "darterTableInsertionCommit"
+      guard var confirmation = tableInsertionConfirmation, confirmation.requestID == requestID,
+        confirmation.prepared == committing, let webView, message.webView === webView
       else {
         replyHandler(false, nil)
         return
@@ -788,10 +796,32 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         replyHandler(false, nil)
         return
       }
-      let allowed =
-        confirmation.permissionGeneration == documentEditingPermissionGeneration
-        && delegate?.editorBridgeAllowsTableInsertion(self) == true
-      replyHandler(allowed ? true as Any : "permissionDenied", nil)
+      guard confirmation.permissionGeneration == documentEditingPermissionGeneration,
+        blockMathEditingAllowed == true,
+        delegate?.editorBridgeAllowsTableInsertion(self) == true
+      else {
+        replyHandler("permissionDenied", nil)
+        return
+      }
+      if !committing {
+        confirmation.prepared = true
+        tableInsertionConfirmation = confirmation
+        replyHandler(true, nil)
+        return
+      }
+      // A prepare reply only advances the request. Native owns the final dispatch,
+      // and the Web callback validates and applies synchronously in its own process.
+      webView.callAsyncJavaScript(
+        "return window.darter?.commitTableInsertion(requestID) ?? false",
+        arguments: ["requestID": requestID], in: nil, in: .page
+      ) { result in
+        let receipt = try? result.get()
+        if receipt as? String == "permissionDenied" {
+          replyHandler("permissionDenied", nil)
+        } else {
+          replyHandler(receipt as? Bool == true, nil)
+        }
+      }
       return
     }
     if message.name == "darterTableCommand" {
@@ -1008,10 +1038,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       let binding = activeEditorCommand.request.binding, let loadRequestID = acceptedLoadRequestID,
       state.documentID == binding.documentID, state.revision == binding.revision
     {
-      tableInsertionConfirmation = (
-        requestID,
-        activeEditorCommand.editingPermissionGeneration,
-        { [weak self] in
+      tableInsertionConfirmation = TableInsertionConfirmation(
+        requestID: requestID,
+        permissionGeneration: activeEditorCommand.editingPermissionGeneration,
+        isCurrent: { [weak self] in
           guard let self else { return false }
           return self.canPresentDocument && self.acceptedLoadRequestID == loadRequestID
             && self.pendingLoadRequestID == loadRequestID

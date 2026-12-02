@@ -1,4 +1,4 @@
-import { openTableSizeDialog, type TableInsertionAuthorization } from "./table-size-dialog";
+import { openTableSizeDialog, type ConfirmTableInsertion } from "./table-size-dialog";
 import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
@@ -179,9 +179,9 @@ export interface EditorRuntime {
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
-  requestSourceTable?(authorize: () => Promise<TableInsertionAuthorization>): boolean;
+  requestSourceTable?(confirmInsertion: ConfirmTableInsertion): boolean;
   insertTable(size?: TableSize): boolean;
-  requestTableInsertion(authorize?: () => Promise<TableInsertionAuthorization>): boolean;
+  requestTableInsertion(confirmInsertion?: ConfirmTableInsertion): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
@@ -1208,7 +1208,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   get sourceTableDialogOpen(): boolean { return this.mode === "source" && this.tableDialog !== undefined; }
 
-  requestSourceTable(authorize: () => Promise<TableInsertionAuthorization>): boolean {
+  requestSourceTable(confirmInsertion: ConfirmTableInsertion): boolean {
     const proof = this.sourceDraftBlockProofs.get("insertTable");
     const target = this.sourceDraftTarget();
     const area = this.textArea;
@@ -1218,7 +1218,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.openingSourcePanel = true;
     try {
       this.tableDialog = openTableSizeDialog(this.parent, {
-        title: "插入表格", initial: DEFAULT_TABLE_SIZE, authorize,
+        title: "插入表格", initial: DEFAULT_TABLE_SIZE, confirmInsertion,
         isCurrent: () => !this.destroyed && this.textArea === area &&
           this.session.status.revision === revision &&
           sameDraftTarget(this.sourceDraftTarget(false), target),
@@ -1239,13 +1239,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  requestTableInsertion(authorize?: () => Promise<TableInsertionAuthorization>): boolean {
+  requestTableInsertion(confirmInsertion?: ConfirmTableInsertion): boolean {
     const view = this.view;
     if (!view || this.blockSourceOpen || this.composing || this.mode !== "visual" || !view.editable ||
         this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return false;
     const binding = view.state;
     this.tableDialog = openTableSizeDialog(this.parent, {
-      title: "插入表格", initial: DEFAULT_TABLE_SIZE, authorize,
+      title: "插入表格", initial: DEFAULT_TABLE_SIZE, confirmInsertion,
       isCurrent: () => !this.destroyed && this.mode === "visual" && this.view === view &&
         view.state === binding && view.editable && !this.blockSourceOpen && !this.composing,
       apply: size => this.insertTable(size),

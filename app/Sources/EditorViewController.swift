@@ -160,6 +160,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableInsertion")
     configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterTableInsertionCommit")
+    configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableCommand")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterFootnoteCommand")

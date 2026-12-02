@@ -4520,6 +4520,165 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeTableRejectsChmodAfterTheInitialReply() async throws {
+    try await exerciseNativeTablePermissionWhileReplyIsInFlight(restoreBeforeReply: false)
+  }
+
+  @MainActor
+  func testNativeTableRejectsAnOldReplyAfterObservedPermissionRestoration() async throws {
+    try await exerciseNativeTablePermissionWhileReplyIsInFlight(restoreBeforeReply: true)
+  }
+
+  @MainActor
+  private func exerciseNativeTablePermissionWhileReplyIsInFlight(restoreBeforeReply: Bool)
+    async throws
+  {
+    let type = "net.daringfireball.markdown"
+    let raw = "正文\r\n\r\n__尾部__  \n"
+    let draft = "未提交正文\n\n__尾部__  \n"
+    let bytes = Data([0xEF, 0xBB, 0xBF]) + Data(raw.utf8)
+    for mode in ["visual", "source", "split"] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+      try bytes.write(to: url)
+      defer { try? FileManager.default.removeItem(at: url) }
+      let document = InkoraDocument()
+      try document.read(from: url, ofType: type)
+      document.fileURL = url
+      defer { document.close() }
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      document.attachSidebarEditor(controller)
+      controller.loadViewIfNeeded()
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      let loaded = try await waitForSnapshot(from: controller)
+      XCTAssertEqual(loaded.text, raw)
+      let menu = NSMenu()
+      let menus = EditorCommandMenus()
+      menus.install(in: menu, editMenu: NSMenu())
+      let tableMenu = try XCTUnwrap(
+        menu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+      let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+      let action = try XCTUnwrap(table.action)
+      let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+      let visual = mode == "visual"
+      if !visual {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.editor-mode-\(mode)').click()")
+        try await replaceSourceDraft(in: web, with: draft)
+      }
+      let selection =
+        visual
+        ? "[getSelection().anchorOffset, getSelection().focusOffset]"
+        : "[selectionArea.selectionStart, selectionArea.selectionEnd, selectionArea.selectionDirection]"
+      _ = try await web.evaluateJavaScript(
+        """
+        const selectionArea = document.querySelector('#editor');
+        selectionArea.focus();
+        if (selectionArea instanceof HTMLTextAreaElement) {
+          selectionArea.setSelectionRange(0, 2, 'backward');
+        } else {
+          const text = selectionArea.querySelector('p').firstChild;
+          getSelection().setBaseAndExtent(text, 2, text, 0);
+        }
+        const handlers = window.webkit.messageHandlers;
+        const native = handlers.darterTableInsertion.postMessage.bind(handlers.darterTableInsertion);
+        const tableReplyGate = new Promise(resolve => { window.releaseTableReply = resolve; });
+        Object.defineProperty(handlers, 'darterTableInsertion', { configurable: true, value: {
+          async postMessage(id) {
+            const reply = await native(id);
+            if (window.heldTableReply === undefined) {
+              window.heldTableReply = reply;
+              await tableReplyGate;
+            }
+            return reply;
+          }
+        }});
+        const receiveTablePermission = darter.receive;
+        window.observedTablePermissions = [];
+        darter.receive = serialized => {
+          const command = JSON.parse(serialized);
+          receiveTablePermission(serialized);
+          if (command.type === 'setBlockMathEditingAllowed') {
+            observedTablePermissions.push(command.blockMathEditingAllowed);
+          }
+        };
+        true
+        """)
+      let beforeSelection = try await web.evaluateJavaScript(selection) as? NSArray
+      let beforeText = try await web.evaluateJavaScript(editorTextScript) as? String
+
+      func openPanel() async throws {
+        await refreshMenu(tableMenu, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(table), mode)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table), mode)
+        _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+        _ = try await web.evaluateJavaScript(
+          "\(dialog).querySelector('button[type=submit]').click()")
+      }
+
+      try await openPanel()
+      _ = try await waitForJavaScriptValue(in: web, script: "window.heldTableReply === true") {
+        $0 as? Bool == true
+      }
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      XCTAssertEqual(document.fileState, .current, mode)
+      XCTAssertFalse(document.canEditOriginalNow(), mode)
+      if restoreBeforeReply {
+        document.refreshFileState()
+        XCTAssertEqual(document.fileState, .readOnly, mode)
+        _ = try await waitForJavaScriptValue(
+          in: web, script: "observedTablePermissions.at(-1) === false"
+        ) { $0 as? Bool == true }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        document.refreshFileState()
+        XCTAssertEqual(document.fileState, .current, mode)
+        _ = try await waitForJavaScriptValue(
+          in: web, script: "observedTablePermissions.slice(-2).join(',') === 'false,true'"
+        ) { $0 as? Bool == true }
+      }
+      _ = try await web.evaluateJavaScript("window.releaseTableReply(); true")
+      _ = try await waitForJavaScriptValue(in: web, script: "!\(dialog)") { $0 as? Bool == true }
+      let afterText = try await web.evaluateJavaScript(editorTextScript) as? String
+      let afterSelection = try await web.evaluateJavaScript(selection) as? NSArray
+      XCTAssertEqual(afterText, beforeText, mode)
+      XCTAssertEqual(afterSelection, beforeSelection, mode)
+      XCTAssertEqual(document.bridgeRevision, 0, mode)
+      XCTAssertFalse(document.isDocumentEdited, mode)
+      XCTAssertEqual(try Data(contentsOf: url), bytes, mode)
+      guard afterText == beforeText else { continue }
+
+      if !restoreBeforeReply {
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        document.refreshFileState()
+      }
+      if visual {
+        let unchanged = try await requestSnapshot(from: controller)
+        XCTAssertEqual(unchanged.text, raw)
+        try await waitForEditorCommand(.undo, enabled: false, in: controller)
+      } else {
+        try await waitForEditorCommand(.undo, enabled: true, in: controller)
+        controller.inkoraUndo(nil)
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == raw.replacingOccurrences(of: "\r\n", with: "\n")
+        }
+        try await waitForEditorCommand(.redo, enabled: true, in: controller)
+        controller.inkoraRedo(nil)
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == draft
+        }
+      }
+      try await openPanel()
+      let inserted =
+        visual
+        ? "!!document.querySelector('#editor table')"
+        : "document.querySelector('textarea#editor').value.includes('| --- | --- |')"
+      _ = try await waitForJavaScriptValue(in: web, script: inserted) { $0 as? Bool == true }
+      XCTAssertEqual(document.bridgeRevision, visual ? 1 : 0, mode)
+      XCTAssertEqual(try Data(contentsOf: url), bytes, mode)
+    }
+  }
+
+  @MainActor
   func testNativeVisualTableShortcutRejectsPanelAfterSwitchingWindows() async throws {
     final class DocumentWindow: NSWindow {
       var editorIsKey = false
