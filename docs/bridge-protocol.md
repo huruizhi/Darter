@@ -68,7 +68,7 @@ Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web �
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
 
-`insertLink` 和 `insertCodeBlock` 使用同一次 `queryState` 取得的有向 UTF-16 原文选区。两者要求当前窗口的 Web 编辑器获焦，执行时复核实时 DOM 与 ProseMirror 的有向选区。`insertLink` 打开 `⌘K` 使用的链接面板，支持编辑包住图片的外层链接。打开和取消保留当前原文、修订和历史，提交沿用面板的编辑目标绑定。`insertCodeBlock` 与 `⌘⌥C` 使用同一个块编辑命令，选区触及已有代码块时停用，保留围栏和语言。
+可视模式的 `insertLink` 和 `insertCodeBlock` 使用同一次 `queryState` 取得的有向 UTF-16 原文选区。两者要求当前窗口的 Web 编辑器获焦，执行时复核实时 DOM 与 ProseMirror 的有向选区。`insertLink` 打开 `⌘K` 使用的链接面板，支持编辑包住图片的外层链接。打开和取消保留当前原文、修订和历史，提交沿用面板的编辑目标绑定。`insertCodeBlock` 与 `⌘⌥C` 使用同一个块编辑命令，选区触及已有代码块时停用，保留围栏和语言。
 
 展开「插入」菜单及派发「数学公式块…」时以 `queryState(verifyMathBlock: true)` 验证落点。普通查询和状态广播只复用当前编辑状态已有的验证结果。Native 在派发前核对活动可写文档、焦点、修订和有向 UTF-16 原文选区。Web 执行时复核同一位置，确认选区触及的最后一个合法顶层块边界或空段落，再把焦点交给就地草稿。取消保留原文、选区和历史。完成新建及就地编辑器中显式删除已提交公式各形成一次可撤销编辑。
 
@@ -78,7 +78,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
 
-源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。源码 ⌘K 在发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
+源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码内部、保护范围和无法确认的边界拒绝动作。解析器确认闭合的顶层围栏允许在闭合行右端的折叠光标处向后插入，包括文件没有末尾换行的情况。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
+
+源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码 ⌘K 和 ⌥⌘C 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 
 打开链接面板只转移焦点，面板内鼠标操作保留表单焦点。确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
 

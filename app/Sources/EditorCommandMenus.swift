@@ -179,7 +179,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     controller.refreshEditorCommands(
       verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu,
       verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu,
-      verifySourceLink: menu === insertMenu, verifyMermaid: menu === insertMenu
+      verifySourceLink: menu === insertMenu, verifySourceCodeBlock: menu === insertMenu,
+      verifyMermaid: menu === insertMenu
     ) { [weak menu] in
       menu?.update()
       completion()
