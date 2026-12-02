@@ -153,6 +153,12 @@ final class LocalImageStore {
 }
 
 final class LocalImageSession {
+  struct ImportSource {
+    fileprivate let data: Data
+    fileprivate let name: String
+    fileprivate let image: (mime: String, extension: String)
+  }
+
   private struct Manifest: Codable {
     let schema: Int
     let sessionID: UUID
@@ -178,7 +184,7 @@ final class LocalImageSession {
     }
   }
 
-  private static let maximumBytes = 25 * 1024 * 1024
+  static let maximumBytes = 25 * 1024 * 1024
   private let root: URL
   private let directory: URL
   private let manifestURL: URL
@@ -256,14 +262,20 @@ final class LocalImageSession {
     authorizedDirectory: URL?,
     importIntent: LocalImageAsset.ImportIntent? = nil
   ) throws -> LocalImageAsset {
-    let data = try Self.readRegularFile(sourceURL)
-    return try importData(
-      data,
-      sourceExtension: sourceURL.pathExtension,
-      preferredName: preferredName ?? sourceURL.lastPathComponent,
+    try importSource(
+      Self.fileImportSource(from: sourceURL, preferredName: preferredName),
       documentURL: documentURL,
       authorizedDirectory: authorizedDirectory,
       importIntent: importIntent)
+  }
+
+  static func fileImportSource(from url: URL, preferredName: String? = nil) throws -> ImportSource {
+    guard url.isFileURL, [nil, "", "localhost"].contains(url.host?.lowercased()) else {
+      throw LocalImageError.invalidSource
+    }
+    let data = try readRegularFile(url)
+    return try checkedImportSource(
+      data, extension: url.pathExtension, name: preferredName ?? url.lastPathComponent)
   }
 
   static func inspectExternalFile(_ url: URL) throws -> LocalImageInspection {
@@ -280,30 +292,40 @@ final class LocalImageSession {
     authorizedDirectory: URL?,
     importIntent: LocalImageAsset.ImportIntent? = nil
   ) throws -> LocalImageAsset {
-    try importData(
-      data,
-      sourceExtension: "png",
-      preferredName: preferredName,
+    try importSource(
+      Self.bitmapImportSource(data, preferredName: preferredName),
       documentURL: documentURL,
       authorizedDirectory: authorizedDirectory,
       importIntent: importIntent)
   }
 
-  private func importData(
-    _ data: Data,
-    sourceExtension: String,
-    preferredName: String,
+  static func bitmapImportSource(
+    _ data: Data, preferredName: String = "Pasted Image.png"
+  ) throws -> ImportSource {
+    try checkedImportSource(data, extension: "png", name: preferredName)
+  }
+
+  private static func checkedImportSource(
+    _ data: Data, extension sourceExtension: String, name: String
+  ) throws -> ImportSource {
+    guard data.count <= maximumBytes else { throw LocalImageError.sizeLimit }
+    return ImportSource(
+      data: data, name: name, image: try inspectImage(data, sourceExtension: sourceExtension))
+  }
+
+  func importSource(
+    _ source: ImportSource,
     documentURL: URL?,
     authorizedDirectory: URL?,
     importIntent: LocalImageAsset.ImportIntent?
   ) throws -> LocalImageAsset {
-    guard data.count <= Self.maximumBytes else { throw LocalImageError.sizeLimit }
-    let image = try Self.inspectImage(data, sourceExtension: sourceExtension)
+    let (data, image) = (source.data, source.image)
     let requestedName = Self.safeFilename(
-      preferredName, preferredExtension: image.extension)
+      source.name, preferredExtension: image.extension)
     let checksum = Self.sha256(data)
     let id = UUID()
     let asset: LocalImageAsset
+    let ownsNewFile: Bool
 
     if let documentURL {
       guard let authorizedDirectory else { throw LocalImageError.unauthorizedDirectory }
@@ -313,12 +335,7 @@ final class LocalImageSession {
         at: assetsDirectory, withIntermediateDirectories: true)
       let allocated = try Self.allocate(
         preferredName: requestedName, dataSHA: checksum, in: assetsDirectory)
-      if !allocated.reused {
-        try Self.atomicWrite(data, to: allocated.url)
-        guard try Self.sha256(Self.readRegularFile(allocated.url)) == checksum else {
-          throw LocalImageError.checksumMismatch
-        }
-      }
+      ownsNewFile = !allocated.reused
       let directoryName = documentURL.deletingPathExtension().lastPathComponent + ".assets"
       asset = LocalImageAsset(
         id: id,
@@ -337,10 +354,7 @@ final class LocalImageSession {
       try FileManager.default.createDirectory(at: imports, withIntermediateDirectories: true)
       let allocated = try Self.allocate(
         preferredName: requestedName, dataSHA: checksum, in: imports)
-      if !allocated.reused { try Self.atomicWrite(data, to: allocated.url) }
-      guard try Self.sha256(Self.readRegularFile(allocated.url)) == checksum else {
-        throw LocalImageError.checksumMismatch
-      }
+      ownsNewFile = !allocated.reused
       asset = LocalImageAsset(
         id: id,
         originalName: allocated.name,
@@ -354,9 +368,59 @@ final class LocalImageSession {
         insertion: .pending, pendingSaveID: nil, importIntent: importIntent,
         recoveryIntent: nil, recoveryDisposition: nil)
     }
-    assets.append(asset)
-    try persist()
+    // Reused draft imports may share bytes even though their draft URIs differ.
+    if ownsNewFile { try Self.writeNewFile(data, to: asset.storageURL) }
+    do {
+      guard try Self.sha256(Self.readRegularFile(asset.storageURL)) == checksum else {
+        throw LocalImageError.checksumMismatch
+      }
+      assets.append(asset)
+      try persist()
+    } catch {
+      if assets.last?.id == id { assets.removeLast() }
+      if ownsNewFile { try Self.removeVerifiedFile(asset) }
+      throw error
+    }
     return asset
+  }
+
+  func discardUninsertedImage(assetID: UUID, authorizedDirectory: URL?) throws {
+    guard let index = assets.firstIndex(where: { $0.id == assetID }),
+      assets[index].insertion == .pending
+    else { return }
+    let asset = assets[index]
+    let root = asset.state == .draft ? directory : authorizedDirectory
+    let accessed = authorizedDirectory?.startAccessingSecurityScopedResource() ?? false
+    defer { if accessed { authorizedDirectory?.stopAccessingSecurityScopedResource() } }
+    let sharesStorage = assets.contains {
+      $0.id != assetID && $0.storageURL.standardizedFileURL == asset.storageURL.standardizedFileURL
+    }
+    let removesFile = !sharesStorage && asset.ownership != .none
+    if removesFile {
+      guard let root,
+        asset.storageURL.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"),
+        !Self.hasSymlinkComponent(from: root, to: asset.storageURL)
+      else { throw LocalImageError.unsafePath }
+    }
+    assets.remove(at: index)
+    do { try persist() } catch {
+      assets.insert(asset, at: index)
+      throw error
+    }
+    if removesFile {
+      do { try Self.removeVerifiedFile(asset) } catch {
+        assets.insert(asset, at: index)
+        try persist()
+        throw error
+      }
+    }
+  }
+
+  private static func removeVerifiedFile(_ asset: LocalImageAsset) throws {
+    guard FileManager.default.fileExists(atPath: asset.storageURL.path),
+      let bytes = try? readRegularFile(asset.storageURL), sha256(bytes) == asset.sha256
+    else { return }
+    try FileManager.default.removeItem(at: asset.storageURL)
   }
 
   func markInsertionAccepted(assetID: UUID) throws {
@@ -673,7 +737,9 @@ final class LocalImageSession {
     guard !name.isEmpty, name != ".assets", !name.contains("/") else {
       throw LocalImageError.unsafePath
     }
-    return parent.appendingPathComponent(name, isDirectory: true)
+    let directory = parent.appendingPathComponent(name, isDirectory: true)
+    guard !hasSymlinkComponent(from: grant, to: directory) else { throw LocalImageError.unsafePath }
+    return directory
   }
 
   private static func hasSymlinkComponent(from root: URL, to target: URL) -> Bool {
@@ -736,6 +802,14 @@ final class LocalImageSession {
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try data.write(to: url, options: .atomic)
+  }
+
+  private static func writeNewFile(_ data: Data, to url: URL) throws {
+    let staging = url.deletingLastPathComponent().appendingPathComponent(
+      ".\(UUID().uuidString).tmp")
+    defer { try? FileManager.default.removeItem(at: staging) }
+    try data.write(to: staging, options: .withoutOverwriting)
+    try FileManager.default.moveItem(at: staging, to: url)
   }
 
   private static func sha256(_ data: Data) -> String {

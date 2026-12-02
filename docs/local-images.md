@@ -5,6 +5,7 @@ INK-M1-055 将图片接入正式 source-authoritative 编辑器与 `NSDocument` 
 ## 用户路径
 
 - 「插入图片…」、文件拖入和仅含位图的 Command-V 都进入同一个导入事务。普通文本剪贴板继续交给 WebKit。
+- 可视模式的「从剪贴板插入图片…」在作者触发且位置可证明时读取剪贴板。优先读取第一个可解码的受支持本地文件，其次读位图并编码为 PNG，最后打开原有文件选择器。「图片…」和 ⇧⌘I 继续打开文件选择器。
 - 命名文档要求用户显式选择 Markdown 所在目录，原字节先复制并校验 SHA-256，再插入 `文档名.assets/文件名` 相对 URI。同名同字节复用，同名异字节在插入前分配 `-2` 等唯一名。
 - 未命名文档把原字节写入 Recovery 下的会话目录，以唯一 `inkora-draft://asset/<uuid>` 绑定正文 owner。schema 3 清单为 atomic JSON，同时记录 document/session、历史导入 intent、新确认 intent 与 handoff 状态；schema 1/2 保持读取兼容。重启按会话 UUID、字节数和 SHA 恢复。无法证明原 selection 的旧记录或过期 pending 进入 `requiresConfirmation`，不在当前光标自动重投。
 - 首次保存先用一个显式 Bridge 内容事务把本会话的草稿 URI 改成确定目标 URI；再取得正式 snapshot，发布并复验全部资源，最后才允许 `NSDocument` 写 Markdown。取消授权、内容事务拒绝或资源失败均不进入 Markdown 写入。
@@ -19,6 +20,8 @@ INK-M1-055 将图片接入正式 source-authoritative 编辑器与 `NSDocument` 
 目录选择产生版本化 security-scoped bookmark；只读来源使用 read-only 选项，写入目标使用读写 bookmark。解析失败保留记录并要求重新授权，不把拒权伪装成缺图。CSP 只增加 `inkora-asset://resource` 的 `img-src`，`connect-src 'none'` 不变。
 
 PNG、JPEG、GIF、WebP 使用 ImageIO 做真实解码检查，保留源字节；剪贴板像素是唯一编码为系统 PNG 的路径。SVG/HTML 和其他格式不进入可执行预览。
+
+剪贴板导入在打开文件或目录面板前固定加载代次、可写状态、当前原文、位置依据、有向选区和焦点。面板返回后重新验证。Web 执行图片原文事务前还会向原生确认窗口、加载代次及权限，使用单次绑定核对实时投影。失效时清除本次操作新写的、未被引用的资源，共享及复用的文件保留。
 
 ## 故障与恢复
 

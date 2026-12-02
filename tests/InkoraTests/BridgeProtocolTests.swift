@@ -70,7 +70,7 @@ final class BridgeProtocolTests: XCTestCase {
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-      "insertTable", "insertImage",
+      "insertTable", "insertImage", "insertClipboardImage",
       "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
     ] {
       let command = try XCTUnwrap(BridgeEditorCommand(rawValue: name))

@@ -32,7 +32,7 @@ enum BridgeEditorCommand: String, Codable {
   case undo
   case redo
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
-  case insertTable, insertImage, find, showReplace, toggleOutline
+  case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
   case insertLink, insertCodeBlock, insertMathBlock, insertHorizontalRule, insertMermaid
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
@@ -220,6 +220,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let displayURL: String?
   let selectionAnchor: Int?
   let selectionHead: Int?
+  let clipboardImageToken: String?
   let imageOwnership: BridgeImageOwnershipProof?
   let descriptors: [BridgeImageDescriptor]?
   let rewrites: [BridgeImageRewrite]?
@@ -257,6 +258,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     displayURL: String? = nil,
     selectionAnchor: Int? = nil,
     selectionHead: Int? = nil,
+    clipboardImageToken: String? = nil,
     imageOwnership: BridgeImageOwnershipProof? = nil,
     descriptors: [BridgeImageDescriptor]? = nil,
     rewrites: [BridgeImageRewrite]? = nil,
@@ -286,6 +288,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.displayURL = displayURL
     self.selectionAnchor = selectionAnchor
     self.selectionHead = selectionHead
+    self.clipboardImageToken = clipboardImageToken
     self.imageOwnership = imageOwnership
     self.descriptors = descriptors
     self.rewrites = rewrites
@@ -466,7 +469,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     title: String?,
     displayURL: String,
     selectionAnchor: Int,
-    selectionHead: Int
+    selectionHead: Int,
+    clipboardImageToken: String? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -484,6 +488,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: displayURL,
       selectionAnchor: selectionAnchor,
       selectionHead: selectionHead,
+      clipboardImageToken: clipboardImageToken,
       descriptors: nil,
       rewrites: nil
     )
@@ -615,6 +620,9 @@ struct BridgeNativeCommand: Codable, Equatable {
     case .applyImageImport:
       try validateDocumentRevision()
       try validateDocumentEpoch()
+      if let clipboardImageToken, clipboardImageToken.isEmpty {
+        throw BridgeProtocolValidationError.missingField("clipboardImageToken")
+      }
       guard let assetID, !assetID.isEmpty else {
         throw BridgeProtocolValidationError.missingField("assetID")
       }
@@ -795,6 +803,8 @@ struct BridgeEditorEvent: Codable, Equatable {
         guard state.documentID == documentID, state.revision == revision,
           state.viewMode == viewMode,
           state.sourceDraftBinding != nil || state.sourceLinkBinding != nil
+            || (viewMode == .visual && availableCommands?.contains(.insertClipboardImage) == true
+              && state.selectionAnchor != nil && state.selectionHead != nil)
         else { throw BridgeProtocolValidationError.missingField("state.sourceBinding") }
         try Self.validateSelectionBindings(state)
       }

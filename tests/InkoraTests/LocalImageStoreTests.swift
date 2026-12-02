@@ -91,6 +91,51 @@ final class LocalImageStoreTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
   }
 
+  func testFailedImportManifestWriteLeavesNoPublishedResource() throws {
+    let scratch = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let source = scratch.appendingPathComponent("source.png")
+    try png.write(to: source)
+    let root = scratch.appendingPathComponent("Recovery")
+    let sessionID = UUID()
+    let session = try LocalImageStore(root: root).begin(documentID: "doc", sessionID: sessionID)
+    let manifest = root.appendingPathComponent("\(sessionID.uuidString.lowercased())/manifest.json")
+    try FileManager.default.removeItem(at: manifest)
+    try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+    let documentURL = scratch.appendingPathComponent("Note.md")
+
+    XCTAssertThrowsError(
+      try session.importFile(from: source, documentURL: documentURL, authorizedDirectory: scratch))
+    XCTAssertTrue(session.assets.isEmpty)
+    XCTAssertFalse(
+      FileManager.default.fileExists(
+        atPath: scratch.appendingPathComponent("Note.assets/source.png").path))
+    XCTAssertEqual(try Data(contentsOf: source), png)
+  }
+
+  func testDiscardingUninsertedAttemptKeepsReusedAndSharedImageBytes() throws {
+    let scratch = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let session = try LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+      .begin(documentID: "doc", sessionID: UUID())
+    let doc = scratch.appendingPathComponent("Note.md")
+    let original = try session.importBitmapPNG(png, documentURL: doc, authorizedDirectory: scratch)
+    try session.markInsertionAccepted(assetID: original.id)
+    let reused = try session.importBitmapPNG(png, documentURL: doc, authorizedDirectory: scratch)
+    XCTAssertEqual(reused.state, .reused)
+    try session.discardUninsertedImage(assetID: reused.id, authorizedDirectory: scratch)
+    XCTAssertEqual(try Data(contentsOf: original.storageURL), png)
+
+    let first = try session.importBitmapPNG(png, documentURL: nil, authorizedDirectory: nil)
+    let second = try session.importBitmapPNG(png, documentURL: nil, authorizedDirectory: nil)
+    XCTAssertEqual(first.storageURL, second.storageURL)
+    try session.discardUninsertedImage(assetID: first.id, authorizedDirectory: nil)
+    XCTAssertEqual(try Data(contentsOf: second.storageURL), png)
+    try session.discardUninsertedImage(assetID: second.id, authorizedDirectory: nil)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: second.storageURL.path))
+    XCTAssertEqual(session.assets.map(\.id), [original.id])
+  }
+
   func testRejectsUnsupportedOrMismatchedBytesWithoutCreatingAnAsset() throws {
     let scratch = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }
