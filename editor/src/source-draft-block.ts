@@ -35,10 +35,10 @@ function planDraftBlock(
       // A lone opening marker can also match the closing line's spelling.
       const closedFence = token.type === "fence" && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
       const outsideClosedFence = closedFence && empty && from === end && token.level === 0;
-      // A table can follow the selection's last block when the whole fence
-      // lies inside the selection and neither endpoint is inside the fence.
-      const crossesClosedFence = kind === "table" && closedFence && from <= start && end < to;
-      return !outsideClosedFence && !crossesClosedFence && touches(start, end);
+      // A table selection can cover the whole fence without selecting the
+      // newline after its closing marker.
+      const coversClosedFence = kind === "table" && closedFence && from <= start && end <= to;
+      return !outsideClosedFence && !coversClosedFence && touches(start, end);
     });
     if (touchesCode ||
         references.some(ref => touches(lines[ref.startLine].start, lines[ref.endLine - 1].contentEnd))) return;

@@ -2648,9 +2648,28 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
-  private func exerciseSourceTableAcrossFence(useShortcut: Bool) async throws {
+  func testNativeSourceTableMenuAcceptsSelectionEndingAtClosingFence() async throws {
+    try await exerciseSourceTableAcrossFence(
+      useShortcut: false, endAtFence: true, fence: "~~~", fenceEOL: "\n")
+    try await exerciseSourceTableAcrossFence(
+      useShortcut: false, endAtFence: true, fence: "```", fenceEOL: "\r\n")
+  }
+
+  @MainActor
+  func testNativeSourceTableShortcutAcceptsSelectionEndingAtClosingFence() async throws {
+    try await exerciseSourceTableAcrossFence(
+      useShortcut: true, endAtFence: true, fence: "~~~", fenceEOL: "\n")
+    try await exerciseSourceTableAcrossFence(
+      useShortcut: true, endAtFence: true, fence: "```", fenceEOL: "\r\n")
+  }
+
+  @MainActor
+  private func exerciseSourceTableAcrossFence(
+    useShortcut: Bool, endAtFence: Bool = false, fence: String = "````", fenceEOL: String = "\r\n"
+  ) async throws {
     let type = "net.daringfireball.markdown"
-    let raw = "甲段\n\n````swift\r\n原有代码  \n````\r\n\r\n乙段\r\n\r\n__尾部__  \n"
+    let afterFence = fenceEOL + fenceEOL
+    let raw = "甲段\n\n\(fence)swift\r\n原有代码  \n\(fence)\(afterFence)乙段\r\n\r\n__尾部__  \n"
     let bom = Data([0xEF, 0xBB, 0xBF])
     let original = bom + Data(raw.utf8)
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
@@ -2674,12 +2693,15 @@ final class EditorWebViewTests: XCTestCase {
     let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
     let action = try XCTUnwrap(table.action)
     let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+    let selectionEnd =
+      endAtFence
+      ? "area.value.lastIndexOf('\(fence)') + \(fence.utf16.count)" : "area.value.indexOf('乙') + 1"
     _ = try await web.evaluateJavaScript(
       """
       document.querySelector('.editor-mode-\(useShortcut ? "source" : "split")').click();
       const area = document.querySelector('textarea#editor');
       area.focus();
-      area.setSelectionRange(area.value.indexOf('甲'), area.value.indexOf('乙') + 1,
+      area.setSelectionRange(area.value.indexOf('甲'), \(selectionEnd),
         '\(useShortcut ? "forward" : "backward")');
       """)
     let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
@@ -2688,7 +2710,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertFalse(controller.canPerformEditorCommand(.insertCodeBlock))
     await refreshMenu(tableMenu, using: menus, in: controller)
     let tableEnabled = controller.validateUserInterfaceItem(table)
-    XCTAssertTrue(tableEnabled, "跨过闭合围栏到普通段落后应启用插入表格")
+    XCTAssertTrue(tableEnabled, "闭合围栏的外侧选区应启用插入表格 \(fence) \(fenceEOL.debugDescription)")
     for command in tableMenu.items.dropFirst() where !command.isSeparatorItem {
       XCTAssertFalse(controller.validateUserInterfaceItem(command), command.title)
     }
@@ -2711,8 +2733,13 @@ final class EditorWebViewTests: XCTestCase {
       "Array.from(\(dialog).querySelectorAll('input[type=number]'), field => field.value)")
     XCTAssertEqual(size as? [String], ["2", "2"])
     _ = try await web.evaluateJavaScript("\(dialog).querySelector('button[type=submit]').click()")
-    let block = "|  |  |\r\n| --- | --- |\r\n|  |  |"
-    let inserted = raw.replacingOccurrences(of: "乙段", with: "乙段\r\n\r\n" + block)
+    let tableEOL = endAtFence ? fenceEOL : "\r\n"
+    let block = ["|  |  |", "| --- | --- |", "|  |  |"].joined(separator: tableEOL)
+    let inserted =
+      endAtFence
+      ? raw.replacingOccurrences(
+        of: fence + afterFence + "乙段", with: fence + afterFence + block + afterFence + "乙段")
+      : raw.replacingOccurrences(of: "乙段", with: "乙段\r\n\r\n" + block)
     let draft = inserted.replacingOccurrences(of: "\r\n", with: "\n")
     _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
       $0 as? String == draft
@@ -2750,8 +2777,7 @@ final class EditorWebViewTests: XCTestCase {
       _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
     }
     let expected = inserted.replacingOccurrences(
-      of: block,
-      with: block.replacingOccurrences(of: "|  |  |\r\n| ---", with: "| 续写 |  |\r\n| ---"))
+      of: block, with: ["| 续写 |  |", "| --- | --- |", "|  |  |"].joined(separator: tableEOL))
     _ = try await waitForJavaScriptValue(
       in: web, script: "document.querySelector('.source-split-preview table th')?.textContent"
     ) { $0 as? String == "续写" }
@@ -2908,6 +2934,7 @@ final class EditorWebViewTests: XCTestCase {
     let cases = [
       (fenced, "area.value.indexOf('原有代码') + 1", "area.value.indexOf('乙段') + 1"),
       (fenced, "0", "area.value.indexOf('原有代码') + 1"),
+      (fenced, "0", "area.value.lastIndexOf('```') + 2"),
       (protected, "0", "area.value.indexOf('乙段') + 1"),
       ("甲段\n\n```swift\n未闭合\n", "0", "area.value.length"),
     ]
