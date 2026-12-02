@@ -38,7 +38,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var webView: WKWebView?
   private var editorState: BridgeEditorState?
   private weak var sourceLinkOriginWindow: NSWindow?
-  private var sourceLinkWindowIsCurrent = false
+  private var sourceLinkWindowGeneration = 0
+  private var sourceLinkOriginGeneration: Int?
   private var diagnosticRevision: String?
   private var automaticRecoveryAttempts = 0
   private let maximumAutomaticRecoveryAttempts = 1
@@ -164,7 +165,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     webView.bitmapPNGHandler = { [weak self] data in self?.beginPastedImageImport(data) }
     webView.sourceLinkShortcut = { [weak self] in
       guard let self, self.isSourceLink(.insertLink, at: self.editorState),
-        self.hasWritableDocument, self.ownsEditorCommandFocus
+        self.editorState?.sourceLinkBinding != nil, self.hasWritableDocument,
+        self.ownsEditorCommandFocus
       else { return false }
       self.performEditorCommand(.insertLink, sourceShortcut: true)
       return true
@@ -255,7 +257,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func reloadDocument() {
-    sourceLinkWindowIsCurrent = false
+    sourceLinkOriginGeneration = nil
     if let pending = pendingSidebarLocation {
       pendingSidebarLocation = nil
       pending.completion(EditorBridgeError.staleRevision)
@@ -515,7 +517,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func refreshEditorCommands(
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
-    verifyHorizontalRule: Bool = false, verifyMermaid: Bool = false,
+    verifyHorizontalRule: Bool = false, verifySourceLink: Bool = false, verifyMermaid: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -524,7 +526,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     bridge.requestState(
       verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
-      verifyHorizontalRule: verifyHorizontalRule, verifyMermaid: verifyMermaid
+      verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
+      verifyMermaid: verifyMermaid
     ) { _ in
       completion()
     }
@@ -546,8 +549,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let sourceLink = isSourceLink(command, at: editorState)
-    let viewMode = editorState?.viewMode
-    let revision = editorState?.revision
+    // A stale or missing Web observation can reject a shortcut, never move its target.
+    let shortcutOrigin = sourceShortcut ? editorState : nil
+    if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
+    let windowGeneration = sourceLinkWindowGeneration
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
       || (sourceLink && !sourceShortcut)
@@ -564,7 +569,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let epoch = documentEpoch
     bridge?.requestState(
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
-      verifyHorizontalRule: command == .insertHorizontalRule,
+      verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
       verifyMermaid: command == .insertMermaid
     ) {
       [weak self] result in
@@ -588,21 +593,27 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         }
       }
       if command == .insertLink, sourceLink != self.isSourceLink(command, at: state) { return }
-      if sourceShortcut, state.viewMode != viewMode || state.revision != revision { return }
+      if let origin = shortcutOrigin {
+        guard state.documentID == origin.documentID, state.revision == origin.revision,
+          state.sourceLinkBinding == origin.sourceLinkBinding
+        else { return }
+      }
       if command == .insertImage {
         self.chooseImage(nil)
       } else if command.bindsSelection {
         if sourceLink {
-          guard self.webView?.window === menuWindow else { return }
+          guard self.webView?.window === menuWindow,
+            self.sourceLinkWindowGeneration == windowGeneration
+          else { return }
           self.sourceLinkOriginWindow = menuWindow
-          self.sourceLinkWindowIsCurrent = true
+          self.sourceLinkOriginGeneration = windowGeneration
         }
         self.bridge?.executeSelectionCommand(
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
             if state.sourceDraftBinding != nil, self.webView?.window !== menuWindow { return false }
-            if sourceLink, !self.sourceLinkWindowIsCurrent { return false }
+            if sourceLink, self.sourceLinkWindowGeneration != windowGeneration { return false }
             if command.requiresWritableBlockInsertion || sourceLink, !self.hasWritableDocument {
               return false
             }
@@ -675,18 +686,20 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       selectionAnchor: sourceState?.selectionAnchor ?? state.selectionAnchor,
       selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
-      sourceDraftBinding: sourceState?.sourceDraftBinding)
+      sourceDraftBinding: sourceState?.sourceDraftBinding,
+      sourceLinkBinding: sourceState?.sourceLinkBinding)
     NSApplication.shared.mainMenu?.update()
   }
 
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool {
-    sourceLinkWindowIsCurrent && sourceLinkOriginWindow === webView?.window
+    sourceLinkOriginGeneration == sourceLinkWindowGeneration
+      && sourceLinkOriginWindow === webView?.window
       && hasWritableDocument && ownsEditorCommandFocus
   }
 
   @objc private func sourceLinkWindowDidResignKey(_ notification: Notification) {
-    if let window = notification.object as? NSWindow, window === sourceLinkOriginWindow {
-      sourceLinkWindowIsCurrent = false
+    if let window = notification.object as? NSWindow, window === webView?.window {
+      sourceLinkWindowGeneration += 1
     }
   }
 

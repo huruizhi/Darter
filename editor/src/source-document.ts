@@ -28,7 +28,17 @@ configureProjectionTokens(tokenizer);
 
 export function normalizeMarkdownLink(href: string): string | undefined {
   const normalized = tokenizer.normalizeLink(href);
-  return tokenizer.validateLink(normalized) ? normalized : undefined;
+  if (!tokenizer.validateLink(normalized)) return;
+  if (/^https?:/i.test(normalized)) {
+    // URL would repair some missing authorities by treating a path segment as the host.
+    if (!/^https?:\/\/[^/?#\\]+/i.test(normalized)) return;
+    try {
+      if (!new URL(normalized).hostname) return;
+    } catch {
+      return;
+    }
+  }
+  return normalized;
 }
 
 export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences,

@@ -224,6 +224,12 @@ function openLinkEditor(
   let awaitingNativeFocus = false;
   if (sourceLoadRequestID) {
     invalidateSourceLinkFocus = () => { sourceFocusLost = true; };
+    // WebKit may blur an input to BODY when a mouse clicks a form button.
+    // Keep the panel's input focused through its own mouse gesture; click and submit still run.
+    form.addEventListener("mousedown", event => {
+      if (event.button === 0 && form.contains(document.activeElement) &&
+          !(event.target as Element | null)?.closest("input")) event.preventDefault();
+    });
     form.addEventListener("focusout", event => {
       if (!form.contains(event.relatedTarget as Node | null)) sourceFocusLost = true;
     });
@@ -374,7 +380,7 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
 }
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
-  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" | "verifyMermaid">;
+  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" | "verifySourceLink" | "verifyMermaid">;
 
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
@@ -416,16 +422,21 @@ function editorCommandState(verification?: CommandVerification) {
     : mode === "visual" ? "visual" : undefined;
   const availableCommands = availableEditorCommands(verification);
   const sourceRule = sourceCommandTarget("insertHorizontalRule", verification?.verifyHorizontalRule);
-  const sourceLink = sourceCommandTarget("insertLink", verification !== undefined);
+  const sourceLink = sourceCommandTarget("insertLink", verification?.verifySourceLink);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
   if (sourceLink) availableCommands.push("insertLink");
   const target = sourceLink ?? sourceRule;
+  const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
+    ? runtime.sourceLinkBindingVersion?.() : undefined;
+  const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
+    (viewMode === "source" || viewMode === "split") ? { loadRequestID: acceptedLoadRequestID, draftVersion, viewMode } : undefined;
   const sourceSelection = target && acceptedLoadRequestID ? {
     sourceDraftBinding: {
       loadRequestID: acceptedLoadRequestID, draftVersion: target.draftVersion, viewMode: target.viewMode,
     },
     selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
-  } : undefined;
+    sourceLinkBinding,
+  } : sourceLinkBinding ? { sourceLinkBinding } : undefined;
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
@@ -455,7 +466,8 @@ function publishCommandAvailability(): void {
 for (const event of ["focusin", "focusout", "select", "compositionstart", "compositionend"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
 }
-document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability));
+// Some WebKit textarea selection changes target the control without bubbling.
+document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability), true);
 
 function performEditorAction(command: EditorCommand): boolean {
   if (isTableEditorCommand(command)) {
@@ -921,7 +933,8 @@ function postToNative(
   // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
   if (message.type === "stateChanged") {
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
-    if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule || verification?.verifyMermaid) &&
+    if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
+        verification?.verifySourceLink || verification?.verifyMermaid) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;

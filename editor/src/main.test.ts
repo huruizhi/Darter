@@ -1219,7 +1219,8 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
   if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: true });
+    h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: command === "insertHorizontalRule",
+      verifySourceLink: command === "insertLink" });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "source" } });
   } else unavailable("source-availability");
@@ -1229,7 +1230,8 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
   area.setSelectionRange(0, 2, "backward");
   if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: true });
+    h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: command === "insertHorizontalRule",
+      verifySourceLink: command === "insertLink" });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "split" } });
   } else unavailable("split-availability");
@@ -1301,7 +1303,7 @@ it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为�
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   const offset = raw ? 1 : 0;
   area.setSelectionRange(offset, offset);
-  h.receive({ type: "queryState", requestID: "query-link-draft" });
+  h.receive({ type: "queryState", requestID: "query-link-draft", verifySourceLink: true });
   const { selectionAnchor, selectionHead, sourceDraftBinding, availableCommands } = h.sent.at(-1)!.state!;
   expect(availableCommands).toContain("insertLink");
   h.receive({ type: "executeCommand", requestID: "open-link-draft", command: "insertLink", documentID,
@@ -1324,6 +1326,79 @@ it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为�
 });
 
 it.each([
+  ["https://例子.test/路径(a)", "https://xn--fsqu00a.test/%E8%B7%AF%E5%BE%84(a)"],
+  ["http://localhost:8080/a", "http://localhost:8080/a"],
+  ["mailto:author@example.test", "mailto:author@example.test"],
+  ["ftp://example.test/file", "ftp://example.test/file"],
+])("源码链接保留可解析的地址 %s", async (href, expected) => {
+  const h = await bootMain();
+  const documentID = "supported-source-link";
+  h.receive({ type: "loadDocument", requestID: "supported-load", documentID, revision: 0, text: "正文" });
+  h.sourceMode().click();
+  h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!.setSelectionRange(0, 2);
+  h.receive({ type: "queryState", requestID: "supported-query", verifySourceLink: true });
+  const { selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID: "supported-insert", command: "insertLink", documentID, revision: 0,
+    selectionAnchor, selectionHead, sourceDraftBinding });
+  const form = h.linkEditor()!;
+  form.querySelector<HTMLInputElement>(".link-editor-href")!.value = href;
+  form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
+  h.sourceApply().click();
+  h.visualMode().click();
+  expect(h.editorHost().querySelector("a")?.getAttribute("href")).toBe(expected);
+});
+
+it("源码链接只在显式查询时证明落点，普通选区事件无需读取原文偏移", async () => {
+  const h = await bootMain();
+  const linkDraft = await import("./source-draft-link");
+  const navigation = await import("./source-navigation");
+  const build = vi.spyOn(linkDraft, "sourceDraftLinkContext");
+  const plan = vi.spyOn(linkDraft, "sourceDraftLinkPlan");
+  const read = vi.spyOn(navigation, "readRawSelection");
+  try {
+    h.receive({ type: "loadDocument", requestID: "source-link-perf-load", documentID: "source-link-perf",
+      revision: 0, text: "甲段正文\r\n\r\n保留" });
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    await Promise.resolve();
+    build.mockClear(); plan.mockClear(); read.mockClear();
+    area.setSelectionRange(0, 2, "backward");
+    for (const event of ["selectionchange", "select"]) {
+      area.dispatchEvent(new h.dom.window.Event(event, { bubbles: true }));
+    }
+    await Promise.resolve();
+    h.receive({ type: "queryState", requestID: "ordinary-source-link-query", observeCommands: true });
+    expect.soft(build).not.toHaveBeenCalled();
+    expect.soft(plan).not.toHaveBeenCalled();
+    expect.soft(read).not.toHaveBeenCalled();
+    expect.soft(h.sent.at(-1)?.state?.availableCommands).not.toContain("insertLink");
+
+    h.receive({ type: "queryState", requestID: "verify-source-link-query", verifySourceLink: true });
+    const verified = h.sent.at(-1)!.state!;
+    expect(verified.availableCommands).toContain("insertLink");
+    expect(plan).toHaveBeenCalledTimes(1);
+    read.mockClear();
+    h.receive({ type: "queryState", requestID: "warm-source-link-query" });
+    expect(h.sent.at(-1)?.state?.sourceDraftBinding).toEqual(verified.sourceDraftBinding);
+    expect(read).not.toHaveBeenCalled();
+    area.setSelectionRange(0, 2, "forward");
+    area.dispatchEvent(new h.dom.window.Event("selectionchange", { bubbles: true }));
+    await Promise.resolve();
+    read.mockClear();
+    h.receive({ type: "queryState", requestID: "changed-source-link-query" });
+    expect.soft(h.sent.at(-1)?.state?.availableCommands).not.toContain("insertLink");
+    expect.soft(plan).toHaveBeenCalledTimes(1);
+    expect.soft(read).not.toHaveBeenCalled();
+    h.receive({ type: "executeCommand", requestID: "old-source-link-query", command: "insertLink",
+      documentID: verified.documentID, revision: verified.revision, selectionAnchor: verified.selectionAnchor,
+      selectionHead: verified.selectionHead, sourceDraftBinding: verified.sourceDraftBinding });
+    expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  } finally {
+    build.mockRestore(); plan.mockRestore(); read.mockRestore();
+  }
+});
+
+it.each([
   ["前[旧](./old)后", 1, 1],
   ["前[旧](./old)后", 3, 4],
   ["前\\[后", 2, 3],
@@ -1337,7 +1412,7 @@ it.each([
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(from, to, "backward");
-  h.receive({ type: "queryState", requestID: "query-unsafe-link" });
+  h.receive({ type: "queryState", requestID: "query-unsafe-link", verifySourceLink: true });
   const { sourceDraftBinding, availableCommands } = h.sent.at(-1)!.state!;
   expect(availableCommands).not.toContain("insertLink");
   h.receive({ type: "executeCommand", requestID: "open-unsafe-link", command: "insertLink",

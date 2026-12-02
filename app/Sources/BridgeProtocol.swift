@@ -169,13 +169,15 @@ struct BridgeEditorState: Codable, Equatable {
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
   let sourceDraftBinding: BridgeSourceDraftCommandBinding?
+  let sourceLinkBinding: BridgeSourceDraftCommandBinding?
 
   init(
     documentID: String, revision: Int, dirty: Bool, canUndo: Bool, canRedo: Bool,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
     viewMode: BridgeEditorViewMode? = nil,
-    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil
+    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil,
+    sourceLinkBinding: BridgeSourceDraftCommandBinding? = nil
   ) {
     self.documentID = documentID
     self.revision = revision
@@ -188,6 +190,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.readingWidth = readingWidth
     self.viewMode = viewMode
     self.sourceDraftBinding = sourceDraftBinding
+    self.sourceLinkBinding = sourceLinkBinding
   }
 }
 
@@ -227,6 +230,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyTables: Bool?
   let verifyMathBlock: Bool?
   let verifyHorizontalRule: Bool?
+  let verifySourceLink: Bool?
   let verifyMermaid: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
@@ -257,7 +261,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     observeCommands: Bool? = nil, loadRequestID: String? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
-    verifyMermaid: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
+    verifySourceLink: Bool? = nil, verifyMermaid: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
     authorizeBlockMathSaveAs: Bool? = nil
@@ -287,6 +291,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyTables = verifyTables
     self.verifyMathBlock = verifyMathBlock
     self.verifyHorizontalRule = verifyHorizontalRule
+    self.verifySourceLink = verifySourceLink
     self.verifyMermaid = verifyMermaid
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
@@ -411,7 +416,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   static func queryState(
     requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
     verifyTables: Bool = false, verifyMathBlock: Bool = false, verifyHorizontalRule: Bool = false,
-    verifyMermaid: Bool = false
+    verifySourceLink: Bool = false, verifyMermaid: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -434,6 +439,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       verifyTables: verifyTables ? true : nil,
       verifyMathBlock: verifyMathBlock ? true : nil,
       verifyHorizontalRule: verifyHorizontalRule ? true : nil,
+      verifySourceLink: verifySourceLink ? true : nil,
       verifyMermaid: verifyMermaid ? true : nil
     )
   }
@@ -776,13 +782,10 @@ struct BridgeEditorEvent: Codable, Equatable {
       try Self.validateRevision(revision)
       if let state {
         guard state.documentID == documentID, state.revision == revision,
-          state.viewMode == viewMode, let binding = state.sourceDraftBinding,
-          binding.viewMode == viewMode, let anchor = state.selectionAnchor,
-          let head = state.selectionHead
-        else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
-        try binding.validate()
-        try Self.validateRevision(anchor)
-        try Self.validateRevision(head)
+          state.viewMode == viewMode,
+          state.sourceDraftBinding != nil || state.sourceLinkBinding != nil
+        else { throw BridgeProtocolValidationError.missingField("state.sourceBinding") }
+        try Self.validateSelectionBindings(state)
       }
     case .ready:
       break
@@ -792,18 +795,7 @@ struct BridgeEditorEvent: Codable, Equatable {
         throw BridgeProtocolValidationError.missingField("state.documentID")
       }
       try Self.validateRevision(state.revision)
-      if let anchor = state.selectionAnchor, let head = state.selectionHead {
-        try Self.validateRevision(anchor)
-        try Self.validateRevision(head)
-      } else if state.selectionAnchor != nil || state.selectionHead != nil {
-        throw BridgeProtocolValidationError.missingField("state.selection")
-      }
-      if let binding = state.sourceDraftBinding {
-        try binding.validate()
-        guard state.viewMode == binding.viewMode, state.selectionAnchor != nil,
-          state.selectionHead != nil
-        else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
-      }
+      try Self.validateSelectionBindings(state)
     case .snapshotReady:
       try blockMathSaveAsReceipt?.validate()
       guard let requestID, !requestID.isEmpty else {
@@ -849,6 +841,27 @@ struct BridgeEditorEvent: Codable, Equatable {
           throw BridgeProtocolValidationError.invalidImageOwnership
         }
       }
+    }
+  }
+
+  private static func validateSelectionBindings(_ state: BridgeEditorState) throws {
+    if let anchor = state.selectionAnchor, let head = state.selectionHead {
+      try Self.validateRevision(anchor)
+      try Self.validateRevision(head)
+    } else if state.selectionAnchor != nil || state.selectionHead != nil {
+      throw BridgeProtocolValidationError.missingField("state.selection")
+    }
+    if let binding = state.sourceDraftBinding {
+      try binding.validate()
+      guard state.viewMode == binding.viewMode, state.selectionAnchor != nil,
+        state.selectionHead != nil
+      else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
+    }
+    if let binding = state.sourceLinkBinding {
+      try binding.validate()
+      guard state.viewMode == binding.viewMode,
+        state.sourceDraftBinding == nil || state.sourceDraftBinding == binding
+      else { throw BridgeProtocolValidationError.missingField("state.sourceLinkBinding") }
     }
   }
 

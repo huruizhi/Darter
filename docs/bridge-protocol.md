@@ -78,7 +78,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
 
-源码 `insertLink` 沿用该草稿绑定。`queryState` 验证选区的可编辑原文范围和插入后的 Markdown 语义。普通状态广播可通过 `commandsChanged.state` 附带同次采样的草稿绑定与有向选区，复用已有证明。源码 ⌘K 在菜单尚未验证时由 WKWebView 的原生键位入口发起查询。打开链接面板只转移焦点，确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
+源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询可复用已有证明。`commandsChanged.state.sourceLinkBinding` 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。源码 ⌘K 在发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。窗口失去 key 即取消该窗口已发起的请求。
+
+打开链接面板只转移焦点，面板内鼠标操作保留表单焦点。确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
 
 「Mermaid 图表」使用 `insertMermaid` 和可选的 `queryState(verifyMermaid: true)`，沿用可视块插入的写权限、焦点、修订和有向 UTF-16 选区校验。焦点在已有代码块或受保护块时拒绝。验证落点后一次提交带 `mermaid` 语言标记的闭合围栏和流程图示例，光标进入新代码块。现有本地渲染器在代码下方显示预览或错误提示，渲染状态独立于文档修订和历史。撤销恢复原文与有向选区。
 

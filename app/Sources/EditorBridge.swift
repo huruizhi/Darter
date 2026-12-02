@@ -451,6 +451,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     verifyTables: Bool = false,
     verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false,
+    verifySourceLink: Bool = false,
     verifyMermaid: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
@@ -464,7 +465,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       .queryState(
         requestID: requestID, observeCommands: true, verifyFormats: verifyFormats,
         verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
-        verifyHorizontalRule: verifyHorizontalRule, verifyMermaid: verifyMermaid)
+        verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
+        verifyMermaid: verifyMermaid)
     ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
       else { return }

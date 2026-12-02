@@ -42,6 +42,14 @@ export function sourceDraftLinkPlan(
       !($from.parent.type.allowsMarkType(schema.marks.link))) return;
   const selectedLabel = doc.textBetween(mapped.anchor, mapped.head);
   if (!collapsed && !selectedLabel) return;
+  let tableCell = false;
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const { type } = $from.node(depth);
+    if (type === schema.nodes.table_cell || type === schema.nodes.table_header) {
+      tableCell = true;
+      break;
+    }
+  }
 
   return ({ href, title = null }) => {
     try {
@@ -49,7 +57,9 @@ export function sourceDraftLinkPlan(
       if (!destination) return;
       const label = collapsed ? href : selectedLabel;
       const titleMarkup = title === null ? "" : ` "${title.replace(/[\\"&]/g, "\\$&")}"`;
-      const link = `[${escapeEditableText(label)}](${href.replace(/[\\()&]/g, "\\$&")}${titleMarkup})`;
+      const markup = `[${escapeEditableText(label)}](${href.replace(/[\\()&]/g, "\\$&")}${titleMarkup})`;
+      // The block parser consumes one escape before each pipe before it parses the inline link.
+      const link = tableCell ? markup.replaceAll("|", "\\|") : markup;
       const candidate = raw.slice(0, from) + link + raw.slice(to);
 
       const transaction = EditorState.create({ doc }).tr;
