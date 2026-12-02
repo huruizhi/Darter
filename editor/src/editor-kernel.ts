@@ -10,6 +10,8 @@ export class TextAreaEditorKernel implements EditorKernel {
   private readonly compositionListeners = new Set<(composing: boolean) => void>();
   private lastNotifiedText: string;
   private isComposing = false;
+  private compositionSelection: { start: number; end: number; direction: "forward" | "backward" | "none" } | undefined;
+  private restoreCompositionSelection = false;
   private compositionEndedAt = -Infinity;
   private originalText: string | undefined;
   private lineEndings: string[] = [];
@@ -19,10 +21,22 @@ export class TextAreaEditorKernel implements EditorKernel {
   constructor(private readonly textArea: HTMLTextAreaElement) {
     this.lastNotifiedText = textArea.value;
     textArea.addEventListener("compositionstart", () => {
+      this.restoreCompositionSelection = false;
+      this.compositionSelection = {
+        start: textArea.selectionStart, end: textArea.selectionEnd, direction: textArea.selectionDirection,
+      };
       this.isComposing = true;
       this.notifyCompositionChange();
     });
-    textArea.addEventListener("compositionend", () => {
+    textArea.addEventListener("compositionend", event => {
+      const selection = this.compositionSelection;
+      if (this.restoreCompositionSelection && event.data === "" && selection) {
+        // Cancellation removes preedit, which may have replaced selected draft text.
+        if (textArea.value !== this.lastNotifiedText) textArea.value = this.lastNotifiedText;
+        textArea.setSelectionRange(selection.start, selection.end, selection.direction);
+      }
+      this.compositionSelection = undefined;
+      this.restoreCompositionSelection = false;
       this.compositionEndedAt = textArea.ownerDocument.defaultView!.performance.now();
       this.isComposing = false;
       this.notifyIfChanged();
@@ -37,6 +51,12 @@ export class TextAreaEditorKernel implements EditorKernel {
 
   get composing(): boolean {
     return this.isComposing;
+  }
+
+  prepareMenuCompositionCancellation(): boolean {
+    if (!this.isComposing || this.textArea.ownerDocument.activeElement !== this.textArea) return false;
+    this.restoreCompositionSelection = true;
+    return true;
   }
 
   get composingOrSettling(): boolean {

@@ -173,6 +173,7 @@ export function mountBlockMathEditor(
     element,
     range,
     focus: () => area.focus(),
+    prepareMenuCompositionCancellation: () => kernel.prepareMenuCompositionCancellation(),
     apply: () => apply(),
     previewForSaveAs,
     applyForSaveAs: (rewrites: readonly ManagedImageRewrite[]) => apply(false, rewrites),

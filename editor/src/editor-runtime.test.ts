@@ -669,6 +669,39 @@ describe("editor runtime", () => {
     runtime.destroy();
   });
 
+  it.each([["", "尾部"], ["你好", "你好"]])(
+    "preserves selected Markdown on menu cancellation and accepts confirmed data %j",
+    async (confirmed, expected) => {
+      const original = "| 表头 | 列二 |\r\n| --- | --- |\r\n| 起点尾部 | 保留  |\r\n";
+      const { dom, runtime, session } = structuredRuntimeWithSession(original);
+      const editor = dom.window.document.querySelector<HTMLElement>("#editor")!;
+      let selectedAt = 0;
+      session.state.doc.descendants((node, position) => {
+        if (node.text === "起点尾部") selectedAt = position + 2;
+      });
+      expect(selectedAt).toBeGreaterThan(0);
+      const backward = TextSelection.create(session.state.doc, selectedAt + 2, selectedAt);
+      session.dispatch(session.state.tr.setSelection(backward));
+      editor.focus();
+
+      expect(runtime.prepareMenuCompositionCancellation()).toBe(false);
+      editor.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+      session.dispatch(session.state.tr.insertText("nihao", selectedAt, selectedAt + 2));
+      expect(runtime.prepareMenuCompositionCancellation()).toBe(true);
+      session.dispatch(session.state.tr.insertText(confirmed, selectedAt, selectedAt + 5));
+      editor.dispatchEvent(new dom.window.CompositionEvent("compositionend", {
+        bubbles: true, data: confirmed,
+      }));
+
+      expect(await runtime.whenCompositionStable()).toBe(true);
+      expect(runtime.getText()).toBe(original.replace("尾部", expected));
+      expect(session.status.revision).toBe(confirmed ? 1 : 0);
+      expect(runtime.status.canUndo).toBe(!!confirmed);
+      if (!confirmed) expect(session.state.selection.eq(backward)).toBe(true);
+      runtime.destroy();
+    },
+  );
+
   it("aggregates CRLF composition without changing selection or saved baseline", () => {
     const { runtime, session } = structuredRuntimeWithSession("正文\r\n");
     session.beginComposition();

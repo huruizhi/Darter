@@ -468,6 +468,28 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return responder.isDescendant(of: webView)
   }
 
+  func prepareMenuCompositionCancellation(from responder: NSView, clearMarkedText: Bool) {
+    guard ownsEditorCommandFocus, let webView,
+      webView.window?.firstResponder === responder
+    else { return }
+    let epoch = documentEpoch
+    // Arm restoration on menu open, before AppKit can end the composition.
+    webView.evaluateJavaScript("window.darter?.prepareMenuCompositionCancellation()") {
+      [weak self, weak responder] prepared, _ in
+      guard clearMarkedText, prepared as? Bool == true, let self, let responder,
+        self.documentEpoch == epoch,
+        self.ownsEditorCommandFocus, self.webView?.window?.firstResponder === responder,
+        let context = responder.inputContext
+      else { return }
+      // AppKit can lose its mark during menu tracking while WebKit still
+      // holds preedit. End the WebKit composition without committing it.
+      context.client.setMarkedText(
+        "", selectedRange: NSRange(location: 0, length: 0),
+        replacementRange: NSRange(location: NSNotFound, length: 0))
+      context.discardMarkedText()
+    }
+  }
+
   func refreshEditorCommands(
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false, verifyMermaid: Bool = false,

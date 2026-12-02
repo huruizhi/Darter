@@ -1,3 +1,4 @@
+import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
 import { TextAreaEditorKernel } from "./editor-kernel";
@@ -27,6 +28,33 @@ describe("textarea editor kernel", () => {
     kernel.setText(original);
 
     expect(kernel.getText()).toBe(original);
+  });
+
+  it("keeps the previous formula draft and backward selection when menu tracking cancels preedit", () => {
+    const { window } = new JSDOM("<textarea></textarea>");
+    const area = window.document.querySelector("textarea")!;
+    const kernel = new TextAreaEditorKernel(area);
+    const changes: string[] = [];
+    kernel.onChange(text => changes.push(text));
+    try {
+      kernel.setText("first\r\nlast");
+      area.value = "draft\nlast";
+      area.dispatchEvent(new window.Event("input"));
+      area.focus();
+      area.setSelectionRange(6, 10, "backward");
+      expect(kernel.prepareMenuCompositionCancellation()).toBe(false);
+      area.dispatchEvent(new window.CompositionEvent("compositionstart"));
+      area.value = "draft\nnihao";
+      expect(kernel.prepareMenuCompositionCancellation()).toBe(true);
+      area.value = "draft\n";
+      area.dispatchEvent(new window.CompositionEvent("compositionend", { data: "" }));
+
+      expect(kernel.getText()).toBe("draft\r\nlast");
+      expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([6, 10, "backward"]);
+      expect(changes).toEqual(["draft\r\nlast"]);
+    } finally {
+      window.close();
+    }
   });
 
   it("preserves CRLF line endings after an input event", () => {

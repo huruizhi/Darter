@@ -171,6 +171,7 @@ export interface EditorRuntime {
     SourceNavigationResult<{ raw: string; draftVersion: number; imageURIs: readonly string[] }> | undefined;
   stageBlockMathSaveAs?(raw: string, draftVersion: number, rewrites?: readonly ManagedImageRewrite[]):
     ((adopted: boolean) => boolean) | undefined;
+  prepareMenuCompositionCancellation(): boolean;
   whenCompositionStable(): Promise<boolean>;
   markSaved(text: string): void;
   undo(): boolean;
@@ -203,6 +204,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private compositionQuietTimer: number | undefined;
   private compositionPhase: "idle" | "active" | "settling" = "idle";
   private compositionID: unknown;
+  private menuCompositionCancellation: "idle" | "requested" | "ended" = "idle";
   private sourceCompositionUnsubscribe: (() => void) | undefined;
   private readonly stabilityWaiters = new Set<{
     resolve: (stable: boolean) => void;
@@ -431,6 +433,16 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.notifyChange("document");
     }
     return applied;
+  }
+
+  prepareMenuCompositionCancellation(): boolean {
+    if (this.blockSource) {
+      return "prepareMenuCompositionCancellation" in this.blockSource &&
+        this.blockSource.prepareMenuCompositionCancellation();
+    }
+    if (this.compositionPhase !== "active" || !this.view?.hasFocus()) return false;
+    this.menuCompositionCancellation = "requested";
+    return true;
   }
 
   whenCompositionStable(): Promise<boolean> {
@@ -1619,12 +1631,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.cancelCompositionQuietTimer();
     this.pendingCompositionConfirmation = undefined;
     this.compositionPhase = "active";
+    this.menuCompositionCancellation = "idle";
     this.compositionID = undefined;
     this.session.startComposition();
   };
 
-  private readonly handleCompositionEnd = (): void => {
+  private readonly handleCompositionEnd = (event: CompositionEvent): void => {
     if (this.compositionPhase !== "active") return;
+    this.menuCompositionCancellation = this.menuCompositionCancellation === "requested" && event.data === ""
+      ? "ended" : "idle";
     this.compositionPhase = "settling";
     this.scheduleCompositionSettlement();
   };
@@ -1649,12 +1664,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
     this.cancelCompositionQuietTimer();
     const beforeState = this.session.state;
-    if (!this.session.endComposition()) {
+    const ended = this.menuCompositionCancellation === "ended"
+      ? this.session.cancelComposition() : this.session.endComposition();
+    if (!ended) {
       this.onChange(this.status, "status");
       this.resolveStabilityWaiters(false);
       return;
     }
     this.compositionPhase = "idle";
+    this.menuCompositionCancellation = "idle";
     this.compositionID = undefined;
     this.headingEntry.canonicalized(beforeState, this.session.state, this.session.currentRaw);
     this.view?.updateState(this.session.state);
@@ -1822,6 +1840,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   cancelSourceDraft(): boolean { return false; }
   snapshotText(): SourceNavigationResult<string> { return { ok: true, value: this.text }; }
   get auxiliaryInputFocused(): boolean { return false; }
+  prepareMenuCompositionCancellation(): boolean { return false; }
   whenCompositionStable(): Promise<boolean> { return Promise.resolve(true); }
   getSourceSelection(raw: string): SourceNavigationResult<DirectedSelection> {
     if (this.text !== raw) return { ok: false, message: "文档已变化，请等待查找刷新" };

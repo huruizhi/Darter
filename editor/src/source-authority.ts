@@ -74,6 +74,8 @@ type CompositionGroup = {
   before: Snapshot;
   past: Snapshot[];
   future: Snapshot[];
+  diagnostic: string;
+  unresolvedIntent: SourceAuthoritySession['unresolvedIntent'];
 };
 
 type ProjectionContext = {
@@ -1732,6 +1734,8 @@ export class SourceAuthoritySession {
       before: this.snapshot(),
       past: [...this.past],
       future: [...this.future],
+      diagnostic: this.diagnostic,
+      unresolvedIntent: this.unresolvedIntent,
     };
   }
 
@@ -1762,6 +1766,20 @@ export class SourceAuthoritySession {
 
   beginComposition(): void {
     this.startComposition();
+  }
+
+  cancelComposition(): boolean {
+    const group = this.compositionGroup;
+    if (group) {
+      this.restore(group.before);
+      this.past = group.past;
+      this.future = group.future;
+      this.diagnostic = group.diagnostic;
+      this.unresolvedIntent = group.unresolvedIntent;
+      this.compositionGroup = null;
+      this.version++;
+    }
+    return this.endComposition();
   }
 
   endComposition(): boolean {

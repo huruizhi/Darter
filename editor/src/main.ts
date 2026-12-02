@@ -47,6 +47,7 @@ declare global {
   interface Window {
     darter: {
       receive(serialized: string): void;
+      prepareMenuCompositionCancellation(): boolean;
     };
     darterSidebar: { receive(serialized: string): void };
     webkit?: {
@@ -890,6 +891,7 @@ function recordRuntimeChange(
 }
 
 window.darter = {
+  prepareMenuCompositionCancellation: () => runtime?.prepareMenuCompositionCancellation() ?? false,
   receive(serialized: string): void {
     let requestID: string | undefined;
     try {

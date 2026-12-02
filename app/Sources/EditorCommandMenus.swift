@@ -7,6 +7,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
   private weak var formatMenu: NSMenu?
   private weak var tableMenu: NSMenu?
   private weak var insertMenu: NSMenu?
+  private weak var insertMenuEditor: EditorViewController?
+  private weak var insertMenuResponder: NSView?
 
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
@@ -142,12 +144,32 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     }
   }
 
+  func menuDidClose(_ menu: NSMenu) {
+    guard menu === insertMenu else { return }
+    defer {
+      insertMenuEditor = nil
+      insertMenuResponder = nil
+    }
+    guard let event = NSApplication.shared.currentEvent, event.type == .keyDown,
+      event.charactersIgnoringModifiers == "\u{1B}",
+      let responder = insertMenuResponder
+    else { return }
+    insertMenuEditor?.prepareMenuCompositionCancellation(from: responder, clearMarkedText: true)
+  }
+
   func menuWillOpen(_ menu: NSMenu) {
     guard
       let controller = NSApplication.shared.target(
         forAction: #selector(EditorViewController.inkoraEditorAction(_:))) as? EditorViewController,
       !(menu is EditorViewMenu) || controller.isViewMenuTarget
     else { return }
+    if menu === insertMenu,
+      let responder = NSApplication.shared.keyWindow?.firstResponder as? NSView
+    {
+      insertMenuEditor = controller
+      insertMenuResponder = responder
+      controller.prepareMenuCompositionCancellation(from: responder, clearMarkedText: false)
+    }
     refreshCommands(in: menu, using: controller)
   }
 
