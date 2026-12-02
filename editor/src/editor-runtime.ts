@@ -184,7 +184,7 @@ export interface EditorRuntime {
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   readonly visualTableProofVersion?: number;
   invalidateVisualTableProof?(): void;
-  captureVisualTableAlignment?(command: TableMenuCommand): (() => boolean) | undefined;
+  captureAuthorizedTableCommand?(command: TableMenuCommand): (() => boolean) | undefined;
   applyVisualTableCommand(command: TableMenuCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   clipboardImageTarget?(verify: boolean): object | undefined;
@@ -1103,6 +1103,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       const { tablePos, rowIndex, columnIndex } = cell;
       const prove = this.session.tableCommandProof(tablePos);
       for (const command of TABLE_EDITOR_COMMANDS) {
+        if (command === "tableFormat") {
+          if (this.session.captureTableFormatting(tablePos)) commands.push(command);
+          continue;
+        }
         const transaction = tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
         if (transaction && prove(transaction)) commands.push(command);
       }
@@ -1114,19 +1118,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   applyVisualTableCommand(command: TableMenuCommand): boolean {
     const view = this.focusedVisualView;
     const cell = view && this.visualTableTarget(view);
-    if (!view || !cell) return false;
+    if (!view || !cell || command === "tableFormat") return false;
     const { tablePos, rowIndex, columnIndex } = cell;
     return applyTableCommand(view, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex },
       transaction => this.session.prepareTableCommand(transaction));
   }
 
-  captureVisualTableAlignment(command: TableMenuCommand): (() => boolean) | undefined {
+  captureAuthorizedTableCommand(command: TableMenuCommand): (() => boolean) | undefined {
     const view = this.focusedVisualView;
     const cell = view && this.visualTableTarget(view);
     if (!view || !cell) return;
     const { tablePos, rowIndex, columnIndex } = cell;
-    const transaction = tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
-    const apply = transaction && this.session.captureTableAlignment(transaction);
+    const transaction = command === "tableFormat" ? null :
+      tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
+    const apply = command === "tableFormat" ? this.session.captureTableFormatting(tablePos) :
+      transaction && this.session.captureTableAlignment(transaction);
     if (!apply) return;
     return () => {
       if (this.focusedVisualView !== view || !apply()) return false;

@@ -96,6 +96,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     alignment.delegate = self
     tableAlignmentMenu = alignment
     menu.addItem(.separator())
+    addEditorAction("格式化表格", .tableFormat, to: menu)
+    menu.addItem(.separator())
     addEditorAction("删除表格", .tableDelete, to: menu)
     let item = NSMenuItem(title: "表格", action: nil, keyEquivalent: "")
     item.submenu = menu

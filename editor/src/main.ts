@@ -20,7 +20,7 @@ import {
   type RuntimeChangeKind,
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
-import { alignsWholeTable } from "./table-commands";
+import { requiresTableAuthorization } from "./table-commands";
 import { confirmedSavedImageOwners } from "./source-authority";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
@@ -63,7 +63,7 @@ declare global {
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
-        darterTableAlignment?: { postMessage(requestID: string): Promise<boolean> };
+        darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
@@ -470,22 +470,22 @@ function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean
   }
 }
 
-function matchesWholeTableTarget(command: EditorCommandRequest): boolean {
+function matchesAuthorizedTableTarget(command: EditorCommandRequest): boolean {
   if (!runtime || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)) return false;
   const selection = runtime?.directedSelection;
   return !!command.tableCommandBinding && command.tableCommandBinding === visualTableBinding() &&
     command.selectionAnchor === selection?.selectionAnchor && command.selectionHead === selection?.selectionHead;
 }
 
-async function receiveWholeTableCommand(command: EditorCommandRequest): Promise<void> {
+async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Promise<void> {
   const { requestID } = command;
   if (pendingTableAuthorizations.has(requestID)) return;
   pendingTableAuthorizations.add(requestID);
   try {
-    const native = window.webkit?.messageHandlers?.darterTableAlignment;
+    const native = window.webkit?.messageHandlers?.darterTableCommand;
     const apply = native && command.documentID === activeDocumentID && command.revision === activeRevision &&
-      !session.hasUsedRequestID(requestID) && matchesWholeTableTarget(command) &&
-      isTableEditorCommand(command.command) ? runtime?.captureVisualTableAlignment?.(command.command) : undefined;
+      !session.hasUsedRequestID(requestID) && matchesAuthorizedTableTarget(command) &&
+      isTableEditorCommand(command.command) ? runtime?.captureAuthorizedTableCommand?.(command.command) : undefined;
     let authorized = false;
     if (native && apply) {
       // A revocation enqueued after executeCommand may still be waiting in WK.
@@ -493,7 +493,7 @@ async function receiveWholeTableCommand(command: EditorCommandRequest): Promise<
       try { authorized = await native.postMessage(requestID) === true; }
       catch { authorized = false; }
     }
-    commitEditorCommand(command, () => authorized && matchesWholeTableTarget(command) && !!apply?.());
+    commitEditorCommand(command, () => authorized && matchesAuthorizedTableTarget(command) && !!apply?.());
   } catch (error) {
     reportBridgeError(requestID, error);
   } finally {
@@ -1029,7 +1029,7 @@ function postToNative(
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
     const { commands, sourceSelection } = editorCommandState(verification);
-    const tableCommandBinding = commands.availableCommands.some(alignsWholeTable) ? visualTableBinding() : undefined;
+    const tableCommandBinding = commands.availableCommands.some(requiresTableAuthorization) ? visualTableBinding() : undefined;
     message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection]);
   }
@@ -1257,8 +1257,8 @@ window.darter = {
           receiveSavedCopy(command);
           break;
         case "executeCommand":
-          if (alignsWholeTable(command.command)) {
-            void receiveWholeTableCommand(command);
+          if (requiresTableAuthorization(command.command)) {
+            void receiveAuthorizedTableCommand(command);
             break;
           }
           commitEditorCommand(command, () => {

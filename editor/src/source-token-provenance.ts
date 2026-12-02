@@ -90,9 +90,11 @@ type ContainerBlockRuler = {
   at(name: string, fn: ContainerBlockRule, options: { alt: string[] }): void;
 };
 
+export type AcceptedTableRow = { column: number; content: string };
+
 export function installContainerProvenance(markdown: MarkdownIt): void {
   const containerRuler = markdown.block.ruler as unknown as ContainerBlockRuler;
-  for (const name of ['paragraph', 'fence', 'code', 'lheading', 'heading']) {
+  for (const name of ['paragraph', 'fence', 'code', 'lheading', 'heading', 'table']) {
     const entry = containerRuler.__rules__?.find(rule => rule.name === name);
     if (!entry) throw Error(`markdown-it ${name} block rule unavailable`);
     const original = entry.fn;
@@ -103,6 +105,20 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
       const before = state.tokens.length;
       const accepted = original(state, start, end, silent);
       if (!accepted || silent) return accepted;
+      if (name === 'table') {
+        const opener = state.tokens[before];
+        if (opener?.type !== 'table_open' || !opener.map) return accepted;
+        const rows: AcceptedTableRow[] = [];
+        for (let line = opener.map[0]; line < opener.map[1]; line++) {
+          // Match the table rule's getLine while the enclosing list/quote
+          // still owns bMarks and tShift.
+          const from = state.bMarks[line] + state.tShift[line];
+          const physicalStart = state.src.lastIndexOf('\n', from - 1) + 1;
+          rows.push({ column: from - physicalStart, content: state.src.slice(from, state.eMarks[line]) });
+        }
+        opener.meta = { ...opener.meta, inkoraTableRows: rows };
+        return accepted;
+      }
       if (name === 'heading') {
         const opener = state.tokens[before];
         const inline = state.tokens[before + 1];
