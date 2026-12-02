@@ -376,17 +376,24 @@ function availableEditorCommands({
   return commands;
 }
 
-function editorCommandState(verification?: CommandVerification) {
+function editorCommandState(verification?: CommandVerification, hasSourceRule = false) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
-  return { availableCommands: availableEditorCommands(verification), readingWidth, viewMode };
+  const availableCommands = availableEditorCommands(verification);
+  if (hasSourceRule) availableCommands.push("insertHorizontalRule");
+  return { availableCommands, readingWidth, viewMode };
+}
+
+function sourceHorizontalRuleTarget(verify = false) {
+  if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
+  return runtime.sourceHorizontalRuleTarget?.(verify);
 }
 
 function publishCommandAvailability(): void {
   if (!app?.isConnected || !observesCommands || executingCommand || !activeDocumentID || activeRevision === undefined) return;
-  const commandState = editorCommandState();
+  const commandState = editorCommandState(undefined, !!sourceHorizontalRuleTarget());
   const signature = JSON.stringify([activeDocumentID, activeRevision, commandState]);
   if (signature === commandStateSignature) return;
   commandStateSignature = signature;
@@ -846,8 +853,16 @@ function postToNative(
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const commandState = editorCommandState(verification);
-    message = { ...message, state: { ...message.state, ...commandState } };
+    const sourceRule = sourceHorizontalRuleTarget(verification?.verifyHorizontalRule);
+    const commandState = editorCommandState(verification, !!sourceRule);
+    const sourceDraftBinding = sourceRule && acceptedLoadRequestID ? {
+      loadRequestID: acceptedLoadRequestID, draftVersion: sourceRule.draftVersion, viewMode: sourceRule.viewMode,
+    } : undefined;
+    message = { ...message, state: { ...message.state, ...commandState, sourceDraftBinding,
+      ...(sourceRule ? {
+        selectionAnchor: sourceRule.selection.anchor, selectionHead: sourceRule.selection.head,
+      } : {}),
+    } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
   }
   const serialized = encodeEditorMessage(message);
@@ -1059,6 +1074,15 @@ window.darter = {
                 activeLinkEditor.contains(document.activeElement));
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
+                if (command.command === "insertHorizontalRule" &&
+                    (runtime?.mode === "source" || command.sourceDraftBinding)) {
+                  const binding = command.sourceDraftBinding;
+                  const target = sourceHorizontalRuleTarget();
+                  return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
+                    binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
+                    command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head &&
+                    (runtime?.applySourceHorizontalRule?.() ?? false);
+                }
                 if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
                   command.selectionHead !== runtime?.directedSelection.selectionHead

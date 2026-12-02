@@ -18,6 +18,7 @@ interface SentMessage {
     canRedo?: boolean;
     selectionAnchor?: number;
     selectionHead?: number;
+    sourceDraftBinding?: unknown;
     availableCommands?: string[];
   };
   [key: string]: unknown;
@@ -1217,13 +1218,19 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
-  unavailable("source-availability");
+  if (command === "insertHorizontalRule") {
+    h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: true });
+    expect(h.sent.at(-1)?.state?.availableCommands).toContain(command);
+  } else unavailable("source-availability");
   attempt("source-mode");
   h.receive({ type: "executeCommand", requestID: "format-split", documentID: "format", revision: 0, command: "splitMode" });
   area.value = "保留草稿\n";
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
   area.setSelectionRange(0, 2, "backward");
-  unavailable("split-availability");
+  if (command === "insertHorizontalRule") {
+    h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: true });
+    expect(h.sent.at(-1)?.state?.availableCommands).toContain(command);
+  } else unavailable("split-availability");
   attempt("split-draft");
   expect(area.value).toBe("保留草稿\n");
   expect(h.lastRevision()).toBe(0);
@@ -1238,6 +1245,50 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   attempt("read-only", "command_rejected", { documentID: "read-only", selectionAnchor: 0 });
   h.receive({ type: "createSnapshot", requestID: "read-only-snapshot", documentID: "read-only", revision: 0 });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: readOnly, revision: 0 });
+});
+
+it("源码水平线拒绝相同修订下旧的加载与草稿版本", async () => {
+  const h = await bootMain();
+  const documentID = "source-rule";
+  const raw = "\uFEFF甲段\r\n\n乙段\r\n";
+  const load = (requestID: string) => {
+    h.receive({ type: "loadDocument", requestID, documentID, revision: 0, text: raw });
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector<HTMLTextAreaElement>("#editor")!;
+    area.setSelectionRange(1, 2, "backward");
+    return area;
+  };
+  const query = (requestID: string) => {
+    h.receive({ type: "queryState", requestID, verifyHorizontalRule: true });
+    const state = h.sent.at(-1)!.state!;
+    expect(state.availableCommands).toContain("insertHorizontalRule");
+    const { selectionAnchor, selectionHead, sourceDraftBinding } = state;
+    return { documentID, revision: state.revision, selectionAnchor, selectionHead, sourceDraftBinding };
+  };
+  const execute = (requestID: string, binding: ReturnType<typeof query>) => {
+    h.receive({ type: "executeCommand", requestID, command: "insertHorizontalRule", ...binding });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  load("first-source-load");
+  const previousLoad = query("first-source-query");
+  const area = load("second-source-load");
+  const previousDraft = query("second-source-query");
+  expect(execute("stale-source-load", previousLoad)).toMatchObject({ code: "command_rejected" });
+  expect(execute("other-document", { ...previousDraft, documentID: "other" })).toMatchObject({ code: "stale_revision" });
+
+  for (const text of ["\uFEFF新段\n\n乙段\n", "\uFEFF甲段\n\n乙段\n"]) {
+    area.value = text;
+    area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+    area.setSelectionRange(1, 2, "backward");
+  }
+  const current = query("current-source-query");
+  expect(execute("stale-source-draft", previousDraft)).toMatchObject({ code: "command_rejected" });
+  expect(execute("new-source-draft", current)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false } });
+  expect(area.value).toBe("\uFEFF甲段\n\n---\n\n\n\n乙段\n");
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "source-rule-snapshot", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "source-rule-snapshot")).toMatchObject({ type: "snapshotReady",
+    text: "\uFEFF甲段\r\n\r\n---\r\n\r\n\r\n\n乙段\r\n", revision: 1 });
 });
 
 it.each([

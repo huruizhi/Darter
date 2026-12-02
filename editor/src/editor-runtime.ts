@@ -35,6 +35,7 @@ import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-edito
 import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
+import { planDraftHorizontalRule } from "./horizontal-rule-source";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
 import type { Node as PMNode } from "prosemirror-model";
@@ -91,6 +92,10 @@ export interface EditorRuntimeStatus {
 export type EditorMode = "visual" | "source" | "read_only";
 export type RuntimeChangeKind = "document" | "status";
 type SourceDraftSnapshot = { raw: string; selection: RawSelection };
+type SourceDraftCommandTarget = SourceDraftSnapshot & {
+  draftVersion: number;
+  viewMode: "source" | "split";
+};
 
 export interface LinkEditBinding {
   readonly raw: string;
@@ -151,6 +156,8 @@ export interface EditorRuntime {
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
+  sourceHorizontalRuleTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
+  applySourceHorizontalRule?(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
@@ -199,6 +206,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private sourcePreview: ReturnType<typeof mountSourceSplitPreview> | undefined;
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
   private readonly sourceDraftFuture: SourceDraftSnapshot[] = [];
+  private sourceDraftVersion = 0;
+  private sourceRuleProof?: {
+    target: SourceDraftCommandTarget;
+    plan: ReturnType<typeof planDraftHorizontalRule>;
+  };
   private textArea: HTMLTextAreaElement | undefined;
   private sourceKernel: TextAreaEditorKernel | undefined;
   private compositionQuietTimer: number | undefined;
@@ -269,6 +281,61 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.sourcePreview = mountSourceSplitPreview(this.parent, this.imageResources);
       this.sourcePreview.update(this.sourceKernel!.getText(), true);
     }
+    this.invalidateSourceCommandTarget();
+    this.onChange(this.status, "status");
+    return true;
+  }
+
+  private invalidateSourceCommandTarget(): void {
+    this.sourceDraftVersion += 1;
+    this.sourceRuleProof = undefined;
+  }
+
+  private focusedSourceDraft(): SourceDraftCommandTarget | undefined {
+    const area = this.textArea;
+    const draft = this.session.draft;
+    if (!draft || !area || area.readOnly || area.disabled ||
+        area.ownerDocument.activeElement !== area || this.sourceKernel?.composingOrSettling ||
+        this.composing || this.auxiliaryInputFocused) return;
+    const selection = readRawSelection(
+      draft.raw, area.value, area.selectionStart, area.selectionEnd, area.selectionDirection,
+    );
+    if (!selection.ok) return;
+    return {
+      raw: draft.raw,
+      selection: { ...selection.value, affinity: "right" },
+      draftVersion: this.sourceDraftVersion,
+      viewMode: this.sourcePreviewOpen ? "split" : "source",
+    };
+  }
+
+  sourceHorizontalRuleTarget(verify: boolean): SourceDraftCommandTarget | undefined {
+    if (this.options.allowsBlockMathEditing?.() === false || (!verify && !this.sourceRuleProof)) return;
+    const target = this.focusedSourceDraft();
+    if (!target) return;
+    const cached = this.sourceRuleProof;
+    const matches = cached?.target.draftVersion === target.draftVersion && cached.target.raw === target.raw &&
+      cached.target.selection.anchor === target.selection.anchor &&
+      cached.target.selection.head === target.selection.head;
+    if (!matches && verify) {
+      this.sourceRuleProof = { target, plan: planDraftHorizontalRule(target.raw, target.selection) };
+    }
+    if ((matches || verify) && this.sourceRuleProof?.plan) return target;
+  }
+
+  applySourceHorizontalRule(): boolean {
+    const target = this.sourceHorizontalRuleTarget(false);
+    const plan = this.sourceRuleProof?.plan;
+    if (!target || !plan || !this.sourceKernel || !this.textArea) return false;
+    const selection = { anchor: plan.caret, head: plan.caret, affinity: "right" as const };
+    if (!this.session.updateDraft(plan.raw, selection)) return false;
+    this.sourceDraftPast.push({ raw: target.raw, selection: target.selection });
+    this.sourceDraftFuture.length = 0;
+    this.invalidateSourceCommandTarget();
+    this.sourceKernel.setText(plan.raw);
+    this.applySourceSelection(plan.raw, selection);
+    revealTextareaOffset(this.textArea, this.textArea.selectionStart);
+    this.sourcePreview?.update(plan.raw, true);
     this.onChange(this.status, "status");
     return true;
   }
@@ -440,6 +507,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return "prepareMenuCompositionCancellation" in this.blockSource &&
         this.blockSource.prepareMenuCompositionCancellation();
     }
+    if (this.sourceKernel) return this.sourceKernel.prepareMenuCompositionCancellation();
     if (this.compositionPhase !== "active" || !this.view?.hasFocus()) return false;
     this.menuCompositionCancellation = "requested";
     return true;
@@ -1517,6 +1585,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.parent.append(area);
     const kernel = new TextAreaEditorKernel(area);
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
+    area.addEventListener("blur", () => this.invalidateSourceCommandTarget());
     const selectionAt = (raw: string) => readRawSelection(raw, area.value,
       area.selectionStart, area.selectionEnd, area.selectionDirection);
     const syncSelection = () => {
@@ -1543,6 +1612,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       if (draft && draft.raw !== text) {
         this.sourceDraftPast.push(draft);
         this.sourceDraftFuture.length = 0;
+        this.invalidateSourceCommandTarget();
       }
       const selection = selectionAt(text);
       const rawSelection = selection.ok
@@ -1557,7 +1627,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.onChange(this.status, "status");
     });
     this.sourceCompositionUnsubscribe = kernel.onCompositionChange(composing => {
-      if (composing) this.sourcePreview?.pause();
+      if (composing) {
+        this.invalidateSourceCommandTarget();
+        this.sourcePreview?.pause();
+      }
       else {
         this.sourcePreview?.update(kernel.getText(), true);
         this.resolveStabilityWaiters(true);
@@ -1572,6 +1645,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private resetSourceDraftHistory(): void {
     this.sourceDraftPast.length = 0;
     this.sourceDraftFuture.length = 0;
+    this.invalidateSourceCommandTarget();
   }
 
   private restoreSourceDraft(from: SourceDraftSnapshot[], to: SourceDraftSnapshot[]): boolean {
@@ -1581,6 +1655,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!this.session.updateDraft(draft.raw, draft.selection)) return false;
     from.pop();
     to.push(current);
+    this.invalidateSourceCommandTarget();
     this.sourceKernel.setText(draft.raw);
     this.applySourceSelection(draft.raw, draft.selection);
     this.sourcePreview?.update(draft.raw);
