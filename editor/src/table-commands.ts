@@ -28,6 +28,7 @@ export type TableCommandMeta = {
 };
 
 export type TableSize = { columns: number; rows: number };
+export const DEFAULT_TABLE_SIZE: TableSize = { columns: 2, rows: 2 };
 export const TABLE_LIMITS = { columns: 20, rows: 100 } as const;
 export function validTableSize(size: TableSize): boolean {
   return Number.isInteger(size.columns) && Number.isInteger(size.rows) &&

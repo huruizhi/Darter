@@ -6,8 +6,9 @@ type Options = {
   initial: TableSize;
   grid?: boolean;
   isCurrent: () => boolean;
+  authorize?: () => Promise<boolean>;
   apply: (size: TableSize, confirmShrink: boolean) => boolean;
-  closed: () => void;
+  closed: (restoreFocus: boolean) => void;
 };
 
 /** A local UI intent. It never owns document content or mutates until Apply. */
@@ -47,12 +48,17 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
   const actions = doc.createElement('div'); actions.className = 'table-size-actions'; actions.append(cancel, apply);
   let closed = false;
   let composing = false;
-  const dispose = () => {
+  let focusLost = false;
+  let awaitingAuthorization = false;
+  const invalidateFocus = () => { focusLost = true; };
+  const ownsFocus = () => !focusLost && dialog.contains(doc.activeElement);
+  const dispose = (restoreFocus = false) => {
     if (closed) return;
     closed = true;
     observer.disconnect();
+    doc.defaultView?.removeEventListener('blur', invalidateFocus);
     dialog.remove();
-    options.closed();
+    options.closed(restoreFocus);
   };
   const size = (): TableSize => ({ columns: Number(columns.value), rows: Number(rows.value) });
   const shrinking = () => size().columns < options.initial.columns || size().rows < options.initial.rows;
@@ -107,24 +113,55 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
   columns.addEventListener('input', () => { confirm.checked = false; refresh(); });
   rows.addEventListener('input', () => { confirm.checked = false; refresh(); });
   confirm.addEventListener('change', refresh);
+  if (options.authorize) {
+    doc.defaultView?.addEventListener('blur', invalidateFocus);
+    dialog.addEventListener('focusout', event => {
+      if (!dialog.contains(event.relatedTarget as Node | null)) invalidateFocus();
+    });
+    // WebKit can move focus to BODY on a mouse click on a dialog button.
+    dialog.addEventListener('mousedown', event => {
+      if (event.button === 0 && ownsFocus() && (event.target as Element | null)?.closest('button')) {
+        event.preventDefault();
+      }
+    });
+  }
+  const cancelDialog = () => {
+    if (!composing) dispose(!options.authorize || ownsFocus() && options.isCurrent());
+  };
   dialog.addEventListener('compositionstart', () => { composing = true; });
   dialog.addEventListener('compositionend', () => { composing = false; if (!options.isCurrent()) dispose(); });
-  dialog.addEventListener('cancel', event => { event.preventDefault(); if (!composing) dispose(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); cancelDialog(); });
   dialog.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.isComposing && !composing) { event.preventDefault(); dispose(); }
+    if (event.key === 'Escape' && !event.isComposing && !composing) { event.preventDefault(); cancelDialog(); }
   });
-  cancel.addEventListener('click', () => { if (!composing) dispose(); });
+  cancel.addEventListener('click', cancelDialog);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (composing) return;
-    if (!options.isCurrent()) { dispose(); return; }
-    if (!validTableSize(size()) || options.grid && shrinking() && !confirm.checked) return;
-    if (options.apply(size(), confirm.checked)) dispose();
-    else error.textContent = '无法安全修改表格，请取消后重新选择。';
+    if (closed || composing || awaitingAuthorization) return;
+    if (!options.isCurrent() || options.authorize && !ownsFocus()) { dispose(); return; }
+    const requested = size();
+    if (!validTableSize(requested) || options.grid && shrinking() && !confirm.checked) return;
+    const finish = () => {
+      if (options.apply(requested, confirm.checked)) dispose(true);
+      else error.textContent = '无法安全修改表格，请取消后重新选择。';
+    };
+    if (!options.authorize) { finish(); return; }
+    awaitingAuthorization = true;
+    void options.authorize().then(allowed => {
+      if (closed) return;
+      const currentSize = size();
+      if (!allowed || composing || !ownsFocus() || !options.isCurrent() ||
+          currentSize.columns !== requested.columns || currentSize.rows !== requested.rows) {
+        dispose();
+        return;
+      }
+      awaitingAuthorization = false;
+      finish();
+    }, () => dispose());
   });
   refresh();
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
   columns.focus(); columns.select();
-  return dispose;
+  return () => dispose();
 }

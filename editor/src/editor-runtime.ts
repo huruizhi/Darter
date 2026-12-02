@@ -36,7 +36,7 @@ import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
-import { planDraftCodeBlock } from "./source-draft-code-block";
+import { planDraftCodeBlock, planDraftTable } from "./source-draft-block";
 import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -45,7 +45,7 @@ import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
 import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
-import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
+import { DEFAULT_TABLE_SIZE, TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
   normalizedLinkAttrs,
@@ -164,15 +164,17 @@ export interface EditorRuntime {
   }>;
   readonly composing: boolean;
   readonly auxiliaryInputFocused: boolean;
+  readonly sourceTableDialogOpen: boolean;
   readonly blockSourceOpen: boolean;
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
   sourceDraftBlockTarget?(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined;
-  applySourceDraftBlock?(command: SourceDraftBlockCommand): boolean;
+  applySourceDraftBlock?(command: Exclude<SourceDraftBlockCommand, "insertTable">): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(): boolean;
+  requestSourceTable?(authorize: () => Promise<boolean>): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
@@ -213,7 +215,12 @@ export type RuntimeChangeListener = (
   kind?: RuntimeChangeKind,
 ) => void;
 
-type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock";
+type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable";
+const draftBlockPlanners = {
+  insertHorizontalRule: planDraftHorizontalRule,
+  insertCodeBlock: planDraftCodeBlock,
+  insertTable: planDraftTable,
+};
 
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
@@ -232,7 +239,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }>();
   private draftLinkContext?: { raw: string; context: ReturnType<typeof sourceDraftLinkContext> };
   private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
-  private openingSourceLink = false;
+  private openingSourcePanel = false;
   private textArea: HTMLTextAreaElement | undefined;
   private sourceKernel: TextAreaEditorKernel | undefined;
   private compositionQuietTimer: number | undefined;
@@ -335,7 +342,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   sourceShortcutBindingVersion(): number | undefined {
-    if (this.options.allowsBlockMathEditing?.() === false) return;
+    if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
     const source = this.editableSourceDraft(true);
     if (!source) return;
     this.observeTextareaSelection(source.area);
@@ -376,13 +383,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const target = this.sourceDraftTarget();
     if (!target) return;
     if (sameDraftTarget(proof?.target, target)) return proof?.plan ? target : undefined;
-    const planner = command === "insertCodeBlock" ? planDraftCodeBlock : planDraftHorizontalRule;
-    const plan = planner(target.raw, target.selection);
+    const plan = draftBlockPlanners[command](target.raw, target.selection);
     this.sourceDraftBlockProofs.set(command, { target, plan });
     if (plan) return target;
   }
 
-  applySourceDraftBlock(command: SourceDraftBlockCommand): boolean {
+  applySourceDraftBlock(command: Exclude<SourceDraftBlockCommand, "insertTable">): boolean {
     const proved = this.sourceDraftBlockTarget(command, false);
     const plan = this.sourceDraftBlockProofs.get(command)?.plan;
     const current = proved && this.sourceDraftTarget();
@@ -415,7 +421,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { plan } = proof;
     const target = this.sourceDraftTarget();
     if (!target || !sameDraftTarget(proof.target, target)) return false;
-    this.openingSourceLink = true;
+    this.openingSourcePanel = true;
     try {
       request(attrs => {
         if (this.options.allowsBlockMathEditing?.() === false ||
@@ -434,7 +440,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         }
       });
     } finally {
-      this.openingSourceLink = false;
+      this.openingSourcePanel = false;
     }
     return true;
   }
@@ -1086,12 +1092,45 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private tableDialog?: () => void;
 
+  get sourceTableDialogOpen(): boolean { return this.mode === "source" && this.tableDialog !== undefined; }
+
+  requestSourceTable(authorize: () => Promise<boolean>): boolean {
+    const proof = this.sourceDraftBlockProofs.get("insertTable");
+    const target = this.sourceDraftTarget();
+    const area = this.textArea;
+    if (!proof?.plan || !target || !area || this.tableDialog ||
+        !sameDraftTarget(proof.target, target)) return false;
+    const revision = this.session.status.revision;
+    this.openingSourcePanel = true;
+    try {
+      this.tableDialog = openTableSizeDialog(this.parent, {
+        title: "插入表格", initial: DEFAULT_TABLE_SIZE, authorize,
+        isCurrent: () => !this.destroyed && this.textArea === area &&
+          this.session.status.revision === revision && this.options.allowsBlockMathEditing?.() !== false &&
+          sameDraftTarget(this.sourceDraftTarget(false), target),
+        apply: size => {
+          const plan = size.columns === DEFAULT_TABLE_SIZE.columns && size.rows === DEFAULT_TABLE_SIZE.rows
+            ? proof.plan : planDraftTable(target.raw, target.selection, size);
+          return !!plan && this.applySourceDraftInsertion(target, plan);
+        },
+        closed: restoreFocus => {
+          this.tableDialog = undefined;
+          if (restoreFocus) area.focus({ preventScroll: true });
+          if (!this.destroyed) this.onChange(this.status, "status");
+        },
+      });
+    } finally {
+      this.openingSourcePanel = false;
+    }
+    return true;
+  }
+
   requestTableInsertion(): boolean {
     const view = this.view;
     if (!view || this.blockSourceOpen || this.composing || this.mode !== "visual" || !view.editable || this.tableDialog) return false;
     const binding = view.state;
     this.tableDialog = openTableSizeDialog(this.parent, {
-      title: "插入表格", initial: { columns: 2, rows: 2 },
+      title: "插入表格", initial: DEFAULT_TABLE_SIZE,
       isCurrent: () => !this.destroyed && this.view === view && view.state === binding && !this.composing,
       apply: size => this.insertTable(size),
       closed: () => { this.tableDialog = undefined; if (!view.isDestroyed) view.focus(); },
@@ -1712,7 +1751,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
     area.addEventListener("blur", () => {
       // The panel takes focus from the bound textarea during this exact handoff.
-      if (this.openingSourceLink) this.sourceDraftBlockProofs.clear();
+      if (this.openingSourcePanel) this.sourceDraftBlockProofs.clear();
       else this.invalidateSourceCommandTarget();
     });
     const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);
@@ -2066,6 +2105,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   cancelSourceDraft(): boolean { return false; }
   snapshotText(): SourceNavigationResult<string> { return { ok: true, value: this.text }; }
   get auxiliaryInputFocused(): boolean { return false; }
+  get sourceTableDialogOpen(): boolean { return false; }
   prepareMenuCompositionCancellation(): boolean { return false; }
   whenCompositionStable(): Promise<boolean> { return Promise.resolve(true); }
   getSourceSelection(raw: string): SourceNavigationResult<DirectedSelection> {

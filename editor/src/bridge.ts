@@ -180,6 +180,7 @@ export type NativeCommand = PresentationCommand
       verifyHorizontalRule?: boolean;
       verifySourceLink?: boolean;
       verifySourceCodeBlock?: boolean;
+      verifySourceTable?: boolean;
       verifyMermaid?: boolean;
     }
   | {
@@ -410,6 +411,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifySourceCodeBlock !== undefined && typeof value.verifySourceCodeBlock !== "boolean") {
         throw new Error("Invalid verifySourceCodeBlock");
       }
+      if (value.verifySourceTable !== undefined && typeof value.verifySourceTable !== "boolean") {
+        throw new Error("Invalid verifySourceTable");
+      }
       if (value.verifyMermaid !== undefined && typeof value.verifyMermaid !== "boolean") {
         throw new Error("Invalid verifyMermaid");
       }
@@ -424,6 +428,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.verifyHorizontalRule !== undefined ? { verifyHorizontalRule: value.verifyHorizontalRule } : {}),
         ...(value.verifySourceLink !== undefined ? { verifySourceLink: value.verifySourceLink } : {}),
         ...(value.verifySourceCodeBlock !== undefined ? { verifySourceCodeBlock: value.verifySourceCodeBlock } : {}),
+        ...(value.verifySourceTable !== undefined ? { verifySourceTable: value.verifySourceTable } : {}),
         ...(value.verifyMermaid !== undefined ? { verifyMermaid: value.verifyMermaid } : {}),
       };
     case "applyImageImport":
