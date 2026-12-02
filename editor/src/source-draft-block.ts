@@ -33,6 +33,8 @@ function planDraftBlock(
     }
     if (before.opaqueSpans.some(span => {
       const { sourceStart: start, sourceEnd: end } = span;
+      // A formula insertion preserves a fully selected inline formula.
+      if (kind === "math" && span.kind === "inline_math" && !empty && from <= start && end <= to) return false;
       if (span.form === "block" && span.kind === "math" && closedMathFenceEnds.has(end) &&
           (empty ? from === end : from <= start && end <= to)) return false;
       return touches(start, end);
@@ -97,12 +99,14 @@ function planDraftBlock(
     const blockType = kind === "math" ? "protected_block" : kind;
     if (after.issues.length || after.ranges.length !== before.ranges.length + 1 ||
         inserted?.kind !== blockType || inserted.start !== start || inserted.end !== start + block.text.length) return;
-    const node = after.doc.nodeAt(inserted.pos);
-    if (!node || !block.matches(node)) return;
+    // The parser emits one top-level child per range, in the same order.
+    // Compare by child index to avoid searching from the start for each range.
+    if (!block.matches(after.doc.child(insertedIndex))) return;
     const unchanged = before.ranges.every((range, index) => {
-      const next = after.ranges[index < insertedIndex ? index : index + 1]!;
+      const nextIndex = index < insertedIndex ? index : index + 1;
+      const next = after.ranges[nextIndex]!;
       return next.start === range.start + (range.start >= at ? insertion.length : 0) &&
-        before.doc.nodeAt(range.pos)!.eq(after.doc.nodeAt(next.pos)!);
+        before.doc.child(index).eq(after.doc.child(nextIndex));
     });
     if (unchanged) return { raw: candidate, caret: start + block.caret };
   } catch {

@@ -3911,6 +3911,7 @@ final class EditorWebViewTests: XCTestCase {
     let existingMath = "$$\nx^2\n$$"
     let nestedMath = "> $$\n> x\n> $$"
     let unclosedMath = "正文\n\n$$\n未闭合"
+    let laterUnclosedMath = "首段\n\n中间段落\n\n$$\n未闭合"
     let mixed = "甲段\n\n" + code + "\r\n\r\n" + existingMath
     let cases: [(raw: String, from: Int, to: Int, expected: String?)] = [
       ("", 0, 0, formula),
@@ -3934,12 +3935,13 @@ final class EditorWebViewTests: XCTestCase {
       ("正文 [[保护]]", 6, 6, nil),
       ("正文\n\n[ref]: /地址", 14, 14, nil),
       ("正文\n\n```swift\n未闭合", 15, 15, nil),
+      (laterUnclosedMath, 1, 1, nil),
       (unclosedMath, unclosedMath.utf16.count, unclosedMath.utf16.count, nil),
     ]
     for (raw, from, to, expected) in cases {
       do {
         let body = raw == "\u{FEFF}" ? "" : raw
-        let startsAsDraft = raw == unclosedMath
+        let startsAsDraft = raw == unclosedMath || raw == laterUnclosedMath
         let (document, controller, web) = try await loadedEditor(
           initialText: startsAsDraft ? "" : raw, expectedSnapshotText: startsAsDraft ? "" : body)
         defer { document.close() }
@@ -4124,6 +4126,117 @@ final class EditorWebViewTests: XCTestCase {
     }
     XCTAssertEqual(document.bridgeRevision, 0)
     XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+  }
+
+  @MainActor
+  func testNativeSourceMathMenuPreservesSelectionAcrossInlineMath() async throws {
+    let raw = "公式 $x^2$ 后文\n\n最后一段"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let tableMenu = try XCTUnwrap(insert.item(withTitle: "表格")?.submenu)
+    let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+    let code = try XCTUnwrap(insert.item(withTitle: "代码块"))
+    let math = try XCTUnwrap(insert.item(withTitle: "数学公式块…"))
+    let action = try XCTUnwrap(math.action)
+    try await enterSourceMode(in: web)
+    _ = try await web.evaluateJavaScript("const area = document.activeElement; true;")
+    for (from, to) in [(5, 5), (0, 5), (5, 16)] {
+      _ = try await web.evaluateJavaScript("area.setSelectionRange(\(from), \(to), 'backward')")
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(math))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: math))
+      let draft = try await web.evaluateJavaScript(editorTextScript)
+      XCTAssertEqual(draft as? String, raw)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    }
+    _ = try await web.evaluateJavaScript("area.setSelectionRange(0, 16, 'backward')")
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(table))
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(code))
+    guard controller.validateUserInterfaceItem(math) else {
+      return XCTFail("选区两端都在行内公式外，应允许在最后触及的段落后插入")
+    }
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: math))
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == raw + "\n\n$$\n\n$$"
+    }
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) { $0 as? String == raw }
+    let restored = try await web.evaluateJavaScript(
+      "[area.selectionStart, area.selectionEnd, area.selectionDirection]")
+    XCTAssertEqual(restored as? NSArray, [0, 16, "backward"])
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    XCTAssertEqual(document.bridgeRevision, 0)
+  }
+
+  @MainActor
+  func testColdNativeSourceInsertMenuEnablesMathAndHorizontalRule() async throws {
+    let count =
+      ProcessInfo.processInfo.environment["INKORA_SOURCE_MATH_PROBE_BLOCKS"]
+      .flatMap(Int.init) ?? 22_000
+    let paragraphs = (1...count).map { "独立段落 \($0) text" }.joined(separator: "\n\n")
+    let raw = "前文\n\n" + paragraphs
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let rule = try XCTUnwrap(insert.item(withTitle: "水平分隔线"))
+    let math = try XCTUnwrap(insert.item(withTitle: "数学公式块…"))
+    try await enterSourceMode(in: web)
+    _ = try await web.evaluateJavaScript(
+      """
+      const proofArea = document.activeElement;
+      const initialSource = proofArea.value;
+      proofArea.setSelectionRange(1, 1);
+      const receiveMenuProof = window.darter.receive;
+      let menuProofMilliseconds;
+      window.darter.receive = serialized => {
+        const command = JSON.parse(serialized);
+        if (command.type !== 'queryState' || !command.verifyMathBlock ||
+            !command.verifyHorizontalRule || !command.verifySourceCodeBlock) {
+          return receiveMenuProof(serialized);
+        }
+        const start = performance.now();
+        try { return receiveMenuProof(serialized); }
+        finally { menuProofMilliseconds = performance.now() - start; }
+      };
+      true;
+      """)
+    let start = ContinuousClock.now
+    await refreshMenu(insert, using: menus, in: controller)
+    let nativeTime = start.duration(to: .now)
+    let ruleEnabled = controller.validateUserInterfaceItem(rule)
+    let mathEnabled = controller.validateUserInterfaceItem(math)
+    let webTime = try await web.evaluateJavaScript("menuProofMilliseconds") as? Double
+    print(
+      "SOURCE INSERT MENU PERF \(count) \(raw.utf8.count) bytes: native \(nativeTime), "
+        + "WK \(webTime ?? -1) ms, rule \(ruleEnabled), math \(mathEnabled)")
+    XCTAssertTrue(ruleEnabled, "冷开插入菜单应在原生查询预算内启用水平分隔线")
+    XCTAssertTrue(mathEnabled, "冷开插入菜单应在原生查询预算内启用数学公式块")
+    for (item, enabled, replacement) in [
+      (rule, ruleEnabled, "前文\\n\\n---\\n\\n\\n\\n"),
+      (math, mathEnabled, "前文\\n\\n$$\\n\\n$$\\n\\n"),
+    ] where enabled {
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "proofArea.value === '\(replacement)' + initialSource.slice(4)"
+      ) { $0 as? Bool == true }
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "proofArea.value === initialSource && proofArea.selectionStart === 1"
+      ) { $0 as? Bool == true }
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
   }
 
   @MainActor
