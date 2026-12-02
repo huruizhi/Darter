@@ -1218,9 +1218,14 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: command === "insertHorizontalRule",
-      verifySourceLink: command === "insertLink" });
+  const sourceVerification = {
+    verifyHorizontalRule: command === "insertHorizontalRule",
+    verifySourceLink: command === "insertLink",
+    verifyMathBlock: command === "insertMathBlock",
+  };
+  const supportsSource = Object.values(sourceVerification).some(Boolean);
+  if (supportsSource) {
+    h.receive({ type: "queryState", requestID: "source-availability", ...sourceVerification });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "source" } });
   } else unavailable("source-availability");
@@ -1229,9 +1234,8 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   area.value = "保留草稿\n";
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: command === "insertHorizontalRule",
-      verifySourceLink: command === "insertLink" });
+  if (supportsSource) {
+    h.receive({ type: "queryState", requestID: "split-availability", ...sourceVerification });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "split" } });
   } else unavailable("split-availability");
