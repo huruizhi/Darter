@@ -196,7 +196,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     func command(
       requestID: String,
       documentID: String,
-      revision: Int
+      revision: Int,
+      loadRequestID: String?
     ) -> BridgeNativeCommand {
       switch self {
       case .editorCommand(let command):
@@ -208,7 +209,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command, selectionAnchor: anchor, selectionHead: head,
-          sourceDraftBinding: sourceDraftBinding, tableCommandBinding: tableCommandBinding)
+          sourceDraftBinding: sourceDraftBinding, tableCommandBinding: tableCommandBinding,
+          loadRequestID: command == .insertFootnote ? loadRequestID : nil)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
         let selectionAnchor, let selectionHead, let clipboardImage):
@@ -233,7 +235,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private struct ActiveEditorCommand {
     let requestID: String
     let request: EditorCommandRequest
-    var tableAuthorizationConsumed = false
+    var selectionAuthorizationConsumed = false
   }
 
   weak var delegate: EditorBridgeDelegate?
@@ -255,7 +257,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var acceptedLoadRequestID: String?
   private var blockMathEditingAllowed: Bool?
   private var sentBlockMathEditingAllowed: Bool?
-  private(set) var tableCommandPermissionGeneration = 0
+  private(set) var documentEditingPermissionGeneration = 0
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
   private var pendingFormulaSaveConfirmationID: String?
@@ -466,7 +468,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false,
     verifySourceTable: Bool = false,
-    verifyMermaid: Bool = false,
+    verifyMermaid: Bool = false, verifyFootnote: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
     guard lifecycle == .ready else {
@@ -481,7 +483,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
         verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
         verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
-        verifyMermaid: verifyMermaid)
+        verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote)
     ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
       else { return }
@@ -498,7 +500,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   func updateDocumentEditingAllowed(_ allowed: Bool, invalidatingTableCommands: Bool = false) {
     if blockMathEditingAllowed != allowed {
-      tableCommandPermissionGeneration += 1
+      documentEditingPermissionGeneration += 1
     }
     blockMathEditingAllowed = allowed
     guard canPresentDocument, let documentID = revisionTracker.documentID,
@@ -755,7 +757,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       return
     }
     if message.name == "darterTableCommand" {
-      replyHandler(authorizeTableCommand(requestID), nil)
+      replyHandler(
+        authorizeSelectionCommand(requestID) { $0.requiresTableAuthorization && $1 != nil }, nil)
+      return
+    }
+    if message.name == "darterFootnoteCommand" {
+      replyHandler(
+        authorizeSelectionCommand(requestID) { command, _ in command == .insertFootnote }, nil)
       return
     }
     if message.name == "darterClipboardImage" {
@@ -786,13 +794,16 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     replyHandler(authorize(), nil)
   }
 
-  private func authorizeTableCommand(_ requestID: String) -> Bool {
+  private func authorizeSelectionCommand(
+    _ requestID: String, accepts: (BridgeEditorCommand, String?) -> Bool
+  ) -> Bool {
     guard var active = activeEditorCommand, active.requestID == requestID,
-      !active.tableAuthorizationConsumed,
-      case .selectionCommand(let command, _, _, _, _?, let isCurrent) = active.request.payload,
-      command.requiresTableAuthorization, let binding = active.request.binding
+      !active.selectionAuthorizationConsumed,
+      case .selectionCommand(let command, _, _, _, let tableBinding, let isCurrent) = active.request
+        .payload,
+      accepts(command, tableBinding), let binding = active.request.binding
     else { return false }
-    active.tableAuthorizationConsumed = true
+    active.selectionAuthorizationConsumed = true
     activeEditorCommand = active
     return canPresentDocument && acceptedLoadRequestID == pendingLoadRequestID
       && revisionTracker.documentID == binding.documentID
@@ -1166,7 +1177,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     scheduleEditorCommandTimeout(for: requestID)
     sendImmediately(
       request.payload.command(
-        requestID: requestID, documentID: commandDocumentID, revision: commandRevision)
+        requestID: requestID, documentID: commandDocumentID, revision: commandRevision,
+        loadRequestID: acceptedLoadRequestID)
     ) { [weak self] error in
       guard let self, let error else { return }
       guard self.activeEditorCommand?.requestID == requestID else { return }

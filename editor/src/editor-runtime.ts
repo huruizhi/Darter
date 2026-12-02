@@ -179,8 +179,10 @@ export interface EditorRuntime {
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
-  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[];
-  applyVisualInsertion(command: VisualInsertionCommand): boolean;
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
+    verifyFootnote: boolean): VisualInsertionCommand[];
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">): boolean;
+  captureAuthorizedFootnoteInsertion?(): (() => boolean) | undefined;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   readonly visualTableProofVersion?: number;
   invalidateVisualTableProof?(): void;
@@ -233,6 +235,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private view: EditorView | undefined;
   private blockMathDraftVersion = 0;
   private blockSource: ReturnType<typeof mountBlockSourceEditor> | ReturnType<typeof mountBlockMathEditor> | undefined;
+  private blockSourceReturnFocus?: () => void;
   private sourcePreview: ReturnType<typeof mountSourceSplitPreview> | undefined;
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
   private readonly sourceDraftFuture: SourceDraftSnapshot[] = [];
@@ -685,16 +688,20 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.openScopedSource();
   }
 
-  private openScopedSource(formula?: { pos: number; start: number; end: number }): boolean {
+  private openScopedSource(formula?: { pos: number; start: number; end: number },
+    footnote?: { referencePos: number; definitionPos: number; bodyStart: number }): boolean {
     const view = this.view;
     if (!view || this.auxiliaryInputFocused || this.composing || view.composing || this.tableDialog) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
-    const block = captureSourceBlock(raw, this.session.state, formula);
+    const block = captureSourceBlock(raw, this.session.state, formula, footnote?.definitionPos);
     if (!block || !this.session.beginSource()) return false;
     const owner = {};
     try {
-      this.blockSource = mountBlockSourceEditor(this.parent, block, this.session.rawSelection, {
+      const initial = footnote
+        ? { anchor: footnote.bodyStart, head: footnote.bodyStart, affinity: "right" as const }
+        : this.session.rawSelection;
+      this.blockSource = mountBlockSourceEditor(this.parent, block, initial, {
         composition: active => this.setQueryComposition(owner, active),
         draft: (candidate, selection) => {
           this.session.updateDraft(candidate, selection);
@@ -702,7 +709,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         },
         apply: (candidate, selection) => {
           if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
-              this.session.version !== version) return false;
+              this.session.version !== version || (footnote && this.options.allowsBlockMathEditing?.() === false)) return false;
           if (!this.session.updateDraft(candidate, selection) || !this.session.applySource()) return false;
           this.headingEntry.clear();
           this.closeBlockSource();
@@ -714,6 +721,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     } catch (error) {
       this.session.cancelSource();
       throw error;
+    }
+    if (footnote) {
+      this.blockSourceReturnFocus = () => {
+        const reference = view.nodeDOM(footnote.referencePos) as HTMLElement | null;
+        const button = reference?.querySelector<HTMLButtonElement>(".footnote-reference button");
+        button?.scrollIntoView?.({ block: "nearest" });
+        button?.focus({ preventScroll: true });
+      };
     }
     this.blockSource.focus();
     this.onChange(this.status, "status");
@@ -813,10 +828,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private closeBlockSource(focusEditor = true): void {
     const source = this.blockSource;
+    const returnFocus = this.blockSourceReturnFocus;
     this.blockSource = undefined;
+    this.blockSourceReturnFocus = undefined;
     source?.destroy();
     this.view?.updateState(this.session.state);
-    if (focusEditor) this.view?.focus();
+    if (focusEditor) {
+      this.view?.focus();
+      returnFocus?.();
+    }
   }
 
   enterSourceMode(): boolean {
@@ -1024,27 +1044,42 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return range;
   }
 
-  private readonly blockInsertionProofs = new Map<"insertHorizontalRule" | "insertMermaid", {
+  private readonly blockInsertionProofs = new Map<"insertHorizontalRule" | "insertMermaid" | "insertFootnote", {
     state: EditorState; version: number; selection: RawSelection;
     plan: ReturnType<SourceAuthoritySession["captureHorizontalRuleInsertion"]>;
   }>();
 
-  private blockInsertionPlan(view: EditorView, command: "insertHorizontalRule" | "insertMermaid", verify: boolean) {
+  private blockInsertionPlan(view: EditorView, command: "insertHorizontalRule" | "insertMermaid" | "insertFootnote", verify: boolean) {
     // The native permission update carries the document's write access.
     if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
+    if (command === "insertFootnote") {
+      const selection = this.ownerWindow.getSelection();
+      const { $anchor, $head } = view.state.selection;
+      const invalidEndpoint = (node: Node | null | undefined, endpoint: typeof $anchor): boolean => {
+        const element = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
+        if (element?.closest("a, code, table, .protected-inline, .protected-block")) return true;
+        // WebKit may report a caret from inside an atom at its parent boundary.
+        // An ordinary text node on one side gives that boundary clear ownership.
+        return node?.nodeType !== Node.TEXT_NODE &&
+          (endpoint.nodeBefore?.type.name === "protected_inline" || endpoint.nodeAfter?.type.name === "protected_inline");
+      };
+      if (invalidEndpoint(selection?.anchorNode, $anchor) || invalidEndpoint(selection?.focusNode, $head)) return;
+    }
     const { state } = view;
     const { version, rawSelection } = this.session;
     const previous = this.blockInsertionProofs.get(command);
     if (previous?.state === state && previous.version === version &&
         previous.selection === rawSelection) return previous.plan;
     if (!verify) return;
-    const plan = command === "insertMermaid"
-      ? this.session.captureMermaidInsertion() : this.session.captureHorizontalRuleInsertion();
+    const plan = command === "insertFootnote" ? this.session.captureFootnoteInsertion()
+      : command === "insertMermaid" ? this.session.captureMermaidInsertion()
+      : this.session.captureHorizontalRuleInsertion();
     this.blockInsertionProofs.set(command, { state, version, selection: rawSelection, plan });
     return plan;
   }
 
-  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[] {
+  availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
+    verifyFootnote: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
@@ -1053,10 +1088,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
     if (this.blockInsertionPlan(view, "insertHorizontalRule", verifyHorizontalRule)) commands.push("insertHorizontalRule");
     if (this.blockInsertionPlan(view, "insertMermaid", verifyMermaid)) commands.push("insertMermaid");
+    if (this.blockInsertionPlan(view, "insertFootnote", verifyFootnote)) commands.push("insertFootnote");
     return commands;
   }
 
-  applyVisualInsertion(command: VisualInsertionCommand): boolean {
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">): boolean {
     const view = this.focusedVisualView;
     if (!view) return false;
     const before = view.state;
@@ -1074,6 +1110,24 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return true;
     }
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
+  }
+
+  captureAuthorizedFootnoteInsertion(): (() => boolean) | undefined {
+    const view = this.focusedVisualView;
+    const plan = view && this.blockInsertionPlan(view, "insertFootnote", false);
+    const target = plan?.footnote;
+    if (!view || !plan || !target) return;
+    return () => {
+      if (this.focusedVisualView !== view || this.blockInsertionPlan(view, "insertFootnote", false) !== plan ||
+          !this.session.applyBlockInsertion(plan)) return false;
+      this.blockInsertionProofs.clear();
+      this.headingEntry.clear();
+      this.footnoteReturn = undefined;
+      view.updateState(this.session.state);
+      this.openScopedSource(undefined, target);
+      this.notifyChange("document");
+      return true;
+    };
   }
 
   private tableProofVersion = 0;
@@ -1354,7 +1408,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       this.sourcePreview?.update(this.session.currentRaw);
       this.applySourceSelection(this.session.currentRaw, this.session.rawSelection);
     } else {
-      const hadFocus = this.view?.hasFocus();
+      const active = this.parent.ownerDocument.activeElement;
+      const hadFocus = this.view?.hasFocus() ||
+        (this.view?.dom.contains(active) && active?.closest(".footnote-reference"));
       this.renderVisual();
       if (hadFocus) this.view?.focus();
     }
@@ -1926,6 +1982,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.sourcePreview = undefined;
     this.blockSource?.destroy();
     this.blockSource = undefined;
+    this.blockSourceReturnFocus = undefined;
     this.tableDialog?.();
     this.sourceCompositionUnsubscribe?.();
     this.sourceCompositionUnsubscribe = undefined;

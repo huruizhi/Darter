@@ -10,7 +10,7 @@ export const VISUAL_FORMAT_COMMANDS = [
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
 const VISUAL_INSERTION_COMMANDS = [
-  "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid",
+  "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
 ] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
@@ -170,6 +170,7 @@ export type NativeCommand = PresentationCommand
       selectionHead?: number;
       sourceDraftBinding?: SourceDraftCommandBinding;
       tableCommandBinding?: string;
+      loadRequestID?: string;
     }
   | {
       protocolVersion: 1;
@@ -184,6 +185,7 @@ export type NativeCommand = PresentationCommand
       verifySourceCodeBlock?: boolean;
       verifySourceTable?: boolean;
       verifyMermaid?: boolean;
+      verifyFootnote?: boolean;
     }
   | {
       protocolVersion: 1;
@@ -393,6 +395,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(requiresTableAuthorization(command) && value.tableCommandBinding !== undefined ? {
           tableCommandBinding: requireString(value, "tableCommandBinding"),
         } : {}),
+        ...(command === "insertFootnote" ? { loadRequestID: requireString(value, "loadRequestID") } : {}),
       };
     }
     case "queryState":
@@ -423,6 +426,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyMermaid !== undefined && typeof value.verifyMermaid !== "boolean") {
         throw new Error("Invalid verifyMermaid");
       }
+      if (value.verifyFootnote !== undefined && typeof value.verifyFootnote !== "boolean") {
+        throw new Error("Invalid verifyFootnote");
+      }
       return {
         protocolVersion: BRIDGE_PROTOCOL_VERSION,
         type: "queryState",
@@ -436,6 +442,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.verifySourceCodeBlock !== undefined ? { verifySourceCodeBlock: value.verifySourceCodeBlock } : {}),
         ...(value.verifySourceTable !== undefined ? { verifySourceTable: value.verifySourceTable } : {}),
         ...(value.verifyMermaid !== undefined ? { verifyMermaid: value.verifyMermaid } : {}),
+        ...(value.verifyFootnote !== undefined ? { verifyFootnote: value.verifyFootnote } : {}),
       };
     case "applyImageImport":
       return {

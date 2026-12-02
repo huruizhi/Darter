@@ -426,7 +426,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertTrue(alignment.items.allSatisfy { $0.keyEquivalent.isEmpty })
     XCTAssertEqual(
       insert.items.map { $0.isSeparatorItem ? "" : $0.title },
-      ["表格", "", "图片…", "从剪贴板插入图片…", "链接…", "", "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表"])
+      ["表格", "", "图片…", "从剪贴板插入图片…", "链接…", "", "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表", "脚注"])
     XCTAssertEqual(insert.item(withTitle: "从剪贴板插入图片…")?.keyEquivalent, "")
     XCTAssertEqual(insert.item(withTitle: "数学公式块…")?.keyEquivalent, "")
     XCTAssertEqual(
@@ -437,6 +437,8 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(insert.item(withTitle: "Mermaid 图表")?.keyEquivalent, "")
     XCTAssertEqual(
       insert.item(withTitle: "Mermaid 图表")?.representedObject as? String, "insertMermaid")
+    XCTAssertEqual(insert.item(withTitle: "脚注")?.keyEquivalent, "")
+    XCTAssertEqual(insert.item(withTitle: "脚注")?.representedObject as? String, "insertFootnote")
     for item in (Array(insert.items.dropFirst()) + table.items + alignment.items)
     where !item.isSeparatorItem && item.submenu == nil {
       XCTAssertNil(item.target)
@@ -2359,6 +2361,462 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(Data(snapshot.text.utf8), Data(saved.utf8))
     XCTAssertEqual(try reopened.data(ofType: type), bytes)
     try await checkMermaidPreview(in: reopenedWeb, label: "续写")
+  }
+
+  @MainActor
+  func testNativeFootnoteMenuInsertsAndReopensOneSourceTransaction() async throws {
+    let type = "net.daringfireball.markdown"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let prefix = "中文"
+    let suffix = "正文[^1]与[^1]，代码 `[^3]`。  \r\n\r\n[^2]: 已有定义\r\n \t\r\n"
+    let raw = prefix + suffix
+    let inserted = prefix + "[^3]" + suffix + "[^3]: "
+    let saved = inserted + "**续写**"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try (bom + Data(raw.utf8)).write(to: url)
+    var snapshotController: EditorViewController?
+    let document = InkoraDocument(snapshotRequester: { completion in
+      snapshotController!.requestSnapshot(completion: completion)
+    })
+    defer { document.close() }
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    snapshotController = controller
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    let initial = try await waitForSnapshot(from: controller)
+    XCTAssertEqual(Data(initial.text.utf8), Data(raw.utf8))
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "脚注"))
+    XCTAssertTrue(item.keyEquivalent.isEmpty)
+    let action = try XCTUnwrap(item.action)
+    let directedSelection = """
+      (() => {
+        const selection = getSelection();
+        const text = document.querySelector('#editor p').firstChild;
+        return [selection.anchorNode === text, selection.anchorOffset,
+          selection.focusNode === text, selection.focusOffset,
+          selection.rangeCount ? selection.getRangeAt(0).cloneContents().textContent : ''];
+      })()
+      """
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      const text = editor.querySelector('p').firstChild;
+      getSelection().setBaseAndExtent(text, 2, text, 0);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    let backward: NSArray = [true, 2, true, 0, "中文"]
+    let originalSelection = try await web.evaluateJavaScript(directedSelection)
+    XCTAssertEqual(originalSelection as? NSArray, backward)
+
+    let draftScript = """
+      (() => {
+        const draft = document.querySelector('.block-source-editor textarea');
+        return draft && [draft.value, draft.selectionStart, draft.selectionEnd,
+          document.activeElement === draft];
+      })()
+      """
+    func insertFootnote() async throws {
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      _ = try await waitForJavaScriptValue(in: web, script: draftScript) {
+        ($0 as? NSArray) == ["[^3]: ", 6, 6, true]
+      }
+    }
+    try await insertFootnote()
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-source-actions button').click()")
+    let referenceSelector = ".footnote-reference[data-footnote-label='3'] button"
+    let referenceFocused = try await web.evaluateJavaScript(
+      "document.activeElement === document.querySelector(\"\(referenceSelector)\")")
+    XCTAssertEqual(referenceFocused as? Bool, true)
+    let accepted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(accepted.text.utf8), Data(inserted.utf8))
+    XCTAssertEqual(accepted.revision, initial.revision + 1)
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(undone.revision, initial.revision + 2)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    let restored = try await web.evaluateJavaScript(directedSelection)
+    XCTAssertEqual(restored as? NSArray, backward)
+
+    try await insertFootnote()
+    let typed = try await web.evaluateJavaScript(
+      "document.execCommand('insertText', false, '**续写**')")
+    XCTAssertEqual(typed as? Bool, true)
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-source-actions button:last-child').click()")
+    let committed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(committed.text.utf8), Data(saved.utf8))
+    XCTAssertEqual(committed.revision, initial.revision + 4)
+    func checkNavigation(in web: WKWebView) async throws {
+      let state = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const ref = document.querySelector("\(referenceSelector)");
+          const def = document.querySelector(".footnote-definition[data-footnote-label='3']");
+          const back = def.querySelector('.footnote-back');
+          ref.click();
+          const arrives = document.activeElement === back;
+          back.click();
+          return [arrives, document.activeElement === ref,
+            def.querySelector('.footnote-body strong')?.textContent || ''];
+        })()
+        """)
+      XCTAssertEqual(state as? NSArray, [true, true, "续写"])
+    }
+    try await checkNavigation(in: web)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let bytes = bom + Data(saved.utf8)
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    XCTAssertFalse(document.isDocumentEdited)
+    document.close()
+
+    let reopened = InkoraDocument()
+    defer { reopened.close() }
+    try reopened.read(from: url, ofType: type)
+    let reopenedController = EditorViewController(
+      document: reopened, resourceBundle: Bundle(for: Self.self))
+    reopenedController.loadViewIfNeeded()
+    let reopenedWeb = try XCTUnwrap(reopenedController.view as? WKWebView)
+    let snapshot = try await waitForSnapshot(from: reopenedController)
+    XCTAssertEqual(Data(snapshot.text.utf8), Data(saved.utf8))
+    XCTAssertEqual(try reopened.data(ofType: type), bytes)
+    try await checkNavigation(in: reopenedWeb)
+  }
+
+  @MainActor
+  func testNativeFootnoteMenuRejectsProtectedStaleComposingAndReadOnlyTargets() async throws {
+    let raw =
+      "普通正文 [链接](https://example.com) 和 `代码`、$x$ 尾\r\n\r\n| 表 |\r\n| - |\r\n| 格 |"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    document.attachSidebarEditor(controller)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(raw.utf8).write(to: url)
+    document.fileType = "net.daringfireball.markdown"
+    document.fileURL = url
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "脚注"))
+    let action = try XCTUnwrap(item.action)
+    func send() {
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    }
+    func checkUnchanged(_ context: String) async throws {
+      await refreshMenu(menu, using: menus, in: controller)
+      let closed = try await web.evaluateJavaScript(
+        "!document.querySelector('.block-source-editor')")
+      XCTAssertEqual(closed as? Bool, true, context)
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(raw.utf8), context)
+      XCTAssertEqual(snapshot.revision, 0, context)
+      XCTAssertFalse(document.isDocumentEdited, context)
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      const receiveFootnote = window.darter.receive;
+      window.darter.receive = payload => {
+        const cmd = JSON.parse(payload);
+        if ((window.holdFootnote === 'queryState' && cmd.type === 'queryState' && cmd.verifyFootnote) ||
+            (window.holdFootnote === 'executeCommand' && cmd.type === 'executeCommand' && cmd.command === 'insertFootnote')) {
+          window.holdFootnote = '';
+          window.heldFootnote = payload;
+        } else receiveFootnote(payload);
+      };
+      window.releaseFootnote = () => {
+        const payload = window.heldFootnote;
+        delete window.heldFootnote;
+        receiveFootnote(payload);
+      };
+      window.selectFootnoteTarget = (selector, offset) => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        const target = editor.querySelector(selector);
+        if (!target) return false;
+        if (target.matches('.protected-inline button')) {
+          target.focus();
+          return document.activeElement === target;
+        }
+        getSelection().collapse(target.firstChild?.nodeType === Node.TEXT_NODE ? target.firstChild : target, offset);
+        document.dispatchEvent(new Event('selectionchange'));
+        return true;
+      };
+      true;
+      """)
+    for selector in ["a", "code", ".protected-inline button", "td"] {
+      let selected = try await web.evaluateJavaScript("selectFootnoteTarget('\(selector)', 0)")
+      XCTAssertEqual(selected as? Bool, true, selector)
+      await refreshMenu(menu, using: menus, in: controller)
+      guard !controller.validateUserInterfaceItem(item) else {
+        return XCTFail("受保护位置启用了脚注菜单 \(selector)")
+      }
+      send()
+      try await checkUnchanged(selector)
+    }
+    for (phase, change) in [
+      ("queryState", "selectFootnoteTarget('p', 2)"),
+      ("executeCommand", "selectFootnoteTarget('p', 2)"),
+      ("executeCommand", "reload"),
+      ("executeCommand", "composition"),
+      ("executeCommand", "read-only"),
+    ] {
+      try await selectFirstParagraph(in: web, anchor: 3, head: 0)
+      await refreshMenu(menu, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item), change)
+      _ = try await web.evaluateJavaScript("window.holdFootnote = '\(phase)'")
+      send()
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "typeof window.heldFootnote === 'string'"
+      ) {
+        $0 as? Bool == true
+      }
+      if change == "reload" {
+        controller.reloadDocument()
+        _ = try await waitForSnapshot(from: controller)
+        try await selectFirstParagraph(in: web, anchor: 3, head: 0)
+      } else if change == "composition" {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('#editor').dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}))"
+        )
+        await refreshMenu(menu, using: menus, in: controller)
+        XCTAssertFalse(controller.validateUserInterfaceItem(item))
+      } else if change == "read-only" {
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        document.refreshFileState()
+        XCTAssertEqual(document.fileState, .readOnly)
+        await refreshMenu(menu, using: menus, in: controller)
+        XCTAssertFalse(controller.validateUserInterfaceItem(item))
+      } else {
+        _ = try await web.evaluateJavaScript(change)
+      }
+      _ = try await web.evaluateJavaScript("releaseFootnote()")
+      if change == "composition" {
+        await refreshMenu(menu, using: menus, in: controller)
+        let unchanged = try await web.evaluateJavaScript(
+          "!document.querySelector('.block-source-editor')")
+        XCTAssertEqual(unchanged as? Bool, true)
+        XCTAssertEqual(document.bridgeRevision, 0)
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('#editor').dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}))"
+        )
+        try await waitForEditorCommand(.sourceMode, enabled: true, in: controller)
+      }
+      try await checkUnchanged("\(phase) \(change)")
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    document.refreshFileState()
+    try await selectFirstParagraph(in: web, anchor: 2, head: 2)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    send()
+    _ = try await waitForJavaScriptValue(in: web, script: "document.activeElement?.value") {
+      $0 as? String == "[^1]: "
+    }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-source-actions button').click()")
+    let inserted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(inserted.text, "普通[^1]" + String(raw.dropFirst(2)) + "\r\n\r\n[^1]: ")
+    XCTAssertEqual(inserted.revision, 1)
+  }
+
+  @MainActor
+  func testNativeFootnoteMenuRejectsQueuedActionAfterWindowLosesKey() async throws {
+    try await exerciseQueuedFootnoteRevocation(becomesReadOnly: false)
+  }
+
+  @MainActor
+  func testNativeFootnoteMenuRejectsQueuedActionAfterFileBecomesReadOnly() async throws {
+    try await exerciseQueuedFootnoteRevocation(becomesReadOnly: true)
+  }
+
+  @MainActor
+  private func exerciseQueuedFootnoteRevocation(becomesReadOnly: Bool) async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "甲乙正文\r\n\r\n末段  "
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(raw.utf8).write(to: url)
+    document.fileType = "net.daringfireball.markdown"
+    document.fileURL = url
+    document.attachSidebarEditor(controller)
+    document.refreshFileState()
+    let window = DocumentWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    XCTAssertTrue(window.makeFirstResponder(web))
+
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "脚注"))
+    let action = try XCTUnwrap(item.action)
+    let directedSelection = """
+      [getSelection().anchorNode?.textContent, getSelection().anchorOffset,
+        getSelection().focusNode?.textContent, getSelection().focusOffset]
+      """
+    let draftClosed = "!document.querySelector('.block-source-editor')"
+    func checkUnchanged() async throws -> Bool {
+      let closed = try await web.evaluateJavaScript(draftClosed) as? Bool
+      XCTAssertEqual(closed, true)
+      XCTAssertEqual(document.bridgeRevision, 0)
+      XCTAssertFalse(document.isDocumentEdited)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+      XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+      guard closed == true else { return false }
+      let rejected = try await requestSnapshot(from: controller)
+      XCTAssertEqual(rejected.revision, 0)
+      XCTAssertEqual(Data(rejected.text.utf8), Data(raw.utf8))
+      let selection = try await web.evaluateJavaScript(directedSelection)
+      XCTAssertEqual(selection as? NSArray, ["甲乙正文", 2, "甲乙正文", 0])
+      return true
+    }
+    try await selectFirstParagraph(in: web, anchor: 2, head: 0)
+    _ = try await web.evaluateJavaScript(
+      """
+      const receiveFootnote = window.darter.receive, footnoteMessages = [];
+      let armFootnoteQuery = false, firstFootnoteAction;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (armFootnoteQuery && message.type === 'queryState' && message.verifyFootnote) {
+          armFootnoteQuery = false;
+          receiveFootnote(serialized);
+          const deadline = performance.now() + 1250;
+          while (performance.now() < deadline) {}
+        } else {
+          if (message.command === 'insertFootnote') {
+            firstFootnoteAction ??= serialized;
+            footnoteMessages.push('execute');
+          } else if (message.type === 'setBlockMathEditingAllowed') footnoteMessages.push('revoke');
+          receiveFootnote(serialized);
+        }
+      };
+      window.replayFootnoteAction = () => { receiveFootnote(firstFootnoteAction); return true; };
+      true;
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript("armFootnoteQuery = true")
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    try await Task.sleep(for: .milliseconds(250))
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .readOnly)
+    } else {
+      window.editorIsKey = false
+      NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    let messages = try await web.evaluateJavaScript("footnoteMessages") as? [String]
+    XCTAssertEqual(messages, ["execute", "revoke"])
+    guard try await checkUnchanged() else { return }
+
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .current)
+    } else {
+      window.editorIsKey = true
+      XCTAssertTrue(window.makeFirstResponder(web))
+    }
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript("replayFootnoteAction()")
+    guard try await checkUnchanged() else { return }
+
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(in: web, script: "document.activeElement?.value") {
+      $0 as? String == "[^1]: "
+    }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-source-actions button').click()")
+    let applied = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(applied.text.utf8), Data("甲乙[^1]正文\r\n\r\n末段  \r\n\r\n[^1]: ".utf8))
+    XCTAssertEqual(applied.revision, 1)
+    XCTAssertTrue(document.isDocumentEdited)
+    XCTAssertTrue(controller.canPerformEditorCommand(.undo))
+    XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+  }
+
+  @MainActor
+  func testNativeFootnoteMenuDistinguishesAdjacentTextFromProtectedAtom() async throws {
+    let raw = "正文[^n]段落"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "脚注"))
+    let action = try XCTUnwrap(item.action)
+    let select = """
+      const footnoteEditor = document.querySelector('#editor');
+      const reference = footnoteEditor.querySelector('.protected-inline button');
+      reference.focus();
+      getSelection().selectAllChildren(reference);
+      document.dispatchEvent(new Event('selectionchange'));
+      document.activeElement === reference || reference.contains(getSelection().anchorNode);
+      """
+    let inProtectedReference = try await web.evaluateJavaScript(select)
+    XCTAssertEqual(inProtectedReference as? Bool, true)
+    await refreshMenu(menu, using: menus, in: controller)
+    guard !controller.validateUserInterfaceItem(item) else {
+      return XCTFail("受保护脚注内部应禁用脚注菜单")
+    }
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    let rejected = try await requestSnapshot(from: controller)
+    XCTAssertEqual(rejected.text, raw)
+    XCTAssertEqual(rejected.revision, 0)
+    let noDraft = try await web.evaluateJavaScript(
+      "!document.querySelector('.block-source-editor')")
+    XCTAssertEqual(noDraft as? Bool, true)
+
+    try await selectFirstParagraph(in: web, anchor: 2, head: 2)
+    let anchor = try await web.evaluateJavaScript(
+      "[getSelection().anchorNode?.nodeName, getSelection().anchorOffset]")
+    XCTAssertEqual(anchor as? NSArray, ["#text", 2])
+    await refreshMenu(menu, using: menus, in: controller)
+    guard controller.validateUserInterfaceItem(item) else {
+      return XCTFail("普通正文末尾应启用脚注菜单")
+    }
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(in: web, script: "document.activeElement?.value") {
+      $0 as? String == "[^1]: "
+    }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.block-source-actions button').click()")
+    let applied = try await requestSnapshot(from: controller)
+    XCTAssertEqual(applied.text, "正文[^1][^n]段落\n\n[^1]: ")
+    XCTAssertEqual(applied.revision, 1)
   }
 
   @MainActor
