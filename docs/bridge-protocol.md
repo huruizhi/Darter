@@ -72,7 +72,7 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 
 可视模式的 `insertLink` 和 `insertCodeBlock` 使用同一次 `queryState` 取得的有向 UTF-16 原文选区。两者要求当前窗口的 Web 编辑器获焦，执行时复核实时 DOM 与 ProseMirror 的有向选区。`insertLink` 打开 `⌘K` 使用的链接面板，支持编辑包住图片的外层链接。打开和取消保留当前原文、修订和历史，提交沿用面板的编辑目标绑定。`insertCodeBlock` 与 `⌘⌥C` 使用同一个块编辑命令，选区触及已有代码块时停用，保留围栏和语言。
 
-展开「插入」菜单及派发「数学公式块…」时以 `queryState(verifyMathBlock: true)` 验证落点。普通查询和状态广播只复用当前编辑状态已有的验证结果。Native 在派发前核对活动可写文档、焦点、修订和有向 UTF-16 原文选区。Web 执行时复核同一位置，确认选区触及的最后一个合法顶层块边界或空段落，再把焦点交给就地草稿。取消保留原文、选区和历史。完成新建及就地编辑器中显式删除已提交公式各形成一次可撤销编辑。
+展开「插入」菜单及派发「数学公式块…」时以 `queryState(verifyMathBlock: true)` 验证落点。普通查询和状态广播只复用当前编辑状态已有的验证结果。Native 在派发前核对活动可写文档、焦点、修订和有向 UTF-16 原文选区。可视模式下，Web 执行时复核同一位置，确认选区触及的最后一个合法顶层块边界或空段落，再把焦点交给就地草稿。取消保留原文、选区和历史。完成新建及就地编辑器中显式删除已提交公式各形成一次可撤销编辑。
 
 Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状态变化时向同一文档和加载代际发送 `setBlockMathEditingAllowed`。权限更新独立于内容修订，仍使用 Bridge 的 request ID 去重。已打开的公式草稿在完成或显式删除前再次检查当前权限，Escape 仍可取消。
 
@@ -81,6 +81,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
 
 源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码内部、保护范围和无法确认的边界拒绝动作。解析器确认闭合的顶层围栏允许在闭合行右端的折叠光标处向后插入，包括文件没有末尾换行的情况。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
+
+源码 `insertMathBlock` 复用 `queryState(verifyMathBlock: true)` 和草稿绑定。在已验证的顶层边界插入三行 `$$` 围栏，保留选区文字和邻接原字节，源码文本框保持焦点且光标进入中间空行。已闭合顶层围栏右端的折叠光标、完整覆盖该围栏或行内公式的选区可向后插入。端点落入这些范围内部、选区触及其他受保护片段，或草稿存在解析诊断时，动作拒绝。分栏预览沿用原有公式渲染和错误提示，撤销恢复插入前的草稿与有向选区，显式提交后才更新当前原文。
 
 源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。选区完整覆盖已确认闭合的围栏时，从最后触及的块核对落点，选区可以止于闭合行右端。命令按草稿版本和有向选区打开尺寸面板，使用现有尺寸限制，总行数含表头。面板打开期间暂停草稿撤销和重做，也拒绝此前已派发的历史命令。确认时通过 `darterSourceTable` 回复检查本次命令的 request ID、加载代次、修订、原窗口和写权限。应用前再次核对草稿、模式、有向选区和面板焦点。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
 
