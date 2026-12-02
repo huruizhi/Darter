@@ -427,11 +427,13 @@ function editorCommandState(verification?: CommandVerification) {
   const sourceLink = sourceCommandTarget("insertLink", verification?.verifySourceLink);
   const sourceCode = sourceCommandTarget("insertCodeBlock", verification?.verifySourceCodeBlock);
   const sourceTable = sourceCommandTarget("insertTable", verification?.verifySourceTable);
+  const sourceMath = sourceCommandTarget("insertMathBlock", verification?.verifyMathBlock);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
   if (sourceLink) availableCommands.push("insertLink");
   if (sourceCode) availableCommands.push("insertCodeBlock");
   if (sourceTable) availableCommands.push("insertTable");
-  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable;
+  if (sourceMath) availableCommands.push("insertMathBlock");
+  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceMath;
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
     ? runtime.sourceShortcutBindingVersion?.() : undefined;
   const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
@@ -446,11 +448,11 @@ function editorCommandState(verification?: CommandVerification) {
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
-type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable";
+type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock";
 
 function isSourceDraftInsertion(command: EditorCommand): command is SourceDraftInsertion {
   return command === "insertLink" || command === "insertHorizontalRule" ||
-    command === "insertCodeBlock" || command === "insertTable";
+    command === "insertCodeBlock" || command === "insertTable" || command === "insertMathBlock";
 }
 
 function sourceCommandTarget(command: SourceDraftInsertion, verify = false) {

@@ -1218,9 +1218,14 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: command === "insertHorizontalRule",
-      verifySourceLink: command === "insertLink" });
+  const sourceVerification = {
+    verifyHorizontalRule: command === "insertHorizontalRule",
+    verifySourceLink: command === "insertLink",
+    verifyMathBlock: command === "insertMathBlock",
+  };
+  const supportsSource = Object.values(sourceVerification).some(Boolean);
+  if (supportsSource) {
+    h.receive({ type: "queryState", requestID: "source-availability", ...sourceVerification });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "source" } });
   } else unavailable("source-availability");
@@ -1229,9 +1234,8 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   area.value = "保留草稿\n";
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule" || command === "insertLink") {
-    h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: command === "insertHorizontalRule",
-      verifySourceLink: command === "insertLink" });
+  if (supportsSource) {
+    h.receive({ type: "queryState", requestID: "split-availability", ...sourceVerification });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
       sourceDraftBinding: { viewMode: "split" } });
   } else unavailable("split-availability");
@@ -1251,9 +1255,20 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: readOnly, revision: 0 });
 });
 
-it("源码水平线拒绝相同修订下旧的加载与草稿版本", async () => {
+it.each([
+  {
+    command: "insertHorizontalRule",
+    verification: { verifyHorizontalRule: true },
+    expected: "\uFEFF甲段\r\n\r\n---\r\n\r\n\r\n\n乙段\r\n",
+  },
+  {
+    command: "insertMathBlock",
+    verification: { verifyMathBlock: true },
+    expected: "\uFEFF甲段\r\n\r\n$$\r\n\r\n$$\r\n\n乙段\r\n",
+  },
+] as const)("源码 $command 拒绝相同修订下旧的加载与草稿版本", async ({ command, verification, expected }) => {
   const h = await bootMain();
-  const documentID = "source-rule";
+  const documentID = "source-insertion";
   const raw = "\uFEFF甲段\r\n\n乙段\r\n";
   const load = (requestID: string) => {
     h.receive({ type: "loadDocument", requestID, documentID, revision: 0, text: raw });
@@ -1263,14 +1278,14 @@ it("源码水平线拒绝相同修订下旧的加载与草稿版本", async () =
     return area;
   };
   const query = (requestID: string) => {
-    h.receive({ type: "queryState", requestID, verifyHorizontalRule: true });
+    h.receive({ type: "queryState", requestID, ...verification });
     const state = h.sent.at(-1)!.state!;
-    expect(state.availableCommands).toContain("insertHorizontalRule");
+    expect(state.availableCommands).toContain(command);
     const { selectionAnchor, selectionHead, sourceDraftBinding } = state;
     return { documentID, revision: state.revision, selectionAnchor, selectionHead, sourceDraftBinding };
   };
   const execute = (requestID: string, binding: ReturnType<typeof query>) => {
-    h.receive({ type: "executeCommand", requestID, command: "insertHorizontalRule", ...binding });
+    h.receive({ type: "executeCommand", requestID, command, ...binding });
     return h.sent.find(message => message.requestID === requestID);
   };
   load("first-source-load");
@@ -1287,12 +1302,15 @@ it("源码水平线拒绝相同修订下旧的加载与草稿版本", async () =
   }
   const current = query("current-source-query");
   expect(execute("stale-source-draft", previousDraft)).toMatchObject({ code: "command_rejected" });
+  expect(execute("missing-source-binding", { ...current, sourceDraftBinding: undefined }))
+    .toMatchObject({ code: "command_rejected" });
   expect(execute("new-source-draft", current)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false } });
-  expect(area.value).toBe("\uFEFF甲段\n\n---\n\n\n\n乙段\n");
+  expect(area.value).toBe(expected.replaceAll("\r\n", "\n"));
   h.sourceApply().click();
-  h.receive({ type: "createSnapshot", requestID: "source-rule-snapshot", documentID, revision: 1 });
-  expect(h.sent.find(message => message.requestID === "source-rule-snapshot")).toMatchObject({ type: "snapshotReady",
-    text: "\uFEFF甲段\r\n\r\n---\r\n\r\n\r\n\n乙段\r\n", revision: 1 });
+  h.receive({ type: "createSnapshot", requestID: "source-insertion-snapshot", documentID, revision: 1 });
+  expect(h.sent.find(message => message.requestID === "source-insertion-snapshot")).toMatchObject({
+    type: "snapshotReady", text: expected, revision: 1,
+  });
 });
 
 it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {
