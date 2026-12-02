@@ -36,6 +36,7 @@ import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
+import { planDraftCodeBlock } from "./source-draft-code-block";
 import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -167,10 +168,10 @@ export interface EditorRuntime {
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
-  sourceHorizontalRuleTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
-  applySourceHorizontalRule?(): boolean;
+  sourceDraftBlockTarget?(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined;
+  applySourceDraftBlock?(command: SourceDraftBlockCommand): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
-  sourceLinkBindingVersion?(): number | undefined;
+  sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
@@ -212,6 +213,8 @@ export type RuntimeChangeListener = (
   kind?: RuntimeChangeKind,
 ) => void;
 
+type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock";
+
 class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly ownerWindow: Window;
   private view: EditorView | undefined;
@@ -223,10 +226,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private sourceDraftVersion = 0;
   private sourceTextareaSelection?: TextareaSelection;
   private sourceSelectionRead?: { raw: string; value: string; result: ReturnType<typeof readRawSelection> };
-  private sourceRuleProof?: {
+  private readonly sourceDraftBlockProofs = new Map<SourceDraftBlockCommand, {
     target: SourceDraftCommandTarget;
     plan: ReturnType<typeof planDraftHorizontalRule>;
-  };
+  }>();
   private draftLinkContext?: { raw: string; context: ReturnType<typeof sourceDraftLinkContext> };
   private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
   private openingSourceLink = false;
@@ -308,7 +311,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private invalidateSourceCommandTarget(): void {
     this.sourceDraftVersion += 1;
     this.sourceSelectionRead = undefined;
-    this.sourceRuleProof = undefined;
+    this.sourceDraftBlockProofs.clear();
     this.sourceLinkProof = undefined;
   }
 
@@ -331,8 +334,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return selection;
   }
 
-  sourceLinkBindingVersion(): number | undefined {
-    if (!this.options.onSourceLinkRequest || this.options.allowsBlockMathEditing?.() === false) return;
+  sourceShortcutBindingVersion(): number | undefined {
+    if (this.options.allowsBlockMathEditing?.() === false) return;
     const source = this.editableSourceDraft(true);
     if (!source) return;
     this.observeTextareaSelection(source.area);
@@ -345,7 +348,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const cached = this.sourceSelectionRead;
     if (cached?.raw === raw && cached.value === value) return cached.result;
     const result = readRawSelection(raw, value, ...selection);
-    if (!result.ok && (this.sourceRuleProof || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
+    if (!result.ok && (this.sourceDraftBlockProofs.size || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
     this.sourceSelectionRead = { raw, value, result };
     return result;
   }
@@ -364,33 +367,31 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     };
   }
 
-  sourceHorizontalRuleTarget(verify: boolean): SourceDraftCommandTarget | undefined {
-    if (this.options.allowsBlockMathEditing?.() === false || (!verify && !this.sourceRuleProof)) return;
-    if (!verify) {
-      const source = this.editableSourceDraft(true);
-      if (!source) return;
-      this.observeTextareaSelection(source.area);
-      return this.sourceRuleProof?.plan ? this.sourceRuleProof.target : undefined;
-    }
+  sourceDraftBlockTarget(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined {
+    if (!verify && !this.sourceDraftBlockProofs.has(command)) return;
+    const version = this.sourceShortcutBindingVersion();
+    if (version === undefined) return;
+    const proof = this.sourceDraftBlockProofs.get(command);
+    if (!verify) return proof?.target.draftVersion === version && proof.plan ? proof.target : undefined;
     const target = this.sourceDraftTarget();
     if (!target) return;
-    const matches = sameDraftTarget(this.sourceRuleProof?.target, target);
-    if (!matches) {
-      this.sourceRuleProof = { target, plan: planDraftHorizontalRule(target.raw, target.selection) };
-    }
-    if (this.sourceRuleProof?.plan) return target;
+    if (sameDraftTarget(proof?.target, target)) return proof?.plan ? target : undefined;
+    const planner = command === "insertCodeBlock" ? planDraftCodeBlock : planDraftHorizontalRule;
+    const plan = planner(target.raw, target.selection);
+    this.sourceDraftBlockProofs.set(command, { target, plan });
+    if (plan) return target;
   }
 
-  applySourceHorizontalRule(): boolean {
-    const proved = this.sourceHorizontalRuleTarget(false);
-    const plan = this.sourceRuleProof?.plan;
+  applySourceDraftBlock(command: SourceDraftBlockCommand): boolean {
+    const proved = this.sourceDraftBlockTarget(command, false);
+    const plan = this.sourceDraftBlockProofs.get(command)?.plan;
     const current = proved && this.sourceDraftTarget();
     return !!current && !!plan && sameDraftTarget(proved, current) && this.applySourceDraftInsertion(current, plan);
   }
 
   sourceLinkTarget(verify: boolean): SourceDraftCommandTarget | undefined {
-    if (!verify && !this.sourceLinkProof) return;
-    const version = this.sourceLinkBindingVersion();
+    if (!this.options.onSourceLinkRequest || (!verify && !this.sourceLinkProof)) return;
+    const version = this.sourceShortcutBindingVersion();
     if (version === undefined) return;
     const cached = this.sourceLinkProof;
     if (cached?.target.draftVersion === version && !verify) return cached.plan ? cached.target : undefined;
@@ -1711,7 +1712,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
     area.addEventListener("blur", () => {
       // The panel takes focus from the bound textarea during this exact handoff.
-      if (this.openingSourceLink) this.sourceRuleProof = undefined;
+      if (this.openingSourceLink) this.sourceDraftBlockProofs.clear();
       else this.invalidateSourceCommandTarget();
     });
     const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);

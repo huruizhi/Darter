@@ -231,6 +231,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifyMathBlock: Bool?
   let verifyHorizontalRule: Bool?
   let verifySourceLink: Bool?
+  let verifySourceCodeBlock: Bool?
   let verifyMermaid: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
@@ -261,7 +262,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     observeCommands: Bool? = nil, loadRequestID: String? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, verifyFormats: Bool? = nil,
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
-    verifySourceLink: Bool? = nil, verifyMermaid: Bool? = nil, blockMathEditingAllowed: Bool? = nil,
+    verifySourceLink: Bool? = nil, verifySourceCodeBlock: Bool? = nil, verifyMermaid: Bool? = nil,
+    blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
     authorizeBlockMathSaveAs: Bool? = nil
@@ -292,6 +294,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifyMathBlock = verifyMathBlock
     self.verifyHorizontalRule = verifyHorizontalRule
     self.verifySourceLink = verifySourceLink
+    self.verifySourceCodeBlock = verifySourceCodeBlock
     self.verifyMermaid = verifyMermaid
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
@@ -416,7 +419,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   static func queryState(
     requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
     verifyTables: Bool = false, verifyMathBlock: Bool = false, verifyHorizontalRule: Bool = false,
-    verifySourceLink: Bool = false, verifyMermaid: Bool = false
+    verifySourceLink: Bool = false, verifySourceCodeBlock: Bool = false, verifyMermaid: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -440,6 +443,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       verifyMathBlock: verifyMathBlock ? true : nil,
       verifyHorizontalRule: verifyHorizontalRule ? true : nil,
       verifySourceLink: verifySourceLink ? true : nil,
+      verifySourceCodeBlock: verifySourceCodeBlock ? true : nil,
       verifyMermaid: verifyMermaid ? true : nil
     )
   }

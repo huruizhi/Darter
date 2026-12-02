@@ -380,7 +380,8 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
 }
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
-  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" | "verifySourceLink" | "verifyMermaid">;
+  "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
+  "verifySourceLink" | "verifySourceCodeBlock" | "verifyMermaid">;
 
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
@@ -423,11 +424,13 @@ function editorCommandState(verification?: CommandVerification) {
   const availableCommands = availableEditorCommands(verification);
   const sourceRule = sourceCommandTarget("insertHorizontalRule", verification?.verifyHorizontalRule);
   const sourceLink = sourceCommandTarget("insertLink", verification?.verifySourceLink);
+  const sourceCode = sourceCommandTarget("insertCodeBlock", verification?.verifySourceCodeBlock);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
   if (sourceLink) availableCommands.push("insertLink");
-  const target = sourceLink ?? sourceRule;
+  if (sourceCode) availableCommands.push("insertCodeBlock");
+  const target = sourceLink ?? sourceRule ?? sourceCode;
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
-    ? runtime.sourceLinkBindingVersion?.() : undefined;
+    ? runtime.sourceShortcutBindingVersion?.() : undefined;
   const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
     (viewMode === "source" || viewMode === "split") ? { loadRequestID: acceptedLoadRequestID, draftVersion, viewMode } : undefined;
   const sourceSelection = target && acceptedLoadRequestID ? {
@@ -440,9 +443,13 @@ function editorCommandState(verification?: CommandVerification) {
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
-function sourceCommandTarget(command: "insertLink" | "insertHorizontalRule", verify = false) {
+function isSourceDraftInsertion(command: EditorCommand): command is "insertLink" | "insertHorizontalRule" | "insertCodeBlock" {
+  return command === "insertLink" || command === "insertHorizontalRule" || command === "insertCodeBlock";
+}
+
+function sourceCommandTarget(command: "insertLink" | "insertHorizontalRule" | "insertCodeBlock", verify = false) {
   if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
-  return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceHorizontalRuleTarget?.(verify);
+  return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceDraftBlockTarget?.(command, verify);
 }
 
 function publishCommandAvailability(): void {
@@ -934,7 +941,7 @@ function postToNative(
   if (message.type === "stateChanged") {
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
     if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
-        verification?.verifySourceLink || verification?.verifyMermaid) &&
+        verification?.verifySourceLink || verification?.verifySourceCodeBlock || verification?.verifyMermaid) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
@@ -1141,7 +1148,7 @@ window.darter = {
                 activeLinkEditor.contains(document.activeElement));
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
-                if ((command.command === "insertHorizontalRule" || command.command === "insertLink") &&
+                if (isSourceDraftInsertion(command.command) &&
                     (runtime?.mode === "source" || command.sourceDraftBinding)) {
                   const binding = command.sourceDraftBinding;
                   const target = sourceCommandTarget(command.command);
@@ -1149,7 +1156,7 @@ window.darter = {
                     binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
                     command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head &&
                     (command.command === "insertLink" ? runtime?.requestSourceLink?.() ?? false
-                      : runtime?.applySourceHorizontalRule?.() ?? false);
+                      : runtime?.applySourceDraftBlock?.(command.command) ?? false);
                 }
                 if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
