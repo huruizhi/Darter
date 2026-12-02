@@ -11,6 +11,33 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let provisionalToken: UUID?
   }
 
+  @MainActor private final class ClipboardImageImport {
+    enum Phase { case capture, filePicker, directoryPicker, applying }
+
+    let token = UUID().uuidString
+    weak var document: InkoraDocument?
+    let epoch: UUID
+    let state: BridgeEditorState
+    let fileURL: URL?
+    weak var window: NSWindow?
+    let hadWindow: Bool
+    weak var responder: NSResponder?
+    weak var sheet: NSWindow?
+    var switchedWindow = false
+    var approved = false
+    var phase = Phase.capture
+
+    init(document: InkoraDocument, epoch: UUID, state: BridgeEditorState, window: NSWindow?) {
+      self.document = document
+      self.epoch = epoch
+      self.state = state
+      self.fileURL = document.fileURL
+      self.window = window
+      self.hadWindow = window != nil
+      self.responder = window?.firstResponder
+    }
+  }
+
   typealias ImageSaveDirectoryAuthorizer = (
     _ documentURL: URL,
     _ role: String,
@@ -46,6 +73,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var pendingImageRecoveryDeferred = false
   private var pendingImageRecoveryInFlight = false
   private let imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer?
+  private let clipboardImagePasteboard: () -> NSPasteboard
+  private let imageFilePicker: ((@escaping (URL?) -> Void) -> Void)?
+  private var clipboardImageImport: ClipboardImageImport?
 
   init(
     document: InkoraDocument,
@@ -53,6 +83,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     requestTimeout: Duration = .seconds(5),
     diagnostics: BridgeDiagnostics = BridgeDiagnostics(),
     imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer? = nil,
+    clipboardImagePasteboard: @escaping () -> NSPasteboard = { .general },
+    imageFilePicker: ((@escaping (URL?) -> Void) -> Void)? = nil,
     sidebarDocumentController: NSDocumentController = .shared,
     sidebarDocumentFactory: ((String) throws -> NSDocument)? = nil,
     sidebarWindowPresenter: @escaping (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) },
@@ -67,10 +99,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     self.requestTimeout = requestTimeout
     self.diagnostics = diagnostics
     self.imageSaveDirectoryAuthorizer = imageSaveDirectoryAuthorizer
+    self.clipboardImagePasteboard = clipboardImagePasteboard
+    self.imageFilePicker = imageFilePicker
     super.init(nibName: nil, bundle: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(editorWindowDidResignKey(_:)),
       name: NSWindow.didResignKeyNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(clipboardImageWindowDidBecomeKey(_:)),
+      name: NSWindow.didBecomeKeyNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(clipboardImageApplicationDidResignActive),
+      name: NSApplication.didResignActiveNotification, object: nil)
   }
 
   @available(*, unavailable)
@@ -119,6 +159,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge, contentWorld: .page, name: "darterSourceTable")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableAlignment")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterClipboardImage")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -219,6 +261,30 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func requestSaveAsSnapshot(completion: @escaping (Result<BridgeSnapshot, Error>) -> Void) {
     requestSnapshot(forSaveAs: true, completion: completion)
+  }
+
+  func readSavedImageOwners(in raw: String, completion: @escaping ([String]?) -> Void) {
+    guard let webView else {
+      completion(nil)
+      return
+    }
+    var pending: (([String]?) -> Void)? = completion
+    let finish: ([String]?) -> Void = { owners in
+      let callback = pending
+      pending = nil
+      callback?(owners)
+    }
+    webView.callAsyncJavaScript(
+      "return window.darter?.confirmedSavedImageOwners(raw) ?? null",
+      arguments: ["raw": raw], in: nil, in: .page
+    ) { result in
+      finish((try? result.get()) as? [String])
+    }
+    let timeout = requestTimeout
+    Task { @MainActor in
+      try? await Task.sleep(for: timeout)
+      finish(nil)
+    }
   }
 
   func requestSaveAsImageSnapshot(
@@ -463,6 +529,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let editorState else { return false }
     if command.alignsWholeTable, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
+    if command == .insertClipboardImage,
+      clipboardImageImport != nil || !hasWritableDocument || !ownsEditorCommandFocus
+    {
+      return false
+    }
     let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
     if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
       return false
@@ -557,6 +628,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     _ command: BridgeEditorCommand, sourceShortcut: Bool = false, isCurrent: (() -> Bool)? = nil
   ) {
     guard isCurrent?() != false else { return }
+    if command == .insertClipboardImage {
+      beginClipboardImageImport()
+      return
+    }
     if command.isHistory {
       guard canPerformEditorCommand(command) else { return }
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
@@ -753,6 +828,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       editorCommandWindowGeneration += 1
       bridge?.updateDocumentEditingAllowed(hasWritableDocument, invalidatingTableCommands: true)
     }
+  }
+
+  @objc private func clipboardImageWindowDidBecomeKey(_ notification: Notification) {
+    guard let operation = clipboardImageImport, let window = notification.object as? NSWindow,
+      window !== operation.window, window !== operation.sheet
+    else { return }
+    operation.switchedWindow = true
+  }
+
+  @objc private func clipboardImageApplicationDidResignActive() {
+    clipboardImageImport?.switchedWindow = true
   }
 
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge) {
@@ -1036,20 +1122,248 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   @objc
   private func chooseImage(_ sender: Any?) {
-    guard let window = view.window, window.attachedSheet == nil else { return }
     let owner = document
     let epoch = documentEpoch
     let revision = document?.bridgeRevision
+    selectImageFile { [weak self] url in
+      guard let url, let self, self.document === owner, self.documentEpoch == epoch,
+        self.document?.bridgeRevision == revision
+      else { return }
+      self.beginImageImport(fileURL: url)
+    }
+  }
+
+  private func selectImageFile(
+    for operation: ClipboardImageImport? = nil, completion: @escaping (URL?) -> Void
+  ) {
+    if let imageFilePicker {
+      imageFilePicker(completion)
+      return
+    }
+    guard let window = view.window, window.attachedSheet == nil else {
+      completion(nil)
+      return
+    }
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.png, .jpeg, .gif, .webP]
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
-    panel.beginSheetModal(for: window) { [weak self] response in
-      guard response == .OK, let url = panel.url,
-        let self, self.document === owner, self.documentEpoch == epoch,
-        self.document?.bridgeRevision == revision
+    operation?.sheet = panel
+    panel.beginSheetModal(for: window) { response in
+      let url = response == .OK ? panel.url : nil
+      if operation == nil {
+        completion(url)
+      } else {
+        DispatchQueue.main.async { completion(url) }
+      }
+    }
+  }
+
+  private func beginClipboardImageImport() {
+    guard canPerformEditorCommand(.insertClipboardImage), let state = editorState,
+      let document, let webView, let anchor = state.selectionAnchor, let head = state.selectionHead
+    else { return }
+    document.refreshFileState()
+    guard hasWritableDocument else { return }
+    let operation = ClipboardImageImport(
+      document: document, epoch: documentEpoch, state: state, window: webView.window)
+    clipboardImageImport = operation
+    webView.callAsyncJavaScript(
+      "return window.darter?.captureClipboardImageTarget(token, documentID, revision, anchor, head)",
+      arguments: [
+        "token": operation.token, "documentID": state.documentID,
+        "revision": state.revision, "anchor": anchor, "head": head,
+      ], in: nil, in: .page
+    ) { [weak self] result in
+      guard let self else { return }
+      guard (try? result.get()) as? Bool == true, self.isClipboardImageCurrent(operation) else {
+        self.finishClipboardImage(operation)
+        return
+      }
+      if let source = ClipboardImageSource.read(from: self.clipboardImagePasteboard()) {
+        self.authorizeClipboardImage(source, operation: operation)
+        return
+      }
+      operation.phase = .filePicker
+      self.selectImageFile(for: operation) { [weak self] url in
+        guard let self, self.clipboardImageImport === operation, operation.phase == .filePicker
+        else { return }
+        operation.phase = .capture
+        self.revalidateClipboardImage(operation) {
+          guard let url else {
+            self.finishClipboardImage(operation)
+            return
+          }
+          guard let source = ClipboardImageSource.localFile(url) else {
+            self.finishClipboardImage(operation)
+            self.presentImageError(LocalImageError.unsupportedFormat)
+            return
+          }
+          self.authorizeClipboardImage(source, operation: operation)
+        }
+      }
+    }
+  }
+
+  private func isClipboardImageCurrent(_ operation: ClipboardImageImport) -> Bool {
+    guard clipboardImageImport === operation, !operation.switchedWindow,
+      let owner = operation.document, document === owner, documentEpoch == operation.epoch,
+      owner.fileURL == operation.fileURL,
+      owner.bridgeRevision == operation.state.revision, editorState?.viewMode == .visual,
+      hasWritableDocument, ownsEditorCommandFocus, webView?.window === operation.window
+    else { return false }
+    return !operation.hadWindow
+      || (operation.window != nil && operation.responder != nil
+        && operation.window?.firstResponder === operation.responder)
+  }
+
+  private func revalidateClipboardImage(
+    _ operation: ClipboardImageImport, then proceed: @escaping () -> Void
+  ) {
+    operation.document?.refreshFileState()
+    guard isClipboardImageCurrent(operation), let webView else {
+      finishClipboardImage(operation)
+      return
+    }
+    webView.callAsyncJavaScript(
+      "return window.darter?.isClipboardImageTargetCurrent(token)",
+      arguments: ["token": operation.token], in: nil, in: .page
+    ) { [weak self] result in
+      guard let self else { return }
+      guard (try? result.get()) as? Bool == true, self.isClipboardImageCurrent(operation) else {
+        self.finishClipboardImage(operation)
+        return
+      }
+      proceed()
+    }
+  }
+
+  private func finishClipboardImage(_ operation: ClipboardImageImport) {
+    guard clipboardImageImport === operation else { return }
+    clipboardImageImport = nil
+    webView?.callAsyncJavaScript(
+      "window.darter?.finishClipboardImageTarget(token)",
+      arguments: ["token": operation.token], in: nil, in: .page, completionHandler: nil)
+    NSApplication.shared.mainMenu?.update()
+  }
+
+  private func authorizeClipboardImage(
+    _ source: LocalImageSession.ImportSource, operation: ClipboardImageImport
+  ) {
+    let role = "document-directory"
+    guard let documentURL = operation.fileURL else {
+      applyClipboardImage(source, directory: nil, operation: operation)
+      return
+    }
+    if let directory = restoredDirectory(role: role, for: documentURL) {
+      applyClipboardImage(source, directory: directory, operation: operation)
+      return
+    }
+    operation.phase = .directoryPicker
+    let receiveDirectory: (URL?) -> Void = { [weak self] directory in
+      guard let self, self.clipboardImageImport === operation, operation.phase == .directoryPicker
       else { return }
-      self.beginImageImport(fileURL: url)
+      operation.phase = .capture
+      self.revalidateClipboardImage(operation) {
+        guard let directory else {
+          self.finishClipboardImage(operation)
+          return
+        }
+        do {
+          try operation.document?.rememberImageDirectory(
+            directory, for: documentURL, role: role, access: .readWrite)
+          self.applyClipboardImage(source, directory: directory, operation: operation)
+        } catch {
+          self.finishClipboardImage(operation)
+          self.presentImageError(error)
+        }
+      }
+    }
+    if let imageSaveDirectoryAuthorizer {
+      imageSaveDirectoryAuthorizer(documentURL, role, .readWrite, receiveDirectory)
+    } else {
+      selectImageDirectory(
+        for: documentURL, access: .readWrite, operation: operation,
+        completion: receiveDirectory)
+    }
+  }
+
+  private func applyClipboardImage(
+    _ source: LocalImageSession.ImportSource, directory: URL?, operation: ClipboardImageImport
+  ) {
+    operation.document?.refreshFileState()
+    guard isClipboardImageCurrent(operation), let owner = operation.document, let bridge,
+      let anchor = operation.state.selectionAnchor, let head = operation.state.selectionHead
+    else {
+      finishClipboardImage(operation)
+      return
+    }
+    operation.phase = .applying
+    let accessed = directory?.startAccessingSecurityScopedResource() ?? false
+    defer { if accessed { directory?.stopAccessingSecurityScopedResource() } }
+    do {
+      let session = try owner.localImages()
+      let asset = try session.importSource(
+        source, documentURL: operation.fileURL, authorizedDirectory: directory,
+        importIntent: .init(
+          documentID: session.documentID, sessionID: session.sessionID,
+          documentEpoch: operation.epoch,
+          revision: operation.state.revision, selectionAnchor: anchor, selectionHead: head,
+          recoveryState: .requiresConfirmation), rollbackPublicationOnRejection: true)
+      let capability: DocumentAssetCapability
+      do {
+        capability = try register(asset)
+      } catch {
+        try session.discardUninsertedImage(assetID: asset.id, authorizedDirectory: directory)
+        throw error
+      }
+      let broker = assetBroker
+      let settle: (Bool) -> Void = { [weak self] accepted in
+        self?.finishClipboardImage(operation)
+        do {
+          if accepted {
+            try session.markInsertionAccepted(assetID: asset.id)
+          } else {
+            broker.discardCapability(token: capability.token)
+            try session.discardUninsertedImage(assetID: asset.id, authorizedDirectory: directory)
+          }
+        } catch { self?.presentImageError(error) }
+      }
+      bridge.applyImageImport(
+        documentEpoch: operation.epoch, assetID: asset.id, uri: asset.markdownURI, alt: "",
+        title: nil,
+        displayURL: capability.url, selectionAnchor: anchor, selectionHead: head,
+        clipboardTarget: (
+          operation.token, operation.state,
+          { [weak self] in
+            guard let self else { return false }
+            operation.document?.refreshFileState()
+            return self.isClipboardImageCurrent(operation)
+          }, { operation.approved = true }
+        )
+      ) { [weak webView] error in
+        guard error != nil else {
+          settle(true)
+          return
+        }
+        if let error = error as? EditorBridgeError, case .remote = error {
+          settle(false)
+          return
+        }
+        guard operation.approved, let webView else {
+          settle(false)
+          return
+        }
+        // If the acknowledgement was lost after Native approval, ask the same
+        // Web page for its receipt before removing bytes the Markdown may own.
+        webView.callAsyncJavaScript(
+          "return window.darter?.finishClipboardImageTarget(token)",
+          arguments: ["token": operation.token], in: nil, in: .page
+        ) { result in settle((try? result.get()) as? Bool == true) }
+      }
+    } catch {
+      finishClipboardImage(operation)
+      presentImageError(error)
     }
   }
 
@@ -1132,6 +1446,26 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     access: AssetDirectoryAccess,
     completion: @escaping (URL?) -> Void
   ) {
+    selectImageDirectory(for: documentURL, access: access) { [weak self] url in
+      guard let url else {
+        completion(nil)
+        return
+      }
+      do {
+        try self?.document?.rememberImageDirectory(
+          url, for: documentURL, role: role, access: access)
+        completion(url)
+      } catch {
+        self?.presentImageError(error)
+        completion(nil)
+      }
+    }
+  }
+
+  private func selectImageDirectory(
+    for documentURL: URL, access: AssetDirectoryAccess, operation: ClipboardImageImport? = nil,
+    completion: @escaping (URL?) -> Void
+  ) {
     guard let window = view.window, window.attachedSheet == nil else {
       completion(nil)
       return
@@ -1146,18 +1480,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
-    panel.beginSheetModal(for: window) { [weak self] response in
-      guard response == .OK, let url = panel.url else {
-        completion(nil)
-        return
-      }
-      do {
-        try self?.document?.rememberImageDirectory(
-          url, for: documentURL, role: role, access: access)
+    operation?.sheet = panel
+    panel.beginSheetModal(for: window) { response in
+      let url = response == .OK ? panel.url : nil
+      if operation == nil {
         completion(url)
-      } catch {
-        if let self { self.presentImageError(error) }
-        completion(nil)
+      } else {
+        DispatchQueue.main.async { completion(url) }
       }
     }
   }
@@ -1240,7 +1569,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       ? assetBroker.validateProvisional(token: capability.token).status
       : assetBroker.read(token: capability.token).status
     guard status == .ready else {
-      if provisional { assetBroker.discardProvisional(tokens: [capability.token]) }
+      assetBroker.discardCapability(token: capability.token)
       throw LocalImageError.unauthorizedDirectory
     }
     return capability
@@ -1468,9 +1797,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let localOwners = LocalImageMigrationCoordinator.localImageURIs(in: ownership.imageURIs)
-    let hasDraftOwner = ownership.imageURIs.contains {
-      $0.lowercased().hasPrefix("darter-draft:")
-    }
+    let hasDraftOwner = ownership.imageURIs.contains(where: LocalImageAsset.isDraftURI)
     if localOwners.isEmpty && !hasDraftOwner {
       completion(.success(nil))
       return
@@ -1478,23 +1805,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let session: LocalImageSession
     do {
       session = try document.localImages()
+      if hasDraftOwner { try session.requireConfirmedDraftImages(in: ownership.imageURIs) }
     } catch {
       completion(.failure(error))
       return
     }
-    let owners = Set(ownership.imageURIs)
     let ownershipEpoch = documentEpoch
-    let hasDrafts = session.assets.contains {
-      ($0.state == .draft || $0.state == .awaitingMarkdown)
-        && $0.insertion == .accepted
-        && owners.contains($0.markdownURI)
-    }
     let needsMigration =
       (document.fileURL.map {
         $0.standardizedFileURL != targetURL.standardizedFileURL
       } ?? false)
       && !localOwners.isEmpty
-    guard hasDrafts || needsMigration else {
+    guard hasDraftOwner || needsMigration else {
       completion(.success(nil))
       return
     }

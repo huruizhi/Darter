@@ -19,7 +19,7 @@ export const EDITOR_COMMANDS = [
   ...VISUAL_INSERTION_COMMANDS,
   ...TABLE_EDITOR_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-  "insertTable", "insertImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
+  "insertTable", "insertImage", "insertClipboardImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 export type EditorViewMode = "visual" | "source" | "split";
@@ -199,6 +199,7 @@ export type NativeCommand = PresentationCommand
       displayURL: string;
       selectionAnchor: number;
       selectionHead: number;
+      clipboardImageToken?: string;
     }
   | {
       protocolVersion: 1;
@@ -451,6 +452,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         displayURL: requireCapabilityURL(value, "displayURL"),
         selectionAnchor: requireSafePosition(value, "selectionAnchor"),
         selectionHead: requireSafePosition(value, "selectionHead"),
+        ...(value.clipboardImageToken !== undefined ? {
+          clipboardImageToken: requireString(value, "clipboardImageToken"),
+        } : {}),
       };
     case "setImageDescriptors":
       return {

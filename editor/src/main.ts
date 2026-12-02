@@ -21,6 +21,7 @@ import {
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
 import { alignsWholeTable } from "./table-commands";
+import { confirmedSavedImageOwners } from "./source-authority";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
 import { sameSearchResult } from "./visual-search";
@@ -50,6 +51,10 @@ declare global {
     darter: {
       receive(serialized: string): void;
       prepareMenuCompositionCancellation(): boolean;
+      captureClipboardImageTarget(token: string, documentID: string, revision: number, anchor: number, head: number): boolean;
+      isClipboardImageTargetCurrent(token: string): boolean;
+      finishClipboardImageTarget(token: string): boolean;
+      confirmedSavedImageOwners(raw: string): string[] | undefined;
     };
     darterSidebar: { receive(serialized: string): void };
     webkit?: {
@@ -59,6 +64,7 @@ declare global {
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
         darterTableAlignment?: { postMessage(requestID: string): Promise<boolean> };
+        darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -161,7 +167,15 @@ let commandStateSignature = "";
 let activeLinkEditor: HTMLFormElement | undefined;
 let invalidateSourceLinkFocus: (() => void) | undefined;
 const composingLinkEditors = new WeakSet<HTMLFormElement>();
+let clipboardImageTarget: { token: string; position: object; documentID: string; revision: number } | undefined;
+let lastClipboardImageCommit: string | undefined;
+const pendingClipboardImageRequests = new Set<string>();
 window.addEventListener("blur", () => invalidateSourceLinkFocus?.());
+window.addEventListener("blur", () => {
+  // Native sheets can blur the editor while the position is being held. Once
+  // Web asks Native to commit, any further blur invalidates that position.
+  if (pendingClipboardImageRequests.size) clipboardImageTarget = undefined;
+});
 
 function closeLinkEditor(form = activeLinkEditor): boolean {
   if (!form) return true;
@@ -382,6 +396,18 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
     activeLinkEditor?.contains(document.activeElement) === true;
 }
 
+function clipboardImagePosition(verify = false): object | undefined {
+  const current = runtime;
+  return current && current.mode === "visual" && !editorCommandsBlocked(current) && !auxiliaryFocus(current)
+    ? current.clipboardImageTarget?.(verify) : undefined;
+}
+
+function isClipboardImageTargetCurrent(token: string): boolean {
+  const target = clipboardImageTarget;
+  return !!target && target.token === token && target.documentID === activeDocumentID &&
+    target.revision === activeRevision && target.position === clipboardImagePosition();
+}
+
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
   "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
   "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid">;
@@ -413,6 +439,7 @@ function availableEditorCommands({
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
+  if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid));
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
@@ -501,7 +528,8 @@ function editorCommandState(verification?: CommandVerification) {
     },
     selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
     sourceLinkBinding,
-  } : sourceLinkBinding ? { sourceLinkBinding } : undefined;
+  } : sourceLinkBinding ? { sourceLinkBinding }
+    : availableCommands.includes("insertClipboardImage") ? runtime?.directedSelection : undefined;
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
@@ -538,6 +566,12 @@ function publishCommandAvailability(): void {
 for (const event of ["focusin", "focusout", "select", "compositionstart", "compositionend"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
 }
+app.addEventListener("compositionstart", () => { clipboardImageTarget = undefined; }, true);
+document.addEventListener("focusin", () => {
+  if (clipboardImageTarget && !isClipboardImageTargetCurrent(clipboardImageTarget.token)) {
+    clipboardImageTarget = undefined;
+  }
+}, true);
 // Some WebKit textarea selection changes target the control without bubbling.
 document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability), true);
 
@@ -1040,7 +1074,21 @@ function recordRuntimeChange(
 }
 
 window.darter = {
+  confirmedSavedImageOwners,
   prepareMenuCompositionCancellation: () => runtime?.prepareMenuCompositionCancellation() ?? false,
+  captureClipboardImageTarget(token, documentID, revision, anchor, head) {
+    const position = clipboardImagePosition(true);
+    const selection = runtime?.directedSelection;
+    if (!position || documentID !== activeDocumentID || revision !== activeRevision ||
+        anchor !== selection?.selectionAnchor || head !== selection.selectionHead) return false;
+    clipboardImageTarget = { token, position, documentID, revision };
+    return true;
+  },
+  isClipboardImageTargetCurrent,
+  finishClipboardImageTarget(token) {
+    if (clipboardImageTarget?.token === token) clipboardImageTarget = undefined;
+    return lastClipboardImageCommit === token;
+  },
   receive(serialized: string): void {
     let requestID: string | undefined;
     try {
@@ -1086,6 +1134,7 @@ window.darter = {
               linkEditorHost.querySelector(".sidebar-navigation-review")?.remove();
               closeLinkEditor();
               assetEpoch = undefined;
+              clipboardImageTarget = undefined;
               runtime?.destroy();
               const runtimeEpoch = loadEpoch;
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
@@ -1252,31 +1301,7 @@ window.darter = {
           ), command);
           break;
         case "applyImageImport":
-          executingCommand = true;
-          try {
-            const epochMatches = assetEpoch === undefined || assetEpoch === command.documentEpoch;
-            const selectionMatches = runtime?.directedSelection.selectionAnchor === command.selectionAnchor
-              && runtime?.directedSelection.selectionHead === command.selectionHead;
-            const response = session.executeMutation(
-              command,
-              () => epochMatches && selectionMatches && !searchPanel.isInputComposing && !panel.isInputComposing &&
-                !(activeLinkEditor && composingLinkEditors.has(activeLinkEditor)) &&
-                (runtime?.insertImage({
-                assetID: command.assetID, uri: command.uri, alt: command.alt, title: command.title,
-              }) ?? false),
-              () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-            );
-            if (response.type === "stateChanged") {
-              assetEpoch = command.documentEpoch;
-              runtime?.applyImageDescriptors([{
-                href: command.uri, status: "ready", displayURL: command.displayURL,
-              }]);
-            }
-            postToNative(response);
-          } finally {
-            executingCommand = false;
-            updateModeControls();
-          }
+          receiveImageImport(command);
           break;
         case "prepareImageSave":
           executingCommand = true;
@@ -1344,6 +1369,53 @@ function reportBridgeError(requestID: string | undefined, error: unknown): void 
     action: recoveryActionFor(code),
     message: error instanceof Error ? error.message : "Unknown error",
   });
+}
+
+function receiveImageImport(command: Extract<NativeCommand, { type: "applyImageImport" }>): void {
+  const token = command.clipboardImageToken;
+  const finish = (approved: boolean) => {
+    pendingClipboardImageRequests.delete(command.requestID);
+    executingCommand = true;
+    try {
+      const epochMatches = assetEpoch === undefined || assetEpoch === command.documentEpoch;
+      const selectionMatches = runtime?.directedSelection.selectionAnchor === command.selectionAnchor &&
+        runtime?.directedSelection.selectionHead === command.selectionHead;
+      const targetMatches = !token || (approved && isClipboardImageTargetCurrent(token));
+      if (token && clipboardImageTarget?.token === token) clipboardImageTarget = undefined;
+      const response = session.executeMutation(
+        command,
+        () => targetMatches && epochMatches && selectionMatches && !searchPanel.isInputComposing &&
+          !panel.isInputComposing && !(activeLinkEditor && composingLinkEditors.has(activeLinkEditor)) &&
+          (runtime?.insertImage({
+            assetID: command.assetID, uri: command.uri, alt: command.alt, title: command.title,
+          }, !!token) ?? false),
+        () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
+      );
+      if (response.type === "stateChanged") {
+        if (token) lastClipboardImageCommit = token;
+        assetEpoch = command.documentEpoch;
+        runtime?.applyImageDescriptors([{
+          href: command.uri, status: "ready", displayURL: command.displayURL,
+        }]);
+      }
+      postToNative(response);
+    } finally {
+      executingCommand = false;
+      updateModeControls();
+    }
+  };
+  if (!token) {
+    finish(true);
+    return;
+  }
+  if (pendingClipboardImageRequests.has(command.requestID) || session.hasUsedRequestID(command.requestID)) return;
+  const handler = window.webkit?.messageHandlers?.darterClipboardImage;
+  if (!handler || !isClipboardImageTargetCurrent(token)) {
+    finish(false);
+    return;
+  }
+  pendingClipboardImageRequests.add(command.requestID);
+  void handler.postMessage(command.requestID).then(finish, () => finish(false));
 }
 
 const pendingCopyAuthorizations = new Set<string>();
