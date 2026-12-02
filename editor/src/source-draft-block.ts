@@ -1,12 +1,16 @@
+import type { Node as PMNode } from "prosemirror-model";
 import { eolForLine, topLevelBlockContentEnd } from "./native-source-edit";
 import { parse } from "./source-document";
 import { buildSourceLedger } from "./source-ledger";
 import { isWellFormed } from "./source-replacement";
 import type { DirectedSelection } from "./source-search";
 import { lineTable } from "./source-token-provenance";
+import { DEFAULT_TABLE_SIZE, validTableSize, type TableSize } from "./table-commands";
 
-export function planDraftCodeBlock(
-  raw: string, selection: DirectedSelection,
+type DraftBlock = { text: string; caret: number; matches: (node: PMNode) => boolean };
+
+function planDraftBlock(
+  raw: string, selection: DirectedSelection, create: (eol: string) => DraftBlock,
 ): { raw: string; caret: number } | undefined {
   if (!isWellFormed(raw) || /\r(?!\n)/.test(raw)) return;
   try {
@@ -57,8 +61,7 @@ export function planDraftCodeBlock(
     const prefix = at === bomEnd ? "" : eol.repeat(Math.max(
       2 - breaksBefore, at > end && raw[at - 1] !== "\n" ? 1 : 0,
     ));
-    const fence = "```";
-    const block = fence + eol + eol + fence;
+    const block = create(eol);
     const rest = raw.slice(at);
     let suffix = "";
     if (/[^ \t\r\n]/.test(rest)) {
@@ -67,7 +70,7 @@ export function planDraftCodeBlock(
     } else if (/^[ \t]/.test(rest)) {
       suffix = eol;
     }
-    const insertion = prefix + block + suffix;
+    const insertion = prefix + block.text + suffix;
     const candidate = raw.slice(0, at) + insertion + rest;
 
     const after = parse(candidate);
@@ -75,15 +78,45 @@ export function planDraftCodeBlock(
     const inserted = after.ranges[insertedIndex];
     const start = at + prefix.length;
     if (after.issues.length || after.ranges.length !== before.ranges.length + 1 ||
-        inserted?.kind !== "code_block" || inserted.start !== start || inserted.end !== start + block.length ||
-        after.doc.nodeAt(inserted.pos)?.content.size !== 0) return;
+        !inserted || inserted.start !== start || inserted.end !== start + block.text.length) return;
+    const node = after.doc.nodeAt(inserted.pos);
+    if (!node || !block.matches(node)) return;
     const unchanged = before.ranges.every((range, index) => {
       const next = after.ranges[index < insertedIndex ? index : index + 1]!;
       return next.start === range.start + (range.start >= at ? insertion.length : 0) &&
         before.doc.nodeAt(range.pos)!.eq(after.doc.nodeAt(next.pos)!);
     });
-    if (unchanged) return { raw: candidate, caret: start + fence.length + eol.length };
+    if (unchanged) return { raw: candidate, caret: start + block.caret };
   } catch {
     // An unattributed boundary cannot safely host a new block.
   }
+}
+
+export function planDraftCodeBlock(raw: string, selection: DirectedSelection) {
+  return planDraftBlock(raw, selection, eol => ({
+    text: ["```", "", "```"].join(eol),
+    caret: 3 + eol.length,
+    matches: node => node.type.name === "code_block" && node.content.size === 0,
+  }));
+}
+
+export function planDraftTable(
+  raw: string, selection: DirectedSelection, size: TableSize = DEFAULT_TABLE_SIZE,
+) {
+  if (!validTableSize(size)) return;
+  return planDraftBlock(raw, selection, eol => {
+    const blank = "|" + "  |".repeat(size.columns);
+    const delimiter = "|" + " --- |".repeat(size.columns);
+    return {
+      text: [blank, delimiter, ...Array<string>(size.rows - 1).fill(blank)].join(eol),
+      caret: 2,
+      matches: node => {
+        if (node.type.name !== "table") return false;
+        const head = node.firstChild;
+        const body = node.maybeChild(1);
+        return head?.firstChild?.childCount === size.columns && (body?.childCount ?? 0) === size.rows - 1 &&
+          (body?.children.every(row => row.childCount === size.columns) ?? true);
+      },
+    };
+  });
 }

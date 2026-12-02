@@ -252,6 +252,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var authorizeFormulaCopy: (() -> Bool)?
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
+  private var sourceTableConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private let maximumSnapshotAttempts = 3
   private let maximumEditorCommandAttempts = 3
 
@@ -453,6 +454,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     verifyHorizontalRule: Bool = false,
     verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false,
+    verifySourceTable: Bool = false,
     verifyMermaid: Bool = false,
     completion: @escaping (Result<BridgeEditorState, Error>) -> Void
   ) {
@@ -467,7 +469,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         requestID: requestID, observeCommands: true, verifyFormats: verifyFormats,
         verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
         verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
-        verifySourceCodeBlock: verifySourceCodeBlock,
+        verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
         verifyMermaid: verifyMermaid)
     ) { [weak self] error in
       guard let self, let error, let callback = self.stateRequests.removeValue(forKey: requestID)
@@ -721,6 +723,15 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
           && delegate?.editorBridgeAllowsSourceLinkConfirmation(self) == true, nil)
       return
     }
+    if message.name == "darterSourceTable" {
+      guard let confirmation = sourceTableConfirmation, confirmation.requestID == requestID else {
+        replyHandler(false, nil)
+        return
+      }
+      sourceTableConfirmation = nil
+      replyHandler(confirmation.isCurrent(), nil)
+      return
+    }
     guard message.name == "darterFormulaCopy", requestID == pendingFormulaSaveConfirmationID,
       let authorize = authorizeFormulaCopy
     else {
@@ -874,6 +885,22 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       activeEditorCommand.request.completion(EditorBridgeError.staleRevision)
       processNextEditorCommand()
       return
+    }
+    if case .selectionCommand(.insertTable, _, _, let sourceDraftBinding?, let isCurrent) =
+      activeEditorCommand.request.payload
+    {
+      sourceTableConfirmation = (
+        requestID,
+        { [weak self] in
+          guard let self else { return false }
+          return self.lifecycle == .ready
+            && self.acceptedLoadRequestID == sourceDraftBinding.loadRequestID
+            && self.pendingLoadRequestID == sourceDraftBinding.loadRequestID
+            && self.revisionTracker.documentID == state.documentID
+            && self.revisionTracker.latestRevision == state.revision
+            && isCurrent()
+        }
+      )
     }
     activeEditorCommand.request.completion(nil)
     processNextEditorCommand()
@@ -1101,6 +1128,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   }
 
   private func failEditorCommands(_ error: Error) {
+    sourceTableConfirmation = nil
     let queued = editorCommandQueue
     editorCommandQueue.removeAll()
     let active = activeEditorCommand

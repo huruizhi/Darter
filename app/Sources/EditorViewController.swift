@@ -115,6 +115,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge, contentWorld: .page, name: "darterFormulaCopy")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceLink")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterSourceTable")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -458,8 +460,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
-    if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
-    if command.requiresWritableBlockInsertion || isSourceShortcutCommand(command, at: editorState),
+    let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
+    if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
+      return false
+    }
+    if command.requiresWritableBlockInsertion || sourceShortcut,
       !hasWritableDocument
     {
       return false
@@ -479,7 +484,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private func isSourceShortcutCommand(
     _ command: BridgeEditorCommand, at state: BridgeEditorState?
   ) -> Bool {
-    (command == .insertLink || command == .insertCodeBlock)
+    (command == .insertLink || command == .insertCodeBlock || command == .insertTable)
       && (state?.viewMode == .source || state?.viewMode == .split)
   }
 
@@ -521,7 +526,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func refreshEditorCommands(
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false, verifySourceLink: Bool = false,
-    verifySourceCodeBlock: Bool = false, verifyMermaid: Bool = false,
+    verifySourceCodeBlock: Bool = false, verifySourceTable: Bool = false,
+    verifyMermaid: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -531,7 +537,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     bridge.requestState(
       verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
       verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
-      verifySourceCodeBlock: verifySourceCodeBlock, verifyMermaid: verifyMermaid
+      verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
+      verifyMermaid: verifyMermaid
     ) { _ in
       completion()
     }
@@ -555,6 +562,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let sourceInsertion = isSourceShortcutCommand(command, at: editorState)
     let sourceLink = sourceInsertion && command == .insertLink
     let sourceCode = sourceInsertion && command == .insertCodeBlock
+    let sourceTable = sourceInsertion && command == .insertTable
     // A stale or missing Web observation can reject a shortcut, never move its target.
     let shortcutOrigin = sourceShortcut ? editorState : nil
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
@@ -565,6 +573,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
+    let hadMenuWindow = menuWindow != nil
     if bindsMenuOrigin {
       guard canPerformEditorCommand(command),
         menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
@@ -576,9 +585,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     bridge?.requestState(
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
-      verifySourceCodeBlock: sourceCode, verifyMermaid: command == .insertMermaid
+      verifySourceCodeBlock: sourceCode, verifySourceTable: sourceTable,
+      verifyMermaid: command == .insertMermaid
     ) {
-      [weak self] result in
+      [weak self, weak menuWindow] result in
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
@@ -593,12 +603,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionHead == origin.selectionHead
         else { return }
         if command == .insertHorizontalRule || sourceInsertion {
-          guard self.webView?.window === menuWindow, state.viewMode == origin.viewMode,
+          guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
+            state.viewMode == origin.viewMode,
             state.sourceDraftBinding == origin.sourceDraftBinding
           else { return }
         }
       }
-      if command == .insertLink || command == .insertCodeBlock {
+      if command == .insertLink || command == .insertCodeBlock || command == .insertTable {
         guard sourceInsertion == self.isSourceShortcutCommand(command, at: state) else { return }
       }
       if let origin = shortcutOrigin {
@@ -610,7 +621,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         self.chooseImage(nil)
       } else if command.bindsSelection {
         if sourceInsertion {
-          guard self.webView?.window === menuWindow,
+          guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             self.sourceShortcutWindowGeneration == windowGeneration, state.sourceDraftBinding != nil
           else { return }
         }
@@ -620,9 +631,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         }
         self.bridge?.executeSelectionCommand(
           command, at: state,
-          isCurrent: { [weak self] in
+          isCurrent: { [weak self, weak menuWindow = menuWindow] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
-            if state.sourceDraftBinding != nil, self.webView?.window !== menuWindow { return false }
+            if state.sourceDraftBinding != nil,
+              hadMenuWindow && menuWindow == nil || self.webView?.window !== menuWindow
+            {
+              return false
+            }
             if sourceInsertion, self.sourceShortcutWindowGeneration != windowGeneration {
               return false
             }
@@ -630,7 +645,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             {
               return false
             }
-            return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
+            return !(command.requiresEditorCommandFocus || sourceInsertion)
+              || self.ownsEditorCommandFocus
           })
       } else {
         self.bridge?.executeEditorCommand(command, isCurrent: isCurrent)
@@ -1660,6 +1676,9 @@ final class InkoraWebView: WKWebView {
     let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
     let key = event.charactersIgnoringModifiers?.lowercased()
     if modifiers == [.command, .option], key == "c", sourceShortcut?(.insertCodeBlock) == true {
+      return true
+    }
+    if modifiers == [.command, .option], key == "t", sourceShortcut?(.insertTable) == true {
       return true
     }
     guard modifiers == .command

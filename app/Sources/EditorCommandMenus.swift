@@ -180,6 +180,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu,
       verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu,
       verifySourceLink: menu === insertMenu, verifySourceCodeBlock: menu === insertMenu,
+      verifySourceTable: menu === tableMenu,
       verifyMermaid: menu === insertMenu
     ) { [weak menu] in
       menu?.update()

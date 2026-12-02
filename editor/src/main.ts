@@ -56,6 +56,7 @@ declare global {
         darter?: { postMessage(serialized: string): void };
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
+        darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -381,7 +382,7 @@ function auxiliaryFocus(current: EditorRuntime): boolean {
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
   "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
-  "verifySourceLink" | "verifySourceCodeBlock" | "verifyMermaid">;
+  "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid">;
 
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
@@ -425,10 +426,12 @@ function editorCommandState(verification?: CommandVerification) {
   const sourceRule = sourceCommandTarget("insertHorizontalRule", verification?.verifyHorizontalRule);
   const sourceLink = sourceCommandTarget("insertLink", verification?.verifySourceLink);
   const sourceCode = sourceCommandTarget("insertCodeBlock", verification?.verifySourceCodeBlock);
+  const sourceTable = sourceCommandTarget("insertTable", verification?.verifySourceTable);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
   if (sourceLink) availableCommands.push("insertLink");
   if (sourceCode) availableCommands.push("insertCodeBlock");
-  const target = sourceLink ?? sourceRule ?? sourceCode;
+  if (sourceTable) availableCommands.push("insertTable");
+  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable;
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
     ? runtime.sourceShortcutBindingVersion?.() : undefined;
   const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
@@ -443,11 +446,14 @@ function editorCommandState(verification?: CommandVerification) {
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
-function isSourceDraftInsertion(command: EditorCommand): command is "insertLink" | "insertHorizontalRule" | "insertCodeBlock" {
-  return command === "insertLink" || command === "insertHorizontalRule" || command === "insertCodeBlock";
+type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable";
+
+function isSourceDraftInsertion(command: EditorCommand): command is SourceDraftInsertion {
+  return command === "insertLink" || command === "insertHorizontalRule" ||
+    command === "insertCodeBlock" || command === "insertTable";
 }
 
-function sourceCommandTarget(command: "insertLink" | "insertHorizontalRule" | "insertCodeBlock", verify = false) {
+function sourceCommandTarget(command: SourceDraftInsertion, verify = false) {
   if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
   return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceDraftBlockTarget?.(command, verify);
 }
@@ -941,7 +947,8 @@ function postToNative(
   if (message.type === "stateChanged") {
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
     if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
-        verification?.verifySourceLink || verification?.verifySourceCodeBlock || verification?.verifyMermaid) &&
+        verification?.verifySourceLink || verification?.verifySourceCodeBlock ||
+        verification?.verifySourceTable || verification?.verifyMermaid) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
@@ -1152,11 +1159,16 @@ window.darter = {
                     (runtime?.mode === "source" || command.sourceDraftBinding)) {
                   const binding = command.sourceDraftBinding;
                   const target = sourceCommandTarget(command.command);
-                  return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
-                    binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
-                    command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head &&
-                    (command.command === "insertLink" ? runtime?.requestSourceLink?.() ?? false
-                      : runtime?.applySourceDraftBlock?.(command.command) ?? false);
+                  if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
+                      binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
+                      command.selectionAnchor !== target.selection.anchor ||
+                      command.selectionHead !== target.selection.head) return false;
+                  if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
+                  if (command.command === "insertTable") {
+                    const native = window.webkit?.messageHandlers?.darterSourceTable;
+                    return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
+                  }
+                  return runtime?.applySourceDraftBlock?.(command.command) ?? false;
                 }
                 if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||

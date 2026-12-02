@@ -2638,6 +2638,401 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSourceTableMenuKeepsDraftHistoryAndSavedBytes() async throws {
+    let type = "net.daringfireball.markdown"
+    let raw = "甲段\n\n乙段\r\n\r\n__尾部__  \n"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let original = bom + Data(raw.utf8)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+    try original.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let document = InkoraDocument()
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    defer { document.close() }
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let menus = EditorCommandMenus()
+    let mainMenu = NSMenu()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let tableMenu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+    let action = try XCTUnwrap(table.action)
+    let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-split').click();
+      const area = document.querySelector('textarea#editor');
+      area.focus();
+      area.setSelectionRange(area.value.indexOf('甲'), area.value.indexOf('乙') + 1, 'backward');
+      """)
+    let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
+    let before = try await web.evaluateJavaScript(selection)
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    guard controller.validateUserInterfaceItem(table) else {
+      return XCTFail("活动分栏源码的插入表格菜单应启用")
+    }
+    for command in tableMenu.items.dropFirst() where !command.isSeparatorItem {
+      XCTAssertFalse(controller.validateUserInterfaceItem(command), command.title)
+    }
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table))
+    _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+    let size = try await web.evaluateJavaScript(
+      "Array.from(\(dialog).querySelectorAll('input[type=number]'), field => field.value)")
+    XCTAssertEqual(size as? [String], ["2", "2"])
+    _ = try await web.evaluateJavaScript("\(dialog).querySelector('button[type=submit]').click()")
+    let block = "|  |  |\r\n| --- | --- |\r\n|  |  |"
+    let inserted = raw.replacingOccurrences(of: "乙段", with: "乙段\r\n\r\n" + block)
+    let draft = inserted.replacingOccurrences(of: "\r\n", with: "\n")
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == draft
+    }
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.source-split-preview table td')"
+    ) { $0 as? Bool == true }
+    let dimensions = try await web.evaluateJavaScript(
+      "Array.from(document.querySelector('.source-split-preview table').rows, row => row.cells.length)"
+    )
+    XCTAssertEqual(dimensions as? [Int], [2, 2])
+    let firstCell = try await web.evaluateJavaScript(
+      """
+      document.activeElement === area && area.selectionStart === area.value.indexOf('|') + 2 &&
+        area.selectionEnd === area.selectionStart
+      """)
+    XCTAssertEqual(firstCell as? Bool, true)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertEqual(try document.data(ofType: type), original)
+    XCTAssertEqual(try Data(contentsOf: url), original)
+    do {
+      _ = try await requestSnapshot(from: controller)
+      XCTFail("未提交的表格进入保存快照")
+    } catch EditorBridgeError.remote(.editorNotReady, .retry, _) {}
+
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == raw.replacingOccurrences(of: "\r\n", with: "\n")
+    }
+    let restored = try await web.evaluateJavaScript(selection)
+    XCTAssertEqual(restored as? NSArray, before as? NSArray)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    controller.inkoraRedo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == draft
+    }
+    let typed = try await web.evaluateJavaScript(
+      "document.activeElement === area && document.execCommand('insertText', false, '续写')")
+    XCTAssertEqual(typed as? Bool, true)
+    let expected = inserted.replacingOccurrences(
+      of: block,
+      with: block.replacingOccurrences(of: "|  |  |\r\n| ---", with: "| 续写 |  |\r\n| ---"))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('.source-split-preview table th')?.textContent"
+    ) { $0 as? String == "续写" }
+    XCTAssertEqual(document.bridgeRevision, 0)
+    try await applySourceDraft(in: web)
+    let committed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(committed.revision, 1)
+    XCTAssertEqual(committed.text, expected)
+    XCTAssertEqual(try Data(contentsOf: url), original)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    let expectedBytes = bom + Data(expected.utf8)
+    XCTAssertEqual(try Data(contentsOf: url), expectedBytes)
+    XCTAssertFalse(document.isDocumentEdited)
+    document.close()
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), expectedBytes)
+    reopened.close()
+  }
+
+  @MainActor
+  func testNativeSourceTableShortcutChecksSizesAndRecoversAfterComposition() async throws {
+    let (document, controller, web) = try await loadedEditor(initialText: "")
+    defer { document.close() }
+    web.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
+    try await enterSourceMode(in: web)
+    let shortcut = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "†", charactersIgnoringModifiers: "t",
+        isARepeat: false, keyCode: 17))
+    let enter = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+        isARepeat: false, keyCode: 36))
+    let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+    _ = try await web.evaluateJavaScript(
+      """
+      const area = document.querySelector('textarea#editor');
+      area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      function setTableSize(columns, rows) {
+        const dialog = \(dialog);
+        for (const [name, value] of Object.entries({columns, rows})) {
+          const field = dialog.querySelector('[name=' + name + ']');
+          field.value = value;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return dialog.querySelector('button[type=submit]').disabled;
+      }
+      """)
+    await withCheckedContinuation { done in
+      controller.refreshEditorCommands(verifySourceTable: true) { done.resume() }
+    }
+    XCTAssertFalse(controller.canPerformEditorCommand(.insertTable))
+    _ = web.performKeyEquivalent(with: shortcut)
+    let openedDuringComposition = try await web.evaluateJavaScript("!!\(dialog)")
+    XCTAssertEqual(openedDuringComposition as? Bool, false)
+    _ = try await web.evaluateJavaScript(
+      "area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))")
+    try await Task.sleep(for: .milliseconds(220))
+
+    for (columns, rows) in [(1, 1), (20, 100)] {
+      await withCheckedContinuation { done in controller.refreshEditorCommands { done.resume() } }
+      XCTAssertTrue(web.performKeyEquivalent(with: shortcut))
+      _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+      if columns == 1 {
+        for (badColumns, badRows) in [
+          ("0", "1"), ("21", "1"), ("1", "101"), ("1", "1.5"), ("", "2"),
+        ] {
+          let disabled = try await web.evaluateJavaScript(
+            """
+            setTableSize('\(badColumns)', '\(badRows)');
+            \(dialog).querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }));
+            \(dialog).querySelector('button[type=submit]').disabled && area.value === '';
+            """)
+          XCTAssertEqual(disabled as? Bool, true)
+        }
+      }
+      let disabled = try await web.evaluateJavaScript("setTableSize(\(columns), \(rows))")
+      XCTAssertEqual(disabled as? Bool, false)
+      _ = try await web.evaluateJavaScript(
+        """
+        window.tableEvents = [];
+        for (const name of ['keydown', 'mousedown', 'click', 'submit']) {
+          \(dialog).addEventListener(name, e => tableEvents.push([name, e.isTrusted]));
+        }
+        """)
+      if columns == 1 {
+        web.keyDown(with: enter)
+      } else {
+        let position = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const r = \(dialog).querySelector('button[type=submit]').getBoundingClientRect();
+            return [r.x + r.width / 2, r.y + r.height / 2];
+          })()
+          """)
+        let xy = try XCTUnwrap(position as? [Double])
+        let location = web.convert(
+          NSPoint(x: xy[0], y: web.isFlipped ? xy[1] : web.bounds.height - xy[1]), to: nil)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+          let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+              with: kind, location: location, modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+              context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+          if kind == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+        }
+      }
+
+      let header = "|" + String(repeating: "  |", count: columns)
+      let delimiter = "|" + String(repeating: " --- |", count: columns)
+      let expected = ([header, delimiter] + Array(repeating: header, count: rows - 1))
+        .joined(separator: "\n")
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == expected
+      }
+      let trusted = try await web.evaluateJavaScript(
+        """
+        \(columns == 1 ? "['keydown', 'submit']" : "['mousedown', 'click', 'submit']")
+          .every(name => tableEvents.some(e => e[0] === name && e[1]))
+        """)
+      XCTAssertEqual(trusted as? Bool, true)
+      let focused = try await web.evaluateJavaScript(
+        "document.activeElement === area && area.selectionStart === 2 && area.selectionEnd === 2")
+      XCTAssertEqual(focused as? Bool, true)
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
+      let cells = try await web.evaluateJavaScript(
+        "Array.from(document.querySelector('.source-split-preview table').rows, row => row.cells.length)"
+      )
+      XCTAssertEqual(cells as? [Int], Array(repeating: columns, count: rows))
+      XCTAssertEqual(document.bridgeRevision, 0)
+      XCTAssertFalse(document.isDocumentEdited)
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-source').click()")
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == ""
+      }
+    }
+  }
+
+  @MainActor
+  func testNativeSourceTableRejectsStalePanelAndInactiveSurfaces() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let type = "net.daringfireball.markdown"
+    let raw = "甲段\n\n```text\n已有代码\n```\n\n尾段"
+    let original = Data(raw.utf8)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+    try original.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let document = InkoraDocument()
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    defer { document.close() }
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let window = DocumentWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    XCTAssertTrue(window.makeFirstResponder(web))
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let tableMenu = try XCTUnwrap(
+      menu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+    let action = try XCTUnwrap(table.action)
+    let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-split').click();
+      const area = document.querySelector('textarea#editor');
+      let oldTableForm;
+      """)
+    let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
+    let selectOrigin = "area.focus(); area.setSelectionRange(0, 2, 'backward')"
+    func openTable() async throws {
+      _ = try await web.evaluateJavaScript(selectOrigin)
+      await refreshMenu(tableMenu, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(table))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table))
+      _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+      _ = try await web.evaluateJavaScript("oldTableForm = \(dialog).querySelector('form'); true")
+    }
+    func assertDraft(_ expected: String) async throws {
+      let draft = try await web.evaluateJavaScript(editorTextScript)
+      XCTAssertEqual(draft as? String, expected)
+      XCTAssertEqual(document.bridgeRevision, 0)
+      XCTAssertFalse(document.isDocumentEdited)
+      XCTAssertEqual(try document.data(ofType: type), original)
+      XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+    func confirmStale(_ expected: String) async throws {
+      let before = try await web.evaluateJavaScript(selection)
+      _ = try await web.evaluateJavaScript(
+        "oldTableForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))")
+      _ = try await waitForJavaScriptValue(in: web, script: "!\(dialog)") { $0 as? Bool == true }
+      let after = try await web.evaluateJavaScript(selection)
+      XCTAssertEqual(after as? NSArray, before as? NSArray)
+      try await assertDraft(expected)
+    }
+    func assertUnavailable(after script: String) async throws {
+      _ = try await web.evaluateJavaScript(script)
+      await refreshMenu(tableMenu, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(table), script)
+      controller.inkoraEditorAction(table)
+      let open = try await web.evaluateJavaScript("!!\(dialog)")
+      XCTAssertEqual(open as? Bool, false, script)
+    }
+
+    try await openTable()
+    _ = try await web.evaluateJavaScript(
+      "oldTableForm.querySelector('button[type=button]').click()")
+    try await assertDraft(raw)
+    let canceled = try await web.evaluateJavaScript(
+      "document.activeElement === area && area.selectionStart === 0 && area.selectionEnd === 2 && area.selectionDirection === 'backward'"
+    )
+    XCTAssertEqual(canceled as? Bool, true)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    for change in [
+      "area.setSelectionRange(0, 2, 'forward')",
+      "area.setSelectionRange(1, 1)",
+      """
+      area.setSelectionRange(1, 1);
+      area.dispatchEvent(new Event('select'));
+      area.setSelectionRange(0, 2, 'backward');
+      """,
+      "window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'));",
+    ] {
+      try await openTable()
+      _ = try await web.evaluateJavaScript(change)
+      try await confirmStale(raw)
+    }
+
+    try await openTable()
+    _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-source').click()")
+    try await confirmStale(raw)
+    _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
+
+    try await openTable()
+    window.editorIsKey = false
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    window.editorIsKey = true
+    try await confirmStale(raw)
+    try await openTable()
+    XCTAssertTrue(window.makeFirstResponder(window))
+    try await confirmStale(raw)
+    XCTAssertTrue(window.makeFirstResponder(web))
+
+    try await openTable()
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+    document.refreshFileState()
+    XCTAssertEqual(document.fileState, .readOnly)
+    try await confirmStale(raw)
+    try await assertUnavailable(after: selectOrigin)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    document.refreshFileState()
+
+    try await assertUnavailable(after: "document.querySelector('.source-split-preview').focus()")
+    try await assertUnavailable(
+      after:
+        "area.focus(); const code = area.value.indexOf('已有代码') + 1; area.setSelectionRange(code, code)"
+    )
+    try await assertUnavailable(after: "document.querySelector('.search-toggle').click()")
+    _ = try await web.evaluateJavaScript("document.querySelector('.search-panel-close').click()")
+    try await assertUnavailable(
+      after:
+        "document.querySelector('.analysis-panel-toggle').click(); document.querySelector('.sidebar-search-toggle').click()"
+    )
+    _ = try await web.evaluateJavaScript("document.querySelector('.analysis-panel-toggle').click()")
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+
+    try await openTable()
+    let updated = raw.replacingOccurrences(of: "尾段", with: "新尾段")
+    _ = try await web.evaluateJavaScript(
+      """
+      area.value = area.value.replace('尾段', '新尾段');
+      area.setSelectionRange(1, 1);
+      area.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    try await confirmStale(updated)
+    _ = try await web.evaluateJavaScript("area.focus()")
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) { $0 as? String == raw }
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+  }
+
+  @MainActor
   func testNativeSourceCodeBlockMenuKeepsDraftHistoryAndSavedBytes() async throws {
     let type = "net.daringfireball.markdown"
     let raw = "  ````swift\r\n  let n = 1\r\n  ````\r\n\r\n甲段\r\n\r\n乙段\r\n\r\n尾段"
@@ -5069,7 +5464,14 @@ final class EditorWebViewTests: XCTestCase {
     let initial = try await waitForSnapshot(from: controller)
     try await waitForEditorCommand(.insertTable, enabled: true, in: controller)
     XCTAssertTrue(controller.validateUserInterfaceItem(image))
-    controller.inkoraEditorAction(table)
+    let tableShortcut = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "†", charactersIgnoringModifiers: "t",
+        isARepeat: false, keyCode: 17))
+    table.target = controller
+    XCTAssertTrue(insert.performKeyEquivalent(with: tableShortcut))
+    table.target = nil
     _ = try await waitForJavaScriptValue(
       in: web, script: "!!document.querySelector('.inkora-table-size-dialog[open]')"
     ) { $0 as? Bool == true }
