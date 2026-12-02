@@ -9,10 +9,10 @@ CI workflow 只能通过 `workflow_dispatch` 手动触发，不再在 push 到 m
 合并规则：分支必须基于最新 main 且 CI 通过，一次只合并一个 PR；合并后其余分支需重新
 rebase 到新 main 再触发 CI。
 
-默认 CI 不运行任何 UI 测试（经用户批准，2026-11-08）：runner 就是开发者本机，UI 测试需要
-解锁桌面和 Automation Mode，会占用桌面。默认路径只运行 lint、`make test-non-ui`（编辑器、
+CI 使用 macOS 虚拟机 `darter-ci` 中的 `inkora-macos-vm` Runner，按 `inkora-vm` 标签派发。
+默认路径运行 lint、`make test-non-ui`（编辑器、
 Bridge、native、CI 脚本）、`make release-bundle-check`（Release 离线资源检查，不启动 App）
-与轻量 `make bench`。
+与轻量 `make bench`。UI 测试使用虚拟机内已登录且解锁的桌面和 Automation Mode。
 
 2026-11-10 用户取消本轮 macOS 14 版本专门验收，见[当前系统验收决定](decisions/current-system-acceptance.md)。真实验收使用当前可用系统并记录版本；macOS 14+ 构建目标与 SDK availability 检查不变，不能把部署目标或当前系统结果记为 14 实机通过。
 
@@ -85,13 +85,13 @@ SIGKILL/掉电无法触发清理，下次凭 owner PID 回收；PID 复用、own
 
 ## self-hosted runner 的 UI 预检与恢复
 
-### 本机已修复状态（2026-11-08）
+### 虚拟机 Runner 状态
 
-用户已执行 `sudo automationmodetool enable-automationmode-without-authentication`，
-将 runner LaunchAgent 的 `SessionCreate` 设为 `false` 并重启服务。
-[验证 run 42402574810](https://github.com/huruizhi/Inkora/actions/runs/42402574810)
-已全绿，包含 XCUITest；此前的系统会话与认证阻塞已完成验证。
-下列步骤保留用于以后恢复或撤销配置，重新安装 runner 后也需核对。
+在宿主机运行 `tart list --source local` 或 `tart get darter-ci` 查看虚拟机状态。
+在 [GitHub Runner 列表](https://github.com/huruizhi/Darter/settings/actions/runners)
+查看 `inkora-macos-vm` 是否在线以及是否正在执行作业。
+虚拟机内的 `darterci` 用户登录后，LaunchAgent 启动 Runner。
+已验证重启后自动上线，并通过 [完整 CI](https://github.com/huruizhi/Darter/actions/runs/46811572973)。
 
 ### 预检与恢复步骤
 
@@ -100,17 +100,17 @@ UI 测试入口检查控制台用户、GUI 登录域、活动且未锁定的桌�
 `automationmodetool`。预检失败返回 78，并在对应 `artifacts/logs/` 中保留操作提示。
 通过后用系统 `caffeinate -dimsu` 防止执行期间空闲睡眠；这无法解锁已锁定的屏幕。
 
-先在 runner 所属账户的桌面终端执行以下只读检查：
+先在虚拟机的 `darterci` 桌面终端执行以下只读检查：
 
 ```sh
 automationmodetool
 stat -f '%Su' /dev/console
 launchctl print "gui/$(id -u)" | head -20
-launchctl print "gui/$(id -u)/actions.runner.huruizhi-Inkora.inkora-rayhu-mac-arm64"
+launchctl print "gui/$(id -u)/actions.runner.huruizhi-Darter.inkora-macos-vm"
 ```
 
 若模式关闭且输出 `requires user authentication`，无人值守 XCUITest 可能超时。
-**由管理员在本机终端认证执行**（脚本不会执行）：
+由管理员在虚拟机终端认证执行。
 
 ```sh
 sudo /usr/bin/automationmodetool enable-automationmode-without-authentication
@@ -122,18 +122,15 @@ sudo /usr/bin/automationmodetool enable-automationmode-without-authentication
 `sudo /usr/bin/automationmodetool disable-automationmode-without-authentication`。
 模式已开启时预检允许运行，但若仍需认证，模式失效后可能再次阻塞。
 
-runner 应运行于登录用户的 LaunchAgent。既有服务继续使用注册时的名称和 `inkora` 标签。当前检查已确认它属于 `gui/501`，
-不需重装。若检查发现只有 LaunchDaemon，应由管理员停掉该服务，再在已登录账户下
-按 runner 的 `svc.sh` 安装 LaunchAgent；不要同时启动两个 Listener。
-修复前的 CI 曾确认：虽然服务位于 GUI 域，`SessionCreate=true` 的 runsvc 与测试子进程
-处于 audit session 102590，而桌面为 100014。仅判断 plist 位于 LaunchAgents 不足以验收。
-预检会输出两个编号；发现不同则停止。由用户在 rayhu 的已登录桌面终端中，确认无 CI
-正在运行后执行以下命令（不要 sudo 启动用户 LaunchAgent）：
+Runner 使用登录用户的 LaunchAgent。若只有 LaunchDaemon，先停掉它，再由已登录的
+`darterci` 用户运行 runner 的 `svc.sh` 安装 LaunchAgent。
+`SessionCreate=true` 可能让 Runner 与测试子进程进入不同于桌面的 audit session，预检会报告
+两个编号。如果编号不同，等 CI 空闲后，在虚拟机内以 `darterci` 用户执行下列命令。
 
 ```sh
-runner_plist="$HOME/Library/LaunchAgents/actions.runner.huruizhi-Inkora.inkora-rayhu-mac-arm64.plist"
-runner_label=actions.runner.huruizhi-Inkora.inkora-rayhu-mac-arm64
-cp "$runner_plist" "$runner_plist.before-ink-infra-002"
+runner_label=actions.runner.huruizhi-Darter.inkora-macos-vm
+runner_plist="$HOME/Library/LaunchAgents/$runner_label.plist"
+cp "$runner_plist" "$runner_plist.before-session-create"
 launchctl bootout "gui/$(id -u)/$runner_label"
 /usr/libexec/PlistBuddy -c 'Set :SessionCreate false' "$runner_plist"
 launchctl bootstrap "gui/$(id -u)" "$runner_plist"
@@ -146,12 +143,12 @@ launchctl print "gui/$(id -u)/$runner_label"
 
 ```sh
 launchctl bootout "gui/$(id -u)/$runner_label"
-cp "$runner_plist.before-ink-infra-002" "$runner_plist"
+cp "$runner_plist.before-session-create" "$runner_plist"
 launchctl bootstrap "gui/$(id -u)" "$runner_plist"
 ```
 
 恢复备份可能再次造成 UI 会话隔离；撤销无人值守 Automation Mode 的命令见上文。
-若桌面锁定，请在本机解锁；不要通过脚本绕过锁屏。
+若桌面锁定，请在虚拟机内解锁。
 
 若预检通过但 XCUITest 仍报告权限错误，在“系统设置 → 隐私与安全性”中检查
 “开发者工具”、以及系统实际提示的“辅助功能/自动化”授权，并允许实际运行测试的宿主。
