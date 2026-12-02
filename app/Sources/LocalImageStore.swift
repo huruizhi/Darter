@@ -161,6 +161,13 @@ final class LocalImageSession {
     fileprivate let image: (mime: String, extension: String)
   }
 
+  struct SavePublicationClaim {
+    fileprivate let owner: UUID
+    fileprivate let file: URL
+    fileprivate let authorizedDirectory: URL
+    fileprivate let sha256: String
+  }
+
   private struct Manifest: Codable {
     let schema: Int
     let sessionID: UUID
@@ -386,17 +393,13 @@ final class LocalImageSession {
       assets.append(asset)
       try persist()
       if asset.state == .reused {
-        if rollbackPublicationOnRejection {
-          Self.provisionalPublications.addPendingOwner(asset)
-        } else {
-          Self.retainSharedPublication(at: asset.storageURL)
-        }
-      } else if asset.state == .published && rollbackPublicationOnRejection {
-        Self.provisionalPublications.begin(asset)
+        Self.provisionalPublications.addPendingOwner(asset)
+      } else if asset.state == .published, rollbackPublicationOnRejection, let authorizedDirectory {
+        Self.provisionalPublications.begin(asset, authorizedDirectory: authorizedDirectory)
       }
     } catch {
       if assets.last?.id == id { assets.removeLast() }
-      if ownsNewFile { try Self.removeVerifiedFile(asset) }
+      if ownsNewFile { try Self.removeVerifiedFile(at: asset.storageURL, sha256: asset.sha256) }
       throw error
     }
     return asset
@@ -414,7 +417,9 @@ final class LocalImageSession {
       $0.id != assetID && $0.storageURL.standardizedFileURL == asset.storageURL.standardizedFileURL
     }
     let ownsDraftFile = asset.state == .draft && asset.ownership == .session
-    let canRemove = { ownsDraftFile || Self.provisionalPublications.canRemove(asset) }
+    let canRemove = {
+      ownsDraftFile || Self.provisionalPublications.canRemove(assetID, at: asset.storageURL)
+    }
     let removesFile = !sharesStorage && canRemove()
     if removesFile {
       guard let root,
@@ -428,7 +433,9 @@ final class LocalImageSession {
       throw error
     }
     if removesFile {
-      do { try Self.removeVerifiedFile(asset, ifOwned: canRemove) } catch {
+      do {
+        try Self.removeVerifiedFile(at: asset.storageURL, sha256: asset.sha256, ifOwned: canRemove)
+      } catch {
         assets.insert(asset, at: index)
         try persist()
         throw error
@@ -437,17 +444,56 @@ final class LocalImageSession {
     Self.provisionalPublications.discardOwner(assetID)
   }
 
-  static func retainSharedPublication(at url: URL) {
-    provisionalPublications.retainShared(at: url)
-  }
-
-  private static func removeVerifiedFile(_ asset: LocalImageAsset, ifOwned: () -> Bool = { true })
+  private static func removeVerifiedFile(
+    at file: URL, sha256 checksum: String, ifOwned: () -> Bool = { true }
+  )
     throws
   {
-    guard FileManager.default.fileExists(atPath: asset.storageURL.path),
-      let bytes = try? readRegularFile(asset.storageURL), sha256(bytes) == asset.sha256, ifOwned()
+    guard FileManager.default.fileExists(atPath: file.path),
+      let bytes = try? readRegularFile(file), sha256(bytes) == checksum, ifOwned()
     else { return }
-    try FileManager.default.removeItem(at: asset.storageURL)
+    try FileManager.default.removeItem(at: file)
+  }
+
+  static func reservePublicationsForSave(ownerURIs: [String], documentURL: URL)
+    -> [SavePublicationClaim]
+  {
+    let directories = provisionalPublications.authorizedDirectories()
+    guard !directories.isEmpty else { return [] }
+    let localURIs = Set(LocalImageMigrationCoordinator.localImageURIs(in: ownerURIs))
+    var claims: [SavePublicationClaim] = []
+    var claimed = Set<URL>()
+    for directory in directories {
+      let accessed = directory.startAccessingSecurityScopedResource()
+      defer { if accessed { directory.stopAccessingSecurityScopedResource() } }
+      for uri in localURIs {
+        guard
+          let file = try? LocalImageMigrationCoordinator.resolveExistingImage(
+            uri: uri, documentURL: documentURL, authorizedDirectory: directory),
+          !claimed.contains(file), let claim = provisionalPublications.reserveSave(at: file)
+        else { continue }
+        claimed.insert(file)
+        claims.append(claim)
+      }
+    }
+    return claims
+  }
+
+  static func finishSavePublications(_ claims: [SavePublicationClaim], committed: Bool) {
+    for claim in claims {
+      if committed {
+        provisionalPublications.retainOwner(claim.owner)
+      } else {
+        let directory = claim.authorizedDirectory
+        let accessed = directory.startAccessingSecurityScopedResource()
+        defer { if accessed { directory.stopAccessingSecurityScopedResource() } }
+        let canRemove = { provisionalPublications.canRemove(claim.owner, at: claim.file) }
+        if canRemove(), !hasSymlinkComponent(from: directory, to: claim.file) {
+          try? removeVerifiedFile(at: claim.file, sha256: claim.sha256, ifOwned: canRemove)
+        }
+        provisionalPublications.discardOwner(claim.owner)
+      }
+    }
   }
 
   func markInsertionAccepted(assetID: UUID) throws {
@@ -617,7 +663,6 @@ final class LocalImageSession {
       if FileManager.default.fileExists(atPath: item.targetURL.path) {
         let existing = try Self.readRegularFile(item.targetURL)
         guard Self.sha256(existing) == item.sha256 else { throw LocalImageError.targetConflict }
-        Self.retainSharedPublication(at: item.targetURL)
       } else {
         try Self.atomicWrite(bytes, to: item.targetURL)
       }
@@ -888,41 +933,66 @@ private final class ProvisionalImagePublications: @unchecked Sendable {
     }
   }
 
-  private let lock = NSLock()
-  private var owners: [FileIdentity: Set<UUID>] = [:]
+  private struct Publication {
+    let authorizedDirectory: URL
+    let sha256: String
+    var owners: Set<UUID>
+  }
 
-  func begin(_ asset: LocalImageAsset) {
+  private let lock = NSLock()
+  private var publications: [FileIdentity: Publication] = [:]
+
+  func begin(_ asset: LocalImageAsset, authorizedDirectory: URL) {
     guard let file = FileIdentity(asset.storageURL) else { return }
-    lock.withLock { owners[file] = [asset.id] }
+    lock.withLock {
+      publications[file] = Publication(
+        authorizedDirectory: authorizedDirectory, sha256: asset.sha256, owners: [asset.id])
+    }
   }
 
   func addPendingOwner(_ asset: LocalImageAsset) {
     guard let file = FileIdentity(asset.storageURL) else { return }
-    lock.withLock { _ = owners[file]?.insert(asset.id) }
+    lock.withLock { _ = publications[file]?.owners.insert(asset.id) }
   }
 
-  func retainShared(at url: URL) {
-    guard let file = FileIdentity(url) else { return }
-    lock.withLock { _ = owners.removeValue(forKey: file) }
+  func authorizedDirectories() -> Set<URL> {
+    lock.withLock { Set(publications.values.map(\.authorizedDirectory)) }
   }
 
-  func canRemove(_ asset: LocalImageAsset) -> Bool {
-    guard let file = FileIdentity(asset.storageURL) else { return false }
-    return lock.withLock { owners[file] == [asset.id] }
+  func reserveSave(at url: URL) -> LocalImageSession.SavePublicationClaim? {
+    guard let file = FileIdentity(url) else { return nil }
+    return lock.withLock {
+      guard var publication = publications[file] else { return nil }
+      let owner = UUID()
+      publication.owners.insert(owner)
+      publications[file] = publication
+      return LocalImageSession.SavePublicationClaim(
+        owner: owner, file: url, authorizedDirectory: publication.authorizedDirectory,
+        sha256: publication.sha256)
+    }
+  }
+
+  func canRemove(_ owner: UUID, at url: URL) -> Bool {
+    guard let file = FileIdentity(url) else { return false }
+    return lock.withLock { publications[file]?.owners == [owner] }
   }
 
   func retainOwner(_ id: UUID) {
     lock.withLock {
-      guard let file = owners.first(where: { $0.value.contains(id) })?.key else { return }
-      owners.removeValue(forKey: file)
+      guard let file = publications.first(where: { $0.value.owners.contains(id) })?.key else {
+        return
+      }
+      publications.removeValue(forKey: file)
     }
   }
 
   func discardOwner(_ id: UUID) {
     lock.withLock {
-      guard let file = owners.first(where: { $0.value.contains(id) })?.key else { return }
-      owners[file]?.remove(id)
-      if owners[file]?.isEmpty == true { owners.removeValue(forKey: file) }
+      guard let file = publications.first(where: { $0.value.owners.contains(id) })?.key else {
+        return
+      }
+      publications[file]?.owners.remove(id)
+      if publications[file]?.owners.isEmpty == true { publications.removeValue(forKey: file) }
     }
   }
 }

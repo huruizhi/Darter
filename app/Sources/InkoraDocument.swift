@@ -896,12 +896,29 @@ final class InkoraDocument: NSDocument {
     }
     let copiesFormulaDraft = snapshot.blockMathSaveAsReceipt != nil
     if copiesFormulaDraft { textStorage.setSaveCandidate(snapshot.text) }
+    // Keep provisional resource bytes alive across the coordinated write. A
+    // surviving disk owner is independent of the editor's import acknowledgement.
+    let imageClaims: [LocalImageSession.SavePublicationClaim]
+    if snapshot.documentID == bridgeDocumentID,
+      let ownership = try? snapshot.requireImageOwnership()
+    {
+      imageClaims = LocalImageSession.reservePublicationsForSave(
+        ownerURIs: ownership.imageURIs, documentURL: save.url)
+    } else {
+      imageClaims = []
+    }
+    let expectedImageOwnerBytes = imageClaims.isEmpty ? nil : encodedDocumentData(snapshot.text)
     // Save To writes the copy without adopting it or changing the native
     // save point before WebKit acknowledges the exact formula draft.
     super.save(
       to: save.url, ofType: save.typeName,
       for: copiesFormulaDraft ? .saveToOperation : save.operation
     ) { [weak self] error in
+      let committed: DocumentDiskVersion? =
+        if error == nil, let expectedImageOwnerBytes,
+          let disk = try? DocumentDiskVersion(url: save.url), disk.data == expectedImageOwnerBytes
+        { disk } else { nil }
+      LocalImageSession.finishSavePublications(imageClaims, committed: committed != nil)
       guard let self else { return }
       self.textStorage.setSaveCandidate(nil)
       if let error {
@@ -909,7 +926,7 @@ final class InkoraDocument: NSDocument {
       } else if copiesFormulaDraft {
         self.adoptFormulaCopy(snapshot, for: save)
       } else {
-        self.finishSavedDocument(snapshot, for: save)
+        self.finishSavedDocument(snapshot, for: save, verifiedDiskVersion: committed)
       }
     }
   }

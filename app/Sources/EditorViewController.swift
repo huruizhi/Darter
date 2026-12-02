@@ -1657,7 +1657,6 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         assetBroker.discardProvisional(tokens: [capability.token])
         throw LocalImageError.unauthorizedDirectory
       }
-      LocalImageSession.retainSharedPublication(at: imageURL)
       return PreparedImageDescriptor(
         descriptor: BridgeImageDescriptor(
           href: href, status: .ready, displayURL: capability.url.absoluteString,

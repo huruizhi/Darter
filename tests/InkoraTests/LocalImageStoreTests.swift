@@ -167,26 +167,59 @@ final class LocalImageStoreTests: XCTestCase {
   }
 
   func testLastRejectedImportRemovesUnclaimedSharedPublication() throws {
-    let scratch = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: scratch) }
-    let store = LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
-    let a = try store.begin(documentID: "A")
-    let b = try store.begin(documentID: "B")
-    let source = try LocalImageSession.bitmapImportSource(png)
-    let first = try a.importSource(
-      source, documentURL: scratch.appendingPathComponent("Note.md"),
-      authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
-    let second = try b.importSource(
-      source, documentURL: scratch.appendingPathComponent("Note.markdown"),
-      authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
-    XCTAssertEqual(second.state, .reused)
-    XCTAssertEqual(first.storageURL, second.storageURL)
-    try a.discardUninsertedImage(assetID: first.id, authorizedDirectory: scratch)
-    XCTAssertEqual(try Data(contentsOf: second.storageURL), png)
-    try b.discardUninsertedImage(assetID: second.id, authorizedDirectory: scratch)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: second.storageURL.path))
-    XCTAssertTrue(a.assets.isEmpty)
-    XCTAssertTrue(b.assets.isEmpty)
+    for originalRejectsFirst in [true, false] {
+      let scratch = try temporaryDirectory()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let store = LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+      let a = try store.begin(documentID: "A")
+      let b = try store.begin(documentID: "B")
+      let source = try LocalImageSession.bitmapImportSource(png)
+      let first = try a.importSource(
+        source, documentURL: scratch.appendingPathComponent("Note.md"),
+        authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
+      let second = try b.importSource(
+        source, documentURL: scratch.appendingPathComponent("Note.markdown"),
+        authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
+      XCTAssertEqual(second.state, .reused)
+      XCTAssertEqual(first.storageURL, second.storageURL)
+      let rejections =
+        originalRejectsFirst ? [(a, first), (b, second)] : [(b, second), (a, first)]
+      try rejections[0].0.discardUninsertedImage(
+        assetID: rejections[0].1.id, authorizedDirectory: scratch)
+      XCTAssertEqual(try Data(contentsOf: second.storageURL), png)
+      try rejections[1].0.discardUninsertedImage(
+        assetID: rejections[1].1.id, authorizedDirectory: scratch)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: second.storageURL.path))
+      XCTAssertTrue(a.assets.isEmpty)
+      XCTAssertTrue(b.assets.isEmpty)
+    }
+  }
+
+  func testLastSaveClaimUsesTheActualDestinationAndSettlesAfterTheImportRejects() throws {
+    for committed in [false, true] {
+      let scratch = try temporaryDirectory()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let session = try LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+        .begin(documentID: "doc")
+      let source = try LocalImageSession.bitmapImportSource(png)
+      let target = scratch.appendingPathComponent("Note.md")
+      let asset = try session.importSource(
+        source, documentURL: target, authorizedDirectory: scratch,
+        importIntent: nil, rollbackPublicationOnRejection: true)
+      let other = scratch.appendingPathComponent("Other/Note.md")
+      XCTAssertTrue(
+        LocalImageSession.reservePublicationsForSave(
+          ownerURIs: [asset.markdownURI], documentURL: other
+        ).isEmpty)
+      let claims = LocalImageSession.reservePublicationsForSave(
+        ownerURIs: [asset.markdownURI], documentURL: target)
+      XCTAssertEqual(claims.count, 1)
+      try session.discardUninsertedImage(assetID: asset.id, authorizedDirectory: scratch)
+      XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
+      LocalImageSession.finishSavePublications(claims, committed: committed)
+      XCTAssertEqual(FileManager.default.fileExists(atPath: asset.storageURL.path), committed)
+      XCTAssertTrue(session.assets.isEmpty)
+    }
   }
 
   func testRejectsUnsupportedOrMismatchedBytesWithoutCreatingAnAsset() throws {

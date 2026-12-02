@@ -148,7 +148,6 @@ final class LocalImageMigrationCoordinator {
           guard Self.sha256(try Self.readRegularFile(item.targetURL)) == item.sha256 else {
             throw LocalImageError.targetConflict
           }
-          LocalImageSession.retainSharedPublication(at: item.targetURL)
           continue
         }
         let staged = staging.appendingPathComponent("\(index)-\(UUID().uuidString)")
