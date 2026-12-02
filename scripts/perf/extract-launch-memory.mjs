@@ -2,13 +2,14 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
-const [bundle, output, attachmentsDirectory] = process.argv.slice(2);
+const [bundle, output, attachmentsDirectory, bundleIdentifier = 'com.huruizhi.Darter'] = process.argv.slice(2);
 const results = JSON.parse(execFileSync('xcrun', ['xcresulttool', 'get', 'test-results', 'metrics',
   '--path', bundle, '--compact'], { encoding: 'utf8' }));
 const metrics = results.filter((test) => test.testIdentifier ===
   'PerformanceBaselineUITests/testApplicationMemoryMetric()')
   .flatMap((test) => test.testRuns.flatMap((run) => run.metrics));
-const metric = metrics.find((entry) => entry.identifier === 'com.apple.dt.XCTMetric_Memory-com.huruizhi.Darter.physical_peak');
+const metricIdentifier = `com.apple.dt.XCTMetric_Memory-${bundleIdentifier}.physical_peak`;
+const metric = metrics.find((entry) => entry.identifier === metricIdentifier);
 if (!metric || metric.unitOfMeasurement !== 'kB' || !metric.measurements.length ||
     metric.measurements.some((value) => !Number.isFinite(value) || value <= 0)) {
   throw new Error('Missing or invalid XCTest app peak physical memory samples');
