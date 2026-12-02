@@ -2,8 +2,8 @@ name: CI
 
 # CI 只能手动触发（workflow_dispatch）：合并前必须在已 rebase 到最新 main 的
 # 分支上手动触发并通过；需要时也可以在 main 上手动触发。
-# 默认不运行 UI 套件（runner 是开发者本机，UI 测试需要解锁桌面和 Automation
-# Mode）；发布前或用户明确要求时用 -f ui-tests=true 运行，规则见 docs/testing.md。
+# 默认只运行非 UI 检查。UI 测试使用虚拟机内已解锁的桌面和 Automation Mode。
+# 发布前或用户明确要求时用 -f ui-tests=true 运行，规则见 docs/testing.md。
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: [self-hosted, macOS, ARM64, inkora]
+    runs-on: [self-hosted, macOS, ARM64, inkora-vm]
     timeout-minutes: 30
     env:
       INKORA_CAPTURE_SCREEN: "1"

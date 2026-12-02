@@ -18,6 +18,7 @@ PERF_RESULTS_DIR := $(CURDIR)/build/perf-results
 NATIVE_PERF_RESULT := $(ARTIFACTS_DIR)/test-results/native-perf.xcresult
 WEBVIEW_PERF_RESULT := $(ARTIFACTS_DIR)/test-results/webview-perf.xcresult
 LAUNCH_PERF_RESULT := $(ARTIFACTS_DIR)/test-results/launch-perf.xcresult
+LAUNCH_PERF_BUNDLE_IDENTIFIER := com.huruizhi.Darter.UITesting
 PRODUCTION_WK_SIZES ?= small,medium,large,large-crlf
 PERF_STRICT := $(if $(filter 1,$(INKORA_PERF_STRICT)),--fail,)
 
@@ -221,13 +222,14 @@ bench-full: bench
 		TEST_RUNNER_INKORA_PERF_PROFILE=full \
 		TEST_RUNNER_INKORA_PERF_OUTPUT="$(PERF_RESULTS_DIR)/launch.json" \
 		xcodebuild -quiet -project $(PROJECT) -scheme $(DOCUMENT_UI_SCHEME) \
-		INKORA_BUNDLE_IDENTIFIER=com.huruizhi.Darter.UITesting \
+		INKORA_BUNDLE_IDENTIFIER=$(LAUNCH_PERF_BUNDLE_IDENTIFIER) \
 		-destination 'platform=macOS' -derivedDataPath $(DERIVED_DATA) \
 		-resultBundlePath "$(LAUNCH_PERF_RESULT)" \
 		-only-testing:DarterUITests/PerformanceBaselineUITests test
 	xcrun xcresulttool export attachments --path "$(LAUNCH_PERF_RESULT)" \
 		--output-path "$(PERF_RESULTS_DIR)/launch-attachments" --filter 'inkora-launch*'
-	node scripts/perf/extract-launch-memory.mjs "$(LAUNCH_PERF_RESULT)" "$(PERF_RESULTS_DIR)/launch.json" "$(PERF_RESULTS_DIR)/launch-attachments"
+	node scripts/perf/extract-launch-memory.mjs "$(LAUNCH_PERF_RESULT)" "$(PERF_RESULTS_DIR)/launch.json" \
+		"$(PERF_RESULTS_DIR)/launch-attachments" "$(LAUNCH_PERF_BUNDLE_IDENTIFIER)"
 	$(MAKE) perf-compare
 
 # Direct distribution only; these targets never launch the App.
