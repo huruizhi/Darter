@@ -1,12 +1,14 @@
 import { TABLE_LIMITS, validTableSize, type TableSize } from './table-commands';
 import './table-size-dialog.css';
 
+export type TableInsertionAuthorization = true | false | 'permissionDenied';
+
 type Options = {
   title: string;
   initial: TableSize;
   grid?: boolean;
   isCurrent: () => boolean;
-  authorize?: () => Promise<boolean>;
+  authorize?: () => Promise<TableInsertionAuthorization>;
   apply: (size: TableSize, confirmShrink: boolean) => boolean;
   closed: (restoreFocus: boolean) => void;
 };
@@ -147,14 +149,15 @@ export function openTableSizeDialog(parent: HTMLElement, options: Options): () =
     };
     if (!options.authorize) { finish(); return; }
     awaitingAuthorization = true;
-    void options.authorize().then(allowed => {
+    void options.authorize().then(authorization => {
       if (closed) return;
       const currentSize = size();
-      if (!allowed || composing || !ownsFocus() || !options.isCurrent() ||
+      if (composing || !ownsFocus() || !options.isCurrent() ||
           currentSize.columns !== requested.columns || currentSize.rows !== requested.rows) {
         dispose();
         return;
       }
+      if (authorization !== true) { dispose(authorization === 'permissionDenied'); return; }
       awaitingAuthorization = false;
       finish();
     }, () => dispose());

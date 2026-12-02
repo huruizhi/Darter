@@ -3,6 +3,10 @@ import WebKit
 import XCTest
 
 final class TableParityHostlessTests: XCTestCase {
+  private final class EditorWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+  }
+
   @MainActor
   func testNativeParameterizedInsertSaveAndReopen() throws {
     let expected = "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n|  |  |  |"
@@ -184,9 +188,10 @@ final class TableParityHostlessTests: XCTestCase {
     try document.read(from: url, ofType: "net.daringfireball.markdown")
     document.fileURL = url
     let controller = EditorViewController(document: document, resourceBundle: bundle)
-    let window = NSWindow(contentViewController: controller)
+    let window = EditorWindow(contentViewController: controller)
     window.setContentSize(NSSize(width: 900, height: 600))
     let web = try XCTUnwrap(controller.view as? WKWebView)
+    XCTAssertTrue(window.makeFirstResponder(web))
     document.attachSidebarEditor(controller)
     defer { window.close() }
     try wait("!!document.querySelector('#editor.ProseMirror')", web)

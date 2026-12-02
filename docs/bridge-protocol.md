@@ -11,7 +11,7 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 - 文档相关命令携带非空 `documentID` 和非负、JavaScript safe integer `revision`。
 - 正文只出现在 `loadDocument.text`、`snapshotReady.text` 与 `markSaved.text`，必须作为 JSON string 原样传输。
 
-原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink`、`darterSourceTable` 和 `darterFormulaCopy` 回复布尔值，分别确认链接面板、源码表格和公式另存请求。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。正文、修订和草稿状态仍通过 v1 命令与事件同步。
+原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink` 和 `darterFormulaCopy` 分别对链接面板和公式另存请求回复布尔值。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。正文、修订和草稿状态仍通过 v1 命令与事件同步。
 
 ## Revision 不变量
 
@@ -84,7 +84,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码 `insertMathBlock` 复用 `queryState(verifyMathBlock: true)` 和草稿绑定。在已验证的顶层边界插入三行 `$$` 围栏，保留选区文字和邻接原字节，源码文本框保持焦点且光标进入中间空行。已闭合顶层围栏右端的折叠光标、完整覆盖该围栏或行内公式的选区可向后插入。端点落入这些范围内部、选区触及其他受保护片段，或草稿存在解析诊断时，动作拒绝。分栏预览沿用原有公式渲染和错误提示，撤销恢复插入前的草稿与有向选区，显式提交后才更新当前原文。
 
-源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。选区完整覆盖已确认闭合的围栏时，从最后触及的块核对落点，选区可以止于闭合行右端。命令按草稿版本和有向选区打开尺寸面板，使用现有尺寸限制，总行数含表头。面板打开期间暂停草稿撤销和重做，也拒绝此前已派发的历史命令。确认时通过 `darterSourceTable` 回复检查本次命令的 request ID、加载代次、修订、原窗口和写权限。应用前再次核对草稿、模式、有向选区和面板焦点。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
+`insertTable` 尺寸面板按命令的 request ID 通过 `darterTableInsertion` 请求一次性授权，覆盖可视、源码和分栏模式。原生复核加载代次、文档和修订、文件路径、原窗口及其焦点，并直接检查当前磁盘文件版本和写权限。回复 `true` 表示允许，`false` 表示目标已过期。`permissionDenied` 表示磁盘或权限检查未通过，若面板及原编辑区仍有效，可以恢复原编辑区焦点。Web 在收到回复后仍须核对面板焦点、可编辑投影或源码草稿、模式及有向选区，才应用编辑。
+
+源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。选区完整覆盖已确认闭合的围栏时，从最后触及的块核对落点，选区可以止于闭合行右端。尺寸面板使用现有尺寸限制，总行数含表头。面板打开期间暂停草稿撤销和重做，也拒绝此前已派发的历史命令。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
 
 源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码 ⌘K、⌥⌘C 和 ⌥⌘T 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 

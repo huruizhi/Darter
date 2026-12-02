@@ -158,7 +158,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardLink")
     configuration.userContentController.addScriptMessageHandler(
-      bridge, contentWorld: .page, name: "darterSourceTable")
+      bridge, contentWorld: .page, name: "darterTableInsertion")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableCommand")
     configuration.userContentController.addScriptMessageHandler(
@@ -539,11 +539,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return false
     }
     let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
-    if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
+    if command.requiresEditorCommandFocus || sourceShortcut || command == .insertTable,
+      !ownsEditorCommandFocus
+    {
       return false
     }
     if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut
-      || command == .insertClipboardLink,
+      || command == .insertClipboardLink || command == .insertTable,
       !hasWritableDocument
     {
       return false
@@ -655,14 +657,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let shortcutOrigin = sourceShortcut ? editorState : nil
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
+    let insertsTable = command == .insertTable
+    let tableFileURL = insertsTable ? document?.fileURL : nil
     let needsCommitAuthorization = command.requiresTableAuthorization || command == .insertFootnote
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
     let guardsWindow =
       command.isTableOperation || sourceInsertion || command == .insertFootnote || clipboardLink
+      || insertsTable
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
       || (sourceInsertion && !sourceShortcut) || clipboardLink
-    if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
+    if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
     let hadMenuWindow = menuWindow != nil
@@ -693,6 +698,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
           self.editorCommandWindowGeneration == windowGeneration
         else { return }
+      }
+      if insertsTable, self.bridge?.documentEditingPermissionGeneration != permissionGeneration {
+        return
       }
       if let origin = menuOrigin {
         guard state.documentID == origin.documentID, state.revision == origin.revision,
@@ -747,18 +755,20 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
+            if insertsTable, self.document?.fileURL != tableFileURL { return false }
             if needsCommitAuthorization,
               self.bridge?.documentEditingPermissionGeneration != permissionGeneration
             {
               return false
             }
-            if command.requiresWritableBlockInsertion || command.isTableOperation
-              || sourceInsertion || clipboardLink,
+            if !insertsTable,
+              command.requiresWritableBlockInsertion || command.isTableOperation
+                || sourceInsertion || clipboardLink,
               !self.hasWritableDocument
             {
               return false
             }
-            return !(command.requiresEditorCommandFocus || sourceInsertion)
+            return !(command.requiresEditorCommandFocus || sourceInsertion || insertsTable)
               || self.ownsEditorCommandFocus
           })
       } else {
@@ -838,6 +848,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     sourceLinkOriginGeneration == editorCommandWindowGeneration
       && sourceLinkOriginWindow === webView?.window
       && hasWritableDocument && ownsEditorCommandFocus
+  }
+
+  func editorBridgeAllowsTableInsertion(_ bridge: EditorBridge) -> Bool {
+    document?.canEditOriginalNow() == true
   }
 
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? {

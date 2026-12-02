@@ -21,6 +21,7 @@ import {
   type RuntimeChangeKind,
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
+import type { TableInsertionAuthorization } from "./table-size-dialog";
 import { requiresTableAuthorization } from "./table-commands";
 import { confirmedSavedImageOwners } from "./source-authority";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
@@ -64,7 +65,7 @@ declare global {
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterClipboardLink?: { postMessage(requestID: string): Promise<string | null | false> };
-        darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
+        darterTableInsertion?: { postMessage(requestID: string): Promise<TableInsertionAuthorization> };
         darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterFootnoteCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
@@ -383,7 +384,7 @@ function updateModeControls(): void {
     !activeRuntime || activeRuntime.composing;
   sourceCancelButton.disabled = !activeRuntime || activeRuntime.composing;
   insertTableButton.disabled = !activeRuntime || mode !== "visual" || activeRuntime.composing ||
-    activeRuntime.blockSourceOpen;
+    activeRuntime.blockSourceOpen || !documentEditingAllowed;
   modeStatus.textContent = activeRuntime?.status.unresolved
     ? activeRuntime.status.saveEligible
       ? "源码已提交；未识别的语法只读保留，可按原文保存"
@@ -446,7 +447,10 @@ function availableEditorCommands({
   if (sourceLinkOwnsFocus || current.sourceTableDialogOpen) return commands;
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
-  if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
+  if (current.mode === "visual") {
+    commands.push("blockSource", "insertImage");
+    if (documentEditingAllowed) commands.push("insertTable");
+  }
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote));
@@ -689,7 +693,9 @@ function performEditorAction(command: EditorCommand): boolean {
       if (invalidateLinkFocus) closeLinkEditor();
       applied = runtime!.applySourceDraft();
       break;
-    case "insertTable": return runtime!.requestTableInsertion();
+    case "insertTable":
+      // In the native app, only a bound menu/shortcut request may open this panel.
+      return !window.webkit?.messageHandlers?.darterTableInsertion && runtime!.requestTableInsertion();
     case "insertLink":
     case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
     case "find": searchPanel.open(); return true;
@@ -1190,6 +1196,7 @@ window.darter = {
           if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
             documentEditingAllowed = command.blockMathEditingAllowed;
             runtime?.invalidateVisualTableProof?.();
+            updateModeControls();
             publishCommandAvailability();
           }
           break;
@@ -1353,14 +1360,31 @@ window.darter = {
               return !blocked && (command.command === "undo"
                 ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
             }
+            if (command.command === "insertTable") {
+              const owner = runtime;
+              const native = window.webkit?.messageHandlers?.darterTableInsertion;
+              const loadRequestID = acceptedLoadRequestID;
+              if (!owner || !native || !loadRequestID) return false;
+              const isCurrent = () => runtime === owner && acceptedLoadRequestID === loadRequestID &&
+                command.documentID === activeDocumentID && command.revision === activeRevision &&
+                !editorCommandsBlocked(owner) && !auxiliaryFocus(owner);
+              const authorize = async (): Promise<TableInsertionAuthorization> => {
+                if (!isCurrent()) return false;
+                const authorization = await native.postMessage(command.requestID);
+                if (!isCurrent()) return false;
+                return authorization === true && !documentEditingAllowed ? "permissionDenied" : authorization;
+              };
+              if (owner.mode === "source" || command.sourceDraftBinding) {
+                return matchesSourceInsertion(command, "insertTable") && (owner.requestSourceTable?.(authorize) ?? false);
+              }
+              return availableEditorCommands().includes("insertTable") &&
+                command.selectionAnchor === owner.directedSelection.selectionAnchor &&
+                command.selectionHead === owner.directedSelection.selectionHead && owner.requestTableInsertion(authorize);
+            }
             if (isSourceDraftInsertion(command.command) &&
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
               if (!matchesSourceInsertion(command, command.command)) return false;
               if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
-              if (command.command === "insertTable") {
-                const native = window.webkit?.messageHandlers?.darterSourceTable;
-                return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
-              }
               return runtime?.applySourceDraftBlock?.(command.command) ?? false;
             }
             if (commandBindsSelection(command.command) && (

@@ -4375,6 +4375,228 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeTableConfirmationRechecksFilePermissionsInEveryMode() async throws {
+    let type = "net.daringfireball.markdown"
+    let raw = "正文\r\n\r\n外侧\r\n\r\n__尾部__  \n"
+    let first = raw.replacingOccurrences(of: "正文", with: "未保存正文")
+    let second = first.replacingOccurrences(of: "外侧", with: "修改外侧")
+    let original = Data([0xEF, 0xBB, 0xBF]) + Data(raw.utf8)
+    for mode in ["visual", "source", "split"] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+      try original.write(to: url)
+      defer { try? FileManager.default.removeItem(at: url) }
+      let document = InkoraDocument()
+      try document.read(from: url, ofType: type)
+      document.fileURL = url
+      defer { document.close() }
+      let controller = EditorViewController(
+        document: document, resourceBundle: Bundle(for: Self.self))
+      document.attachSidebarEditor(controller)
+      controller.loadViewIfNeeded()
+      let web = try XCTUnwrap(controller.view as? WKWebView)
+      _ = try await waitForSnapshot(from: controller)
+      let menu = NSMenu()
+      let menus = EditorCommandMenus()
+      menus.install(in: menu, editMenu: NSMenu())
+      let tableMenu = try XCTUnwrap(
+        menu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+      let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+      let action = try XCTUnwrap(table.action)
+      let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+
+      let visual = mode == "visual"
+      if visual {
+        _ = try await web.evaluateJavaScript(
+          """
+          const editor = document.querySelector('#editor');
+          function editParagraph(index, value) {
+            editor.focus();
+            const text = editor.querySelectorAll('p')[index].firstChild;
+            getSelection().setBaseAndExtent(text, 0, text, text.length);
+            return document.execCommand('insertText', false, value);
+          }
+          editParagraph(0, '未保存正文');
+          """)
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == "未保存正文外侧尾部"
+        }
+        let changed = try await requestSnapshot(from: controller)
+        XCTAssertEqual(changed.text, first)
+        _ = try await web.evaluateJavaScript("editParagraph(1, '修改外侧')")
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == "未保存正文修改外侧尾部"
+        }
+        let changedAgain = try await requestSnapshot(from: controller)
+        XCTAssertEqual(changedAgain.text, second)
+      } else {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.editor-mode-\(mode)').click()")
+        try await replaceSourceDraft(
+          in: web, with: first.replacingOccurrences(of: "\r\n", with: "\n"))
+        try await replaceSourceDraft(
+          in: web, with: second.replacingOccurrences(of: "\r\n", with: "\n"))
+      }
+      let firstDisplay = visual ? "未保存正文外侧尾部" : first.replacingOccurrences(of: "\r\n", with: "\n")
+      let secondDisplay =
+        visual ? "未保存正文修改外侧尾部" : second.replacingOccurrences(of: "\r\n", with: "\n")
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == firstDisplay
+      }
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      let select =
+        visual
+        ? """
+        editor.focus();
+        const text = editor.querySelector('p').firstChild;
+        getSelection().setBaseAndExtent(text, 2, text, 0);
+        """
+        : """
+        const area = document.querySelector('textarea#editor');
+        area.focus();
+        area.setSelectionRange(0, 2, 'backward');
+        """
+      _ = try await web.evaluateJavaScript(select)
+      let selection =
+        mode == "visual"
+        ? "[getSelection().anchorOffset, getSelection().focusOffset]"
+        : "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
+      let beforeText = try await web.evaluateJavaScript(editorTextScript) as? String
+      let beforeSelection = try await web.evaluateJavaScript(selection) as? NSArray
+      let beforeRevision = document.bridgeRevision
+
+      func openPanel() async throws {
+        await refreshMenu(tableMenu, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(table), mode)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table), mode)
+        _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+      }
+      func confirmPanel() async throws {
+        _ = try await web.evaluateJavaScript(
+          "\(dialog).querySelector('button[type=submit]').click()")
+        _ = try await waitForJavaScriptValue(in: web, script: "!\(dialog)") { $0 as? Bool == true }
+      }
+
+      try await openPanel()
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      // Exercise a late permission change while Native and Web still have the opening state.
+      XCTAssertEqual(document.fileState, .current, mode)
+      try await confirmPanel()
+      let afterText = try await web.evaluateJavaScript(editorTextScript) as? String
+      let afterSelection = try await web.evaluateJavaScript(selection) as? NSArray
+      XCTAssertEqual(afterText, beforeText, mode)
+      XCTAssertEqual(afterSelection, beforeSelection, mode)
+      XCTAssertEqual(document.bridgeRevision, beforeRevision, mode)
+      XCTAssertEqual(try Data(contentsOf: url), original, mode)
+      guard afterText == beforeText else { continue }
+      if visual {
+        let unchanged = try await requestSnapshot(from: controller)
+        XCTAssertEqual(unchanged.text, first)
+      } else {
+        XCTAssertEqual(try document.data(ofType: type), original, mode)
+      }
+
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      document.refreshFileState()
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      controller.inkoraRedo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == secondDisplay
+      }
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == firstDisplay
+      }
+      try await openPanel()
+      try await confirmPanel()
+      let inserted =
+        mode == "visual"
+        ? "!!document.querySelector('#editor table')" : "area.value.includes('| --- | --- |')"
+      let insertedTable = try await web.evaluateJavaScript(inserted) as? Bool
+      XCTAssertEqual(insertedTable, true, mode)
+    }
+  }
+
+  @MainActor
+  func testNativeVisualTableShortcutRejectsPanelAfterSwitchingWindows() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "本窗口\r\n\r\n第二段\r\n"
+    let (first, controller, web) = try await loadedEditor(initialText: raw)
+    let (other, otherController, _) = try await loadedEditor(initialText: "其他窗口\n")
+    let window = DocumentWindow(contentViewController: controller)
+    let otherWindow = DocumentWindow(contentViewController: otherController)
+    window.isReleasedWhenClosed = false
+    otherWindow.isReleasedWhenClosed = false
+    defer {
+      window.close()
+      otherWindow.close()
+      first.close()
+      other.close()
+    }
+    window.editorIsKey = true
+    XCTAssertTrue(window.makeFirstResponder(web))
+    _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let tableMenu = try XCTUnwrap(
+      menu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+    // AppKit matches the real key equivalent against the offscreen document responder.
+    table.target = controller
+    let shortcut = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "†", charactersIgnoringModifiers: "t",
+        isARepeat: false, keyCode: 17))
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    XCTAssertTrue(menu.performKeyEquivalent(with: shortcut))
+    let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+    _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+
+    // Exercise the native window generation even if WebKit misses the blur.
+    window.editorIsKey = false
+    otherWindow.editorIsKey = true
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    otherWindow.editorIsKey = false
+    window.editorIsKey = true
+    _ = try await web.evaluateJavaScript("\(dialog).querySelector('button[type=submit]').click()")
+    _ = try await waitForJavaScriptValue(in: web, script: "!\(dialog)") { $0 as? Bool == true }
+    let firstSnapshot = try await requestSnapshot(from: controller)
+    let otherSnapshot = try await requestSnapshot(from: otherController)
+    XCTAssertEqual(firstSnapshot.text, raw)
+    XCTAssertEqual(otherSnapshot.text, "其他窗口\n")
+    XCTAssertEqual(firstSnapshot.revision, 0)
+    XCTAssertEqual(otherSnapshot.revision, 0)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        const text = editor.querySelectorAll('p')[1].firstChild;
+        getSelection().collapse(text, text.length);
+        return true;
+      })()
+      """)
+    XCTAssertTrue(menu.performKeyEquivalent(with: shortcut))
+    _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript("\(dialog).querySelector('button[type=submit]').click()")
+    _ = try await waitForJavaScriptValue(in: web, script: "!\(dialog)") { $0 as? Bool == true }
+    let fresh = try await requestSnapshot(from: controller)
+    XCTAssertTrue(fresh.text.hasPrefix("本窗口\r\n\r\n第二段\r\n\r\n|"))
+    XCTAssertEqual(fresh.revision, 1)
+    XCTAssertNil(first.fileURL)
+    XCTAssertFalse(window.isVisible)
+    XCTAssertFalse(otherWindow.isVisible)
+  }
+
+  @MainActor
   func testNativeSourceTableMenuKeepsDraftHistoryAndSavedBytes() async throws {
     try await exerciseSourceTableAcrossFence(useShortcut: false)
   }

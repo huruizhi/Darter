@@ -1764,6 +1764,8 @@ it.each(["菜单桥接", "快捷键"])("%s 编辑已有图片链接，取消保�
 
 it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒绝", async () => {
   const h = await bootMain();
+  const authorize = vi.fn(async () => true as const);
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertion = { postMessage: authorize };
   const raw = "正文。\n";
   h.receive({ type: "loadDocument", requestID: "load-menu", documentID: "menu", revision: 0, text: raw });
   h.receive({ type: "queryState", requestID: "table-target" });
@@ -1774,6 +1776,9 @@ it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒
   expect(h.lastRevision()).toBe(0);
   expect(h.stateMessages()).toHaveLength(3);
   h.editorHost().querySelector('dialog form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  expect(authorize).toHaveBeenCalledExactlyOnceWith("table-menu");
+  expect(h.editorHost().querySelector("table")).toBeNull();
+  await settle();
   expect(h.editorHost().querySelector("table")).not.toBeNull();
   expect(h.lastRevision()).toBe(1);
   expect(h.stateMessages()).toHaveLength(4);
@@ -1799,6 +1804,8 @@ it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒
 
 it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () => {
   const h = await bootMain();
+  const authorize = vi.fn(async () => true as const);
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertion = { postMessage: authorize };
   h.receive({ type: "loadDocument", requestID: "caret-load", documentID: "caret", revision: 0, text: "正文内容\n" });
   h.receive({ type: "queryState", requestID: "caret-before" });
   const original = h.sent.at(-1)!.state!;
@@ -1809,6 +1816,7 @@ it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () =>
   h.receive({ type: "executeCommand", requestID: "caret-stale", documentID: "caret", revision: 0,
     command: "insertTable", selectionAnchor: original.selectionAnchor, selectionHead: original.selectionHead });
   expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(authorize).not.toHaveBeenCalled();
   expect(h.editorHost().querySelector("table")).toBeNull();
   expect(h.lastRevision()).toBe(0);
 });
