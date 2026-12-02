@@ -125,7 +125,8 @@ it.each([
   ["正文  ", 2, "1", "\n\n"],
   ["正文\r\n\r\n```\r\n[^1]: literal\r\n```\r\n", 2, "1", "\r\n"],
   ["正文\n\n    [^1]: literal\n\n \t", 2, "1", "\n"],
-  ["正文[^01]\n\n[^2]: 定义\n    续行\n\n", 1, "1", ""],
+  ["正文[^01]\n\n[^2]: 定义\n    续行\n\n", 2, "1", ""],
+  ["正文[^n]段落", 6, "1", "\n\n"],
 ])("inserts footnote patches without re-encoding source %j", (raw, offset, label, separator) => {
   const session = new SourceAuthoritySession(raw);
   expect(session.setRawSelection(offset)).toBe(true);
@@ -159,8 +160,6 @@ it("inserts after the document-order end of a forward selection across blocks", 
 it.each([
   ["正文\n\n```\nno closing fence", 1],
   ["**粗体**边界", 4],
-  ["正文[^n]段落", 2],
-  ["正文[^n]段落", 6],
 ])("rejects an unproven footnote boundary in %j", (raw, offset) => {
   const session = new SourceAuthoritySession(raw);
   expect(session.setRawSelection(offset)).toBe(true);

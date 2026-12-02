@@ -1152,8 +1152,7 @@ export class SourceAuthoritySession {
           ((span.sourceStart === source && span.visualStart === pos) ||
             (span.sourceEnd === source && span.visualEnd === pos))) &&
           !ledger.links.some(link => link.source.from < source && source < link.source.to) &&
-          // WebKit normalizes a caret inside a non-editable atom to one of its edges.
-          !parsed.opaqueSpans.some(span => span.sourceStart <= source && source <= span.sourceEnd);
+          !parsed.opaqueSpans.some(span => span.sourceStart < source && source < span.sourceEnd);
       };
       if (!ordinaryEndpoint(mapped.anchor, visual.anchor) || !ordinaryEndpoint(mapped.head, visual.head)) return;
 

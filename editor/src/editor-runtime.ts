@@ -181,7 +181,8 @@ export interface EditorRuntime {
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
     verifyFootnote: boolean): VisualInsertionCommand[];
-  applyVisualInsertion(command: VisualInsertionCommand): boolean;
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">): boolean;
+  captureAuthorizedFootnoteInsertion?(): (() => boolean) | undefined;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   readonly visualTableProofVersion?: number;
   invalidateVisualTableProof?(): void;
@@ -1053,10 +1054,16 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
     if (command === "insertFootnote") {
       const selection = this.ownerWindow.getSelection();
-      if ([selection?.anchorNode, selection?.focusNode].some(node => {
+      const { $anchor, $head } = view.state.selection;
+      const invalidEndpoint = (node: Node | null | undefined, endpoint: typeof $anchor): boolean => {
         const element = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
-        return element?.closest("a, code, table, .protected-inline, .protected-block");
-      })) return;
+        if (element?.closest("a, code, table, .protected-inline, .protected-block")) return true;
+        // WebKit may report a caret from inside an atom at its parent boundary.
+        // An ordinary text node on one side gives that boundary clear ownership.
+        return node?.nodeType !== Node.TEXT_NODE &&
+          (endpoint.nodeBefore?.type.name === "protected_inline" || endpoint.nodeAfter?.type.name === "protected_inline");
+      };
+      if (invalidEndpoint(selection?.anchorNode, $anchor) || invalidEndpoint(selection?.focusNode, $head)) return;
     }
     const { state } = view;
     const { version, rawSelection } = this.session;
@@ -1085,7 +1092,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return commands;
   }
 
-  applyVisualInsertion(command: VisualInsertionCommand): boolean {
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">): boolean {
     const view = this.focusedVisualView;
     if (!view) return false;
     const before = view.state;
@@ -1094,20 +1101,33 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       const range = this.mathInsertionTarget(view, true);
       return !!range && this.openBlockMath(range);
     }
-    if (command === "insertHorizontalRule" || command === "insertMermaid" || command === "insertFootnote") {
+    if (command === "insertHorizontalRule" || command === "insertMermaid") {
       const plan = this.blockInsertionPlan(view, command, true);
       if (!plan || !this.session.applyBlockInsertion(plan)) return false;
       this.blockInsertionProofs.clear();
       view.updateState(this.session.state);
-      if (plan.footnote) {
-        this.headingEntry.clear();
-        this.footnoteReturn = undefined;
-        this.openScopedSource(undefined, plan.footnote);
-      }
       this.notifyChange("document");
       return true;
     }
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
+  }
+
+  captureAuthorizedFootnoteInsertion(): (() => boolean) | undefined {
+    const view = this.focusedVisualView;
+    const plan = view && this.blockInsertionPlan(view, "insertFootnote", false);
+    const target = plan?.footnote;
+    if (!view || !plan || !target) return;
+    return () => {
+      if (this.focusedVisualView !== view || this.blockInsertionPlan(view, "insertFootnote", false) !== plan ||
+          !this.session.applyBlockInsertion(plan)) return false;
+      this.blockInsertionProofs.clear();
+      this.headingEntry.clear();
+      this.footnoteReturn = undefined;
+      view.updateState(this.session.state);
+      this.openScopedSource(undefined, target);
+      this.notifyChange("document");
+      return true;
+    };
   }
 
   private tableProofVersion = 0;

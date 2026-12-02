@@ -64,6 +64,7 @@ declare global {
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
         darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
+        darterFootnoteCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
@@ -455,7 +456,7 @@ function visualTableBinding(): string | undefined {
 }
 
 type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
-const pendingTableAuthorizations = new Set<string>();
+const pendingSelectionAuthorizations = new Set<string>();
 
 function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
   executingCommand = true;
@@ -478,15 +479,30 @@ function matchesAuthorizedTableTarget(command: EditorCommandRequest): boolean {
     command.selectionAnchor === selection?.selectionAnchor && command.selectionHead === selection?.selectionHead;
 }
 
-async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Promise<void> {
+function matchesAuthorizedFootnoteTarget(command: EditorCommandRequest): boolean {
+  const current = runtime;
+  if (!current || !documentEditingAllowed || editorCommandsBlocked(current) || auxiliaryFocus(current) ||
+      current.mode !== "visual" || command.loadRequestID !== acceptedLoadRequestID) return false;
+  const selection = current.directedSelection;
+  return command.selectionAnchor === selection.selectionAnchor && command.selectionHead === selection.selectionHead;
+}
+
+async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest): Promise<void> {
   const { requestID } = command;
-  if (pendingTableAuthorizations.has(requestID)) return;
-  pendingTableAuthorizations.add(requestID);
+  if (pendingSelectionAuthorizations.has(requestID)) return;
+  pendingSelectionAuthorizations.add(requestID);
   try {
-    const native = window.webkit?.messageHandlers?.darterTableCommand;
-    const apply = native && command.documentID === activeDocumentID && command.revision === activeRevision &&
-      !session.hasUsedRequestID(requestID) && matchesAuthorizedTableTarget(command) &&
-      isTableEditorCommand(command.command) ? runtime?.captureAuthorizedTableCommand?.(command.command) : undefined;
+    const footnote = command.command === "insertFootnote";
+    const handlers = window.webkit?.messageHandlers;
+    const native = footnote ? handlers?.darterFootnoteCommand : handlers?.darterTableCommand;
+    const matches = footnote ? matchesAuthorizedFootnoteTarget : matchesAuthorizedTableTarget;
+    const current = runtime;
+    let apply: (() => boolean) | undefined;
+    if (native && current && command.documentID === activeDocumentID && command.revision === activeRevision &&
+        !session.hasUsedRequestID(requestID) && matches(command)) {
+      if (footnote) apply = current.captureAuthorizedFootnoteInsertion?.();
+      else if (isTableEditorCommand(command.command)) apply = current.captureAuthorizedTableCommand?.(command.command);
+    }
     let authorized = false;
     if (native && apply) {
       // A revocation enqueued after executeCommand may still be waiting in WK.
@@ -494,11 +510,11 @@ async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Pro
       try { authorized = await native.postMessage(requestID) === true; }
       catch { authorized = false; }
     }
-    commitEditorCommand(command, () => authorized && matchesAuthorizedTableTarget(command) && !!apply?.());
+    commitEditorCommand(command, () => authorized && runtime === current && matches(command) && !!apply?.());
   } catch (error) {
     reportBridgeError(requestID, error);
   } finally {
-    pendingTableAuthorizations.delete(requestID);
+    pendingSelectionAuthorizations.delete(requestID);
   }
 }
 
@@ -589,8 +605,7 @@ function performEditorAction(command: EditorCommand): boolean {
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
-  if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid" ||
-      command === "insertFootnote") {
+  if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid") {
     const current = runtime;
     return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualInsertion(command);
@@ -1259,8 +1274,8 @@ window.darter = {
           receiveSavedCopy(command);
           break;
         case "executeCommand":
-          if (requiresTableAuthorization(command.command)) {
-            void receiveAuthorizedTableCommand(command);
+          if (command.command === "insertFootnote" || requiresTableAuthorization(command.command)) {
+            void receiveAuthorizedSelectionCommand(command);
             break;
           }
           commitEditorCommand(command, () => {
@@ -1291,7 +1306,6 @@ window.darter = {
               command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
               command.selectionHead !== runtime?.directedSelection.selectionHead
             )) return false;
-            if (command.command === "insertFootnote" && command.loadRequestID !== acceptedLoadRequestID) return false;
             return performEditorAction(command.command);
           });
           break;

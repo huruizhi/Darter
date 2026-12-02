@@ -235,7 +235,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private struct ActiveEditorCommand {
     let requestID: String
     let request: EditorCommandRequest
-    var tableAuthorizationConsumed = false
+    var selectionAuthorizationConsumed = false
   }
 
   weak var delegate: EditorBridgeDelegate?
@@ -257,7 +257,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var acceptedLoadRequestID: String?
   private var blockMathEditingAllowed: Bool?
   private var sentBlockMathEditingAllowed: Bool?
-  private(set) var tableCommandPermissionGeneration = 0
+  private(set) var documentEditingPermissionGeneration = 0
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
   private var pendingFormulaSaveConfirmationID: String?
@@ -500,7 +500,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   func updateDocumentEditingAllowed(_ allowed: Bool, invalidatingTableCommands: Bool = false) {
     if blockMathEditingAllowed != allowed {
-      tableCommandPermissionGeneration += 1
+      documentEditingPermissionGeneration += 1
     }
     blockMathEditingAllowed = allowed
     guard canPresentDocument, let documentID = revisionTracker.documentID,
@@ -757,7 +757,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       return
     }
     if message.name == "darterTableCommand" {
-      replyHandler(authorizeTableCommand(requestID), nil)
+      replyHandler(
+        authorizeSelectionCommand(requestID) { $0.requiresTableAuthorization && $1 != nil }, nil)
+      return
+    }
+    if message.name == "darterFootnoteCommand" {
+      replyHandler(
+        authorizeSelectionCommand(requestID) { command, _ in command == .insertFootnote }, nil)
       return
     }
     if message.name == "darterClipboardImage" {
@@ -788,13 +794,16 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     replyHandler(authorize(), nil)
   }
 
-  private func authorizeTableCommand(_ requestID: String) -> Bool {
+  private func authorizeSelectionCommand(
+    _ requestID: String, accepts: (BridgeEditorCommand, String?) -> Bool
+  ) -> Bool {
     guard var active = activeEditorCommand, active.requestID == requestID,
-      !active.tableAuthorizationConsumed,
-      case .selectionCommand(let command, _, _, _, _?, let isCurrent) = active.request.payload,
-      command.requiresTableAuthorization, let binding = active.request.binding
+      !active.selectionAuthorizationConsumed,
+      case .selectionCommand(let command, _, _, _, let tableBinding, let isCurrent) = active.request
+        .payload,
+      accepts(command, tableBinding), let binding = active.request.binding
     else { return false }
-    active.tableAuthorizationConsumed = true
+    active.selectionAuthorizationConsumed = true
     activeEditorCommand = active
     return canPresentDocument && acceptedLoadRequestID == pendingLoadRequestID
       && revisionTracker.documentID == binding.documentID
