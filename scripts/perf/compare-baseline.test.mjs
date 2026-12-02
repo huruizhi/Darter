@@ -38,15 +38,22 @@ try {
     testRuns: [{ metrics: [{ identifier: 'com.apple.dt.XCTMetric_Memory-com.huruizhi.Darter.physical_peak',
       unitOfMeasurement: 'kB', measurements: [100000, 120000, 110000] }] }] }];
   const stub = join(directory, 'xcrun');
-  writeFileSync(stub, '#!/usr/bin/env node\nprocess.stdout.write(' +
-    JSON.stringify(JSON.stringify(metricResults)) + ');\n', { mode: 0o755 });
-  const extract = () => spawnSync(process.execPath, ['scripts/perf/extract-launch-memory.mjs',
-    'unused.xcresult', launch, directory], { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH } });
+  const writeMetrics = (results) => writeFileSync(stub, '#!/usr/bin/env node\nprocess.stdout.write(' +
+    JSON.stringify(JSON.stringify(results)) + ');\n', { mode: 0o755 });
+  const extract = (...args) => spawnSync(process.execPath, ['scripts/perf/extract-launch-memory.mjs',
+    'unused.xcresult', launch, directory, ...args], { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH } });
+  writeMetrics(metricResults);
   assert.equal(extract().status, 0);
   assert.equal(JSON.parse(readFileSync(launch, 'utf8')).metrics['launch/peak-physical-memory'].value, 110);
-  writeFileSync(stub, '#!/usr/bin/env node\nprocess.stdout.write("[]");\n');
+  const uiBundleIdentifier = 'com.huruizhi.Darter.UITesting';
+  metricResults[0].testRuns[0].metrics[0].identifier = `com.apple.dt.XCTMetric_Memory-${uiBundleIdentifier}.physical_peak`;
+  writeMetrics(metricResults);
+  assert.equal(extract(uiBundleIdentifier).status, 0);
+  assert.equal(JSON.parse(readFileSync(launch, 'utf8')).metrics['launch/peak-physical-memory'].value, 110);
   assert.notEqual(extract().status, 0);
-  console.log('Launch memory extraction: median, unit conversion and missing metric checks passed.');
+  writeMetrics([]);
+  assert.notEqual(extract().status, 0);
+  console.log('Launch memory extraction: bundle identifier, median, unit conversion and missing metric checks passed.');
   console.log('Performance comparison: threshold, warn/strict, missing, invalid and profile checks passed.');
 } finally {
   rmSync(directory, { recursive: true, force: true });
