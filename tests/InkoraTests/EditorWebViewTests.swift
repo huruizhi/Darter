@@ -7667,6 +7667,113 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeClipboardLinkCreatesAtVisualParagraphBoundaries() async throws {
+    let prefilled = "https://example.test/copied"
+    let confirmed = "https://example.test/confirmed"
+    let urlLabel = #"https\:\/\/example\.test\/confirmed"#
+    let field = "document.querySelector('.link-editor-href')"
+    for (raw, anchor, head, label, expected) in [
+      ("", 0, 0, confirmed, "[\(urlLabel)](\(confirmed))"),
+      ("abc\n", 3, 3, confirmed, "abc[\(urlLabel)](\(confirmed))\n"),
+      ("abc\n", 3, 0, "abc", "[abc](\(confirmed))\n"),
+    ] {
+      let fixture = try ClipboardImageFixture(named: true, raw: raw)
+      defer { fixture.close() }
+      let web = fixture.web
+      let controller = fixture.controller
+      let initial = try await waitForSnapshot(from: controller)
+      let item = try XCTUnwrap(fixture.insert.item(withTitle: "从剪贴板插入链接…"))
+      let url = NSPasteboardItem()
+      XCTAssertTrue(url.setString(prefilled, forType: .string))
+      try fixture.writePasteboard([url])
+      _ = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const editor = document.querySelector('#editor');
+          editor.focus();
+          const paragraph = editor.querySelector('p');
+          const text = paragraph.firstChild instanceof Text ? paragraph.firstChild : paragraph;
+          getSelection().setBaseAndExtent(text, \(anchor), text, \(head));
+          document.dispatchEvent(new Event('selectionchange'));
+        })()
+        """)
+      await refreshMenu(fixture.insert, using: fixture.menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+      _ = try await waitForJavaScriptValue(in: web, script: "\(field)?.value") {
+        $0 as? String == prefilled
+      }
+      _ = try await web.evaluateJavaScript(
+        "\(field).value = '\(confirmed)'; document.querySelector('.link-editor-save').click()")
+      let result = try await waitForJavaScriptValue(
+        in: web,
+        script:
+          "document.querySelector('.link-editor-status')?.textContent || document.querySelector('#editor a')?.textContent"
+      ) { ($0 as? String)?.isEmpty == false }
+      guard result as? String == label else {
+        XCTFail("可视链接未提交 \(raw.debugDescription) [\(anchor), \(head)] \(result ?? "")")
+        continue
+      }
+      let inserted = try await requestSnapshot(from: controller)
+      XCTAssertEqual(inserted.text, expected)
+      XCTAssertEqual(inserted.revision, initial.revision + 1)
+      XCTAssertEqual(fixture.clipboardReads, 1)
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      controller.inkoraUndo(nil)
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      let undone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(undone.text, raw)
+      let selection = try await web.evaluateJavaScript(
+        "[getSelection().anchorOffset, getSelection().focusOffset]")
+      XCTAssertEqual(selection as? [Int], [anchor, head])
+      controller.inkoraRedo(nil)
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      try await fixture.save(to: fixture.url, operation: .saveOperation)
+      XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8))
+    }
+  }
+
+  @MainActor
+  func testNativeClipboardLinkAcceptsOuterURLWithNestedQueryURLs() async throws {
+    let addresses = [
+      "https://example.test/compare?targets=https://a.test,https://b.test",
+      "https://example.test/redirect?tag=a;https://b.test",
+    ]
+    for mode in ["visual", "source", "split"] {
+      let fixture = try ClipboardImageFixture(named: true, raw: "正文\n")
+      defer { fixture.close() }
+      let web = fixture.web
+      let controller = fixture.controller
+      let initial = try await waitForSnapshot(from: controller)
+      let item = try XCTUnwrap(fixture.insert.item(withTitle: "从剪贴板插入链接…"))
+      if mode != "visual" {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.editor-mode-\(mode)').click()")
+      }
+      for (index, address) in addresses.enumerated() {
+        let url = NSPasteboardItem()
+        XCTAssertTrue(url.setString(address, forType: .string))
+        try fixture.writePasteboard([url])
+        await refreshMenu(fixture.insert, using: fixture.menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(item), mode)
+        XCTAssertTrue(
+          NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+        let displayed = try await waitForJavaScriptValue(
+          in: web, script: "document.querySelector('.link-editor-href')?.value"
+        ) { $0 is String }
+        XCTAssertEqual(displayed as? String, address, mode)
+        XCTAssertEqual(fixture.clipboardReads, index + 1, mode)
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.link-editor-cancel').click()")
+      }
+      let cancelled = try await requestSnapshot(from: controller)
+      XCTAssertEqual(cancelled, initial)
+    }
+  }
+
+  @MainActor
   func testNativeClipboardLinkRejectsStaleTargetsAndComposition() async throws {
     let raw = "前😀中文尾\n"
     let fixture = try ClipboardImageFixture(named: true, raw: raw)

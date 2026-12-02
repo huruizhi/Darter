@@ -512,7 +512,9 @@ async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Pro
 function clipboardHTTPLink(value: string | null): string | undefined {
   const href = value?.trim();
   if (!href || !/^https?:\/\/[^/?#]+/i.test(href) ||
-      /[\s\p{Cc}<>"\\`{}|^]|%(?![\da-f]{2})|[,;]https?:\/\//iu.test(href)) return;
+      /[\s\p{Cc}<>"\\`{}|^]|%(?![\da-f]{2})/iu.test(href)) return;
+  // Another address in a query or fragment belongs to the outer URL.
+  if (/[,;]https?:\/\//i.test(href.split(/[?#]/, 1)[0])) return;
   try {
     const { hostname } = new URL(href);
     if (hostname.startsWith("[") || /^[a-z\d_-]+(?:\.[a-z\d_-]+)*\.?$/i.test(hostname)) return href;

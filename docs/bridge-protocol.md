@@ -11,7 +11,7 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 - 文档相关命令携带非空 `documentID` 和非负、JavaScript safe integer `revision`。
 - 正文只出现在 `loadDocument.text`、`snapshotReady.text` 与 `markSaved.text`，必须作为 JSON string 原样传输。
 
-原生使用 `WKScriptMessageHandlerWithReply` 复核三种确认。确认消息只接受来自 `darter-editor://app` 主框架的 ID 字符串，回复是布尔值。`darterSourceLink` 对应源码链接面板的加载请求，`darterSourceTable` 对应打开源码表格面板的命令，`darterFormulaCopy` 对应公式另存时采用已写副本的请求。正文、修订和草稿状态仍通过 v1 命令与事件同步。
+原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink`、`darterSourceTable` 和 `darterFormulaCopy` 回复布尔值，分别确认链接面板、源码表格和公式另存请求。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。正文、修订和草稿状态仍通过 v1 命令与事件同步。
 
 ## Revision 不变量
 
@@ -89,6 +89,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码 ⌘K、⌥⌘C 和 ⌥⌘T 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 
 打开链接面板只转移焦点，面板内鼠标操作保留表单焦点。确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
+
+`insertClipboardLink` 绑定可视、源码或分栏左侧的有向选区。Web 核对实时目标后，通过 `darterClipboardLink` 发送原生命令请求 ID。原生只接受仍在执行且尚未读取过的同一请求，并核对文档、加载、修订、窗口、焦点和写权限。单项剪贴板的文本或 URL 表示返回字符串，缺少单项文本或 URL 时返回 `null`，拒绝或重放返回 `false`。字符串在本地解析为单个 HTTP(S) 地址才预填，`null` 或无效地址打开可手输的链接面板，`false` 取消打开。面板只使用这一次读取的值。确认经 `darterSourceLink` 用相同的原生命令请求 ID 复核窗口和权限，再由 Web 核对原目标并提交编辑。可视模式提交一次原文事务，源码和分栏提交一次草稿事务。
 
 新建源码链接沿用 Markdown 的协议过滤。显式带 authority 的地址交由标准 URL 解析器校验，其中 HTTP(S)、FTP、WebSocket 和协议相对地址还须有有效主机。校验保留目标原有写法。
 
@@ -195,6 +197,8 @@ Web 首先在隔离会话生成表格原文候选，再通过主框架的 `darte
 ### `commandsChanged`（显式订阅后）
 
 携带 `documentID`、`revision`、`availableCommands`、`readingWidth` 和可选的 `viewMode`。Web 在命令资格、阅读宽度或模式变化时发布，Native 仅用当前文档及 revision 的事件更新菜单缓存。源码草稿变为可提交、点击取消回可视后，菜单和快捷键随之更新。正文、dirty、历史及恢复逻辑仍走现有文档事件。
+
+可视模式下，`availableCommands` 含 `insertClipboardImage` 或 `insertClipboardLink` 时，可在 `state` 广播这两个命令使用的最新原文 UTF-16 有向选区。两个端点须同时提供，内外 `documentID`、`revision` 和 `viewMode` 须一致。源码与分栏的 `state` 仍通过 `sourceDraftBinding` 或 `sourceLinkBinding` 发布绑定。
 
 ### `snapshotReady`
 

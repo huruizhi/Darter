@@ -1602,19 +1602,39 @@ export class SourceAuthoritySession {
       const trial = empty ? undefined : this.provenDocumentChange(transaction);
       return !!trial && this.applyProvenEdit({ state, version, selection, trial });
     }
-    const patch = {
-      from: Math.min(selection.anchor, selection.head),
-      to: Math.max(selection.anchor, selection.head),
-      insert: plan.raw.slice(Math.min(selection.anchor, selection.head), plan.caret),
-    };
+    const rawFrom = Math.min(selection.anchor, selection.head);
+    const patch = { from: rawFrom, to: Math.max(selection.anchor, selection.head), insert: plan.raw.slice(rawFrom, plan.caret) };
     const trial = this.createEditTrial();
     const target = state.apply(transaction);
     const caret = empty ? plan.caret : undefined;
     try {
       const parsed = trial.parseSource(plan.raw);
       if (parsed.issues.length || !parsed.doc.eq(target.doc)) return false;
-      trial.accept(plan.raw, target, [patch], trial.snapshot(), '从剪贴板插入链接', caret, transaction.mapping);
-      return trial.hasExactVisualSelection() && this.applyProvenEdit({ state, version, selection, trial });
+      const link = trial.cachedBaseLedger(plan.raw, parsed).links.find(owner =>
+        owner.kind === 'inline' && owner.source.from === rawFrom && owner.source.to === plan.caret &&
+        owner.visual.from === from && owner.visual.to === (empty ? target.selection.head : to) &&
+        owner.href === href && owner.title === attrs.title);
+      if (!link) return false;
+      // The closing parenthesis has no visible span at a paragraph boundary.
+      // Bind the caret to the verified link end so subsequent typing stays outside the link.
+      const placement = caret === undefined ? undefined : {
+        sourceCaret: caret, sourceBoundary: { pmPos: link.visual.to, sourceOffset: link.source.to },
+      };
+      trial.accept(plan.raw, target, [patch], trial.snapshot(), '从剪贴板插入链接', caret, transaction.mapping,
+        undefined, undefined, false, placement);
+      if (empty) {
+        if (trial.rawSelection.anchor !== caret || trial.rawSelection.head !== caret) return false;
+      } else {
+        // Replace selection aliases at the new delimiters with the visible label endpoints.
+        trial.projection = { ...trial.projection, anchors: trial.projection.anchors.filter(anchor =>
+          !(anchor.visual === link.visual.from && anchor.raw === link.source.from) &&
+          !(anchor.visual === link.visual.to && anchor.raw === link.source.to)) };
+        const label = link.labelMarkupSource;
+        const forward = state.selection.anchor < state.selection.head;
+        if (!trial.setRawSelection(forward ? label.from : label.to, forward ? label.to : label.from, selection.affinity) ||
+            !trial.hasExactVisualSelection()) return false;
+      }
+      return trial.state.selection.eq(target.selection) && this.applyProvenEdit({ state, version, selection, trial });
     } catch {
       return false;
     }
