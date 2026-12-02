@@ -10,7 +10,7 @@ import { DEFAULT_TABLE_SIZE, validTableSize, type TableSize } from "./table-comm
 type DraftBlock = { text: string; caret: number; matches: (node: PMNode) => boolean };
 
 function planDraftBlock(
-  raw: string, selection: DirectedSelection, kind: "code_block" | "table", create: (eol: string) => DraftBlock,
+  raw: string, selection: DirectedSelection, kind: "code_block" | "table" | "math", create: (eol: string) => DraftBlock,
 ): { raw: string; caret: number } | undefined {
   if (!isWellFormed(raw) || /\r(?!\n)/.test(raw)) return;
   try {
@@ -22,8 +22,21 @@ function planDraftBlock(
     const empty = from === to;
     const touches = (start: number, end: number) => empty
       ? start <= from && from <= end : start < to && from < end;
-    if (before.opaqueSpans.some(span => touches(span.sourceStart, span.sourceEnd))) return;
     const { tokens, references } = before.tokenEvidence;
+    const closedMathFenceEnds = new Set<number>();
+    if (kind === "math") {
+      for (const token of tokens) {
+        if (token.level === 0 && token.type === "inkora_protected_block" && token.meta.inkoraOpaque === "math") {
+          closedMathFenceEnds.add(token.meta.inkoraAccepted.sourceEnd);
+        }
+      }
+    }
+    if (before.opaqueSpans.some(span => {
+      const { sourceStart: start, sourceEnd: end } = span;
+      if (span.form === "block" && span.kind === "math" && closedMathFenceEnds.has(end) &&
+          (empty ? from === end : from <= start && end <= to)) return false;
+      return touches(start, end);
+    })) return;
     const lines = lineTable(raw);
     // Parser line ranges also cover code nested in a list or quote.
     const touchesCode = tokens.some(token => {
@@ -35,9 +48,9 @@ function planDraftBlock(
       // A lone opening marker can also match the closing line's spelling.
       const closedFence = token.type === "fence" && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
       const outsideClosedFence = closedFence && empty && from === end && token.level === 0;
-      // A table selection can cover the whole fence without selecting the
-      // newline after its closing marker.
-      const coversClosedFence = kind === "table" && closedFence && from <= start && end <= to;
+      // A whole-fence selection may stop just after the closing marker.
+      const coversClosedFence = (kind === "table" || (kind === "math" && token.level === 0)) &&
+        closedFence && from <= start && end <= to;
       return !outsideClosedFence && !coversClosedFence && touches(start, end);
     });
     if (touchesCode ||
@@ -81,8 +94,9 @@ function planDraftBlock(
     const insertedIndex = ownerIndex + 1;
     const inserted = after.ranges[insertedIndex];
     const start = at + prefix.length;
+    const blockType = kind === "math" ? "protected_block" : kind;
     if (after.issues.length || after.ranges.length !== before.ranges.length + 1 ||
-        inserted?.kind !== kind || inserted.start !== start || inserted.end !== start + block.text.length) return;
+        inserted?.kind !== blockType || inserted.start !== start || inserted.end !== start + block.text.length) return;
     const node = after.doc.nodeAt(inserted.pos);
     if (!node || !block.matches(node)) return;
     const unchanged = before.ranges.every((range, index) => {
@@ -101,6 +115,14 @@ export function planDraftCodeBlock(raw: string, selection: DirectedSelection) {
     text: ["```", "", "```"].join(eol),
     caret: 3 + eol.length,
     matches: node => node.content.size === 0,
+  }));
+}
+
+export function planDraftMathBlock(raw: string, selection: DirectedSelection) {
+  return planDraftBlock(raw, selection, "math", eol => ({
+    text: ["$$", "", "$$"].join(eol),
+    caret: 2 + eol.length,
+    matches: node => node.attrs.kind === "math",
   }));
 }
 

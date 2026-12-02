@@ -36,7 +36,7 @@ import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
-import { planDraftCodeBlock, planDraftTable } from "./source-draft-block";
+import { planDraftCodeBlock, planDraftMathBlock, planDraftTable } from "./source-draft-block";
 import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -215,11 +215,12 @@ export type RuntimeChangeListener = (
   kind?: RuntimeChangeKind,
 ) => void;
 
-type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable";
+type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock";
 const draftBlockPlanners = {
   insertHorizontalRule: planDraftHorizontalRule,
   insertCodeBlock: planDraftCodeBlock,
   insertTable: planDraftTable,
+  insertMathBlock: planDraftMathBlock,
 };
 
 class SourceAuthorityEditorRuntime implements EditorRuntime {
