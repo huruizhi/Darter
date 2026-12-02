@@ -159,7 +159,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   private enum MutationPayload {
     case editorCommand(BridgeEditorCommand)
-    case selectionCommand(BridgeEditorCommand, anchor: Int, head: Int, isCurrent: () -> Bool)
+    case selectionCommand(
+      BridgeEditorCommand, anchor: Int, head: Int,
+      sourceDraftBinding: BridgeSourceDraftCommandBinding?,
+      isCurrent: () -> Bool)
     case imageImport(
       documentEpoch: String, assetID: String, uri: String, alt: String,
       title: String?, displayURL: String, selectionAnchor: Int, selectionHead: Int)
@@ -192,10 +195,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command)
-      case .selectionCommand(let command, let anchor, let head, _):
+      case .selectionCommand(let command, let anchor, let head, let sourceDraftBinding, _):
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
-          command: command, selectionAnchor: anchor, selectionHead: head)
+          command: command, selectionAnchor: anchor, selectionHead: head,
+          sourceDraftBinding: sourceDraftBinding)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
         let selectionAnchor, let selectionHead):
@@ -577,7 +581,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     }
     // Keep the queried revision with its endpoints even while another command is in flight.
     enqueueMutation(
-      .selectionCommand(command, anchor: anchor, head: head, isCurrent: isCurrent),
+      .selectionCommand(
+        command, anchor: anchor, head: head, sourceDraftBinding: state.sourceDraftBinding,
+        isCurrent: isCurrent),
       requiredBinding: (state.documentID, state.revision), completion: completion)
   }
 
@@ -1029,7 +1035,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       processNextEditorCommand()
       return
     }
-    if case .selectionCommand(_, _, _, let isCurrent) = request.payload,
+    if case .selectionCommand(_, _, _, _, let isCurrent) = request.payload,
       request.binding?.documentID != documentID || request.binding?.revision != revision
         || !isCurrent()
     {

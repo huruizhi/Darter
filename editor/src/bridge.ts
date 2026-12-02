@@ -58,6 +58,13 @@ export interface EditorState {
   availableCommands?: EditorCommand[];
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
+  sourceDraftBinding?: SourceDraftCommandBinding;
+}
+
+export interface SourceDraftCommandBinding {
+  readonly loadRequestID: string;
+  readonly draftVersion: number;
+  readonly viewMode: "source" | "split";
 }
 
 interface BlockMathSaveAsReceipt {
@@ -159,6 +166,7 @@ export type NativeCommand = PresentationCommand
       command: EditorCommand;
       selectionAnchor?: number;
       selectionHead?: number;
+      sourceDraftBinding?: SourceDraftCommandBinding;
     }
   | {
       protocolVersion: 1;
@@ -253,6 +261,14 @@ function requireBlockMathSaveAsReceipt(value: unknown): BlockMathSaveAsReceipt {
   if (!isRecord(value)) throw Error("Invalid block math Save As receipt");
   return { loadRequestID: requireString(value, "loadRequestID"),
     draftVersion: requireSafePosition(value, "draftVersion") };
+}
+
+function requireSourceDraftBinding(value: unknown): SourceDraftCommandBinding {
+  if (!isRecord(value) || (value.viewMode !== "source" && value.viewMode !== "split")) {
+    throw Error("Invalid source draft command binding");
+  }
+  return { loadRequestID: requireString(value, "loadRequestID"),
+    draftVersion: requireSafePosition(value, "draftVersion"), viewMode: value.viewMode };
 }
 
 export function decodeNativeCommand(serialized: string): NativeCommand {
@@ -363,6 +379,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(commandBindsSelection(command as EditorCommand) ? {
           selectionAnchor: requireSafePosition(value, "selectionAnchor"),
           selectionHead: requireSafePosition(value, "selectionHead"),
+        } : {}),
+        ...(value.sourceDraftBinding !== undefined ? {
+          sourceDraftBinding: requireSourceDraftBinding(value.sourceDraftBinding),
         } : {}),
       };
     }

@@ -523,6 +523,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let bindsMenuOrigin = command.isTableOperation || command.requiresWritableBlockInsertion
     if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
+    let menuWindow = webView?.window
     if bindsMenuOrigin {
       guard canPerformEditorCommand(command),
         menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
@@ -550,6 +551,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
+        if command == .insertHorizontalRule {
+          guard self.webView?.window === menuWindow, state.viewMode == origin.viewMode,
+            state.sourceDraftBinding == origin.sourceDraftBinding
+          else { return }
+        }
       }
       if command == .insertImage {
         self.chooseImage(nil)
@@ -558,6 +564,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
+            if state.sourceDraftBinding != nil, self.webView?.window !== menuWindow { return false }
             if command.requiresWritableBlockInsertion, !self.hasWritableDocument { return false }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
@@ -626,7 +633,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       documentID: state.documentID, revision: state.revision,
       dirty: state.dirty, canUndo: state.canUndo, canRedo: state.canRedo,
       selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead,
-      availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode)
+      availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
+      sourceDraftBinding: state.sourceDraftBinding)
     NSApplication.shared.mainMenu?.update()
   }
 

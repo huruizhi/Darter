@@ -76,6 +76,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 「水平分隔线」使用 `insertHorizontalRule`。展开「插入」菜单及派发动作时发送可选的 `queryState(verifyHorizontalRule: true)` 验证落点，普通状态消息复用当前选区已有的证明。该动作共用同一磁盘写权限、焦点、修订和有向原文选区检查。成功时一次提交分隔线与必需的换行，光标留在分隔线后，撤销恢复原字节及有向选区。
 
+源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
+
 「Mermaid 图表」使用 `insertMermaid` 和可选的 `queryState(verifyMermaid: true)`，沿用可视块插入的写权限、焦点、修订和有向 UTF-16 选区校验。焦点在已有代码块或受保护块时拒绝。验证落点后一次提交带 `mermaid` 语言标记的闭合围栏和流程图示例，光标进入新代码块。现有本地渲染器在代码下方显示预览或错误提示，渲染状态独立于文档修订和历史。撤销恢复原文与有向选区。
 
 `queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。Web 执行时再核对焦点、组合输入和端点。
