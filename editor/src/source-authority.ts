@@ -22,6 +22,7 @@ import { referenceDefinitions, type EffectiveReferences } from "./reference-cont
 import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
 import { horizontalRuleCandidates } from "./horizontal-rule-source";
+import { DEFAULT_MERMAID_SOURCE } from "./mermaid-preview";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -1087,7 +1088,7 @@ export class SourceAuthoritySession {
     const rest = raw.slice(at);
     if (owner ? rest !== '' && !/^\r?\n/.test(rest) : /[^ \t\r\n]/.test(rest)) return;
     const eol = eolForLine(raw, at, this.preferredEol);
-    const body = 'flowchart TD\nA --> B';
+    const body = DEFAULT_MERMAID_SOURCE;
     const code = schema.nodes.code_block.create({ language: 'mermaid' }, schema.text(body));
     const prefix = owner ? eol.repeat(2) : '';
     const opening = '```mermaid' + eol;

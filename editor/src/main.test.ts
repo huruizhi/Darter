@@ -1222,6 +1222,7 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
     verifyHorizontalRule: command === "insertHorizontalRule",
     verifySourceLink: command === "insertLink",
     verifyMathBlock: command === "insertMathBlock",
+    verifyMermaid: command === "insertMermaid",
   };
   const supportsSource = Object.values(sourceVerification).some(Boolean);
   if (supportsSource) {
@@ -1265,6 +1266,11 @@ it.each([
     command: "insertMathBlock",
     verification: { verifyMathBlock: true },
     expected: "\uFEFF甲段\r\n\r\n$$\r\n\r\n$$\r\n\n乙段\r\n",
+  },
+  {
+    command: "insertMermaid",
+    verification: { verifyMermaid: true },
+    expected: "\uFEFF甲段\r\n\r\n```mermaid\r\nflowchart TD\r\nA --> B\r\n```\r\n\n乙段\r\n",
   },
 ] as const)("源码 $command 拒绝相同修订下旧的加载与草稿版本", async ({ command, verification, expected }) => {
   const h = await bootMain();

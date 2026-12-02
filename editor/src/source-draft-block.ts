@@ -1,4 +1,5 @@
 import type { Node as PMNode } from "prosemirror-model";
+import { DEFAULT_MERMAID_SOURCE } from "./mermaid-preview";
 import { eolForLine, topLevelBlockContentEnd } from "./native-source-edit";
 import { parse } from "./source-document";
 import { buildSourceLedger } from "./source-ledger";
@@ -120,6 +121,18 @@ export function planDraftCodeBlock(raw: string, selection: DirectedSelection) {
     caret: 3 + eol.length,
     matches: node => node.content.size === 0,
   }));
+}
+
+export function planDraftMermaid(raw: string, selection: DirectedSelection) {
+  return planDraftBlock(raw, selection, "code_block", eol => {
+    const opening = "```mermaid" + eol;
+    const body = DEFAULT_MERMAID_SOURCE.replaceAll("\n", eol);
+    return {
+      text: opening + body + eol + "```",
+      caret: opening.length + body.length,
+      matches: node => node.attrs.language === "mermaid" && node.textContent === DEFAULT_MERMAID_SOURCE,
+    };
+  });
 }
 
 export function planDraftMathBlock(raw: string, selection: DirectedSelection) {

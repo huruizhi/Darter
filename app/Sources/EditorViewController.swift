@@ -636,7 +636,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     let sourceInsertion =
       isSourceShortcutCommand(command, at: editorState)
-      || (command == .insertMathBlock && editorState?.sourceDraftBinding != nil)
+      || ((command == .insertMathBlock || command == .insertMermaid)
+        && editorState?.sourceDraftBinding != nil)
     let sourceLink = sourceInsertion && command == .insertLink
     let sourceCode = sourceInsertion && command == .insertCodeBlock
     let sourceTable = sourceInsertion && command == .insertTable
@@ -679,7 +680,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
-        if command == .insertHorizontalRule || command == .insertMathBlock || sourceInsertion {
+        if command.requiresWritableBlockInsertion || sourceInsertion {
           guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             state.viewMode == origin.viewMode,
             state.sourceDraftBinding == origin.sourceDraftBinding

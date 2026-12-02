@@ -1,3 +1,5 @@
+export const DEFAULT_MERMAID_SOURCE = "flowchart TD\nA --> B";
+
 // The local classic bundle exposes only these two consumed public operations.
 // Avoid importing the package's unrelated diagram/layout extension types.
 interface Mermaid {
