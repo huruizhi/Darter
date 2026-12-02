@@ -835,8 +835,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? {
     guard let items = clipboardPasteboard().pasteboardItems, items.count == 1 else { return nil }
     let item = items[0]
-    let type: NSPasteboard.PasteboardType = item.types.contains(.string) ? .string : .URL
-    return item.string(forType: type)
+    if item.types.contains(.URL) { return item.string(forType: .URL) }
+    guard let text = item.string(forType: .string) else { return nil }
+    // A plain-text address list can also parse as one URL path. Keep that
+    // ambiguity in manual entry while preserving nested queries and fragments.
+    let beforeQueryOrFragment = text.prefix { $0 != "?" && $0 != "#" }
+    guard
+      beforeQueryOrFragment.range(
+        of: "[,;]https?://", options: [.regularExpression, .caseInsensitive]) == nil
+    else { return nil }
+    return text
   }
 
   @objc private func editorWindowDidResignKey(_ notification: Notification) {
