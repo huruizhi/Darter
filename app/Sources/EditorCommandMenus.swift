@@ -25,6 +25,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction("图片…", .insertImage, to: insertMenu, key: "I", modifiers: [.command, .shift])
     addEditorAction("从剪贴板插入图片…", .insertClipboardImage, to: insertMenu, modifiers: [])
     addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
+    addEditorAction("从剪贴板插入链接…", .insertClipboardLink, to: insertMenu, modifiers: [])
     insertMenu.addItem(.separator())
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])

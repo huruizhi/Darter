@@ -34,7 +34,8 @@ enum BridgeEditorCommand: String, Codable {
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
-  case insertLink, insertCodeBlock, insertMathBlock, insertHorizontalRule, insertMermaid
+  case insertLink, insertClipboardLink, insertCodeBlock, insertMathBlock, insertHorizontalRule,
+    insertMermaid
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone
@@ -47,7 +48,8 @@ enum BridgeEditorCommand: String, Codable {
   var isHistory: Bool { self == .undo || self == .redo }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
-    self == .insertLink || self == .insertCodeBlock || requiresWritableBlockInsertion
+    self == .insertLink || self == .insertClipboardLink || self == .insertCodeBlock
+      || requiresWritableBlockInsertion
       || isVisualFormat || isTableOperation
   }
 

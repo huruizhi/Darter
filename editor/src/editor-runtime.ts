@@ -26,7 +26,7 @@ import { buildSourceLedger, sourceToVisual } from "./source-ledger";
 import { SourceAuthoritySession } from "./source-authority";
 import type { ManagedImageInsertion, ManagedImageRewrite, RawSelection } from "./source-authority";
 import type { CanonicalImageOwnership } from "./source-authority";
-import { parse as parseCanonicalSource } from "./source-document";
+import { normalizeMarkdownLink, parse as parseCanonicalSource } from "./source-document";
 import { revealTextareaOffset } from "./textarea-visibility";
 import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
@@ -121,11 +121,16 @@ export interface LinkEditBinding {
 
 type SourceLinkConfirmation = (attrs: LinkAttrs) => SourceNavigationResult<{ readonly changed: boolean }>;
 
+export interface ClipboardLinkPrefill {
+  readonly requestID: string;
+  readonly href?: string;
+}
+
 export interface EditorRuntimeOptions {
   readonly allowsBlockMathEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
-  readonly onLinkRequest?: (binding: LinkEditBinding) => void;
-  readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation) => void;
+  readonly onLinkRequest?: (binding: LinkEditBinding, clipboard?: ClipboardLinkPrefill) => void;
+  readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation, clipboard?: ClipboardLinkPrefill) => void;
   readonly searchIdentity?: {
     readonly documentID: string;
     readonly epoch: number;
@@ -173,14 +178,14 @@ export interface EditorRuntime {
   applySourceDraftBlock?(command: Exclude<SourceDraftBlockCommand, "insertTable">): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
-  requestSourceLink?(): boolean;
+  requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
   requestSourceTable?(authorize: () => Promise<boolean>): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[];
-  applyVisualInsertion(command: VisualInsertionCommand): boolean;
+  applyVisualInsertion(command: VisualInsertionCommand, clipboard?: ClipboardLinkPrefill): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   readonly visualTableProofVersion?: number;
   invalidateVisualTableProof?(): void;
@@ -207,6 +212,7 @@ export interface EditorRuntime {
   applyLinkEdit(
     binding: LinkEditBinding,
     attrs: LinkAttrs | null,
+    fromClipboard?: boolean,
   ): SourceNavigationResult<{ readonly changed: boolean }>;
   navigateRawRange(raw: string, selection: DirectedSelection): SourceNavigationResult;
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult;
@@ -420,7 +426,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.sourceLinkProof?.plan ? target : undefined;
   }
 
-  requestSourceLink(): boolean {
+  requestSourceLink(clipboard?: ClipboardLinkPrefill): boolean {
     const proof = this.sourceLinkProof;
     const request = this.options.onSourceLinkRequest;
     if (!proof?.plan || !request || this.options.allowsBlockMathEditing?.() === false) return false;
@@ -444,7 +450,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         } catch (error) {
           return { ok: false, message: error instanceof Error ? error.message : "链接属性无效" };
         }
-      });
+      }, clipboard);
     } finally {
       this.openingSourcePanel = false;
     }
@@ -1056,11 +1062,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return commands;
   }
 
-  applyVisualInsertion(command: VisualInsertionCommand): boolean {
+  applyVisualInsertion(command: VisualInsertionCommand, clipboard?: ClipboardLinkPrefill): boolean {
     const view = this.focusedVisualView;
     if (!view) return false;
     const before = view.state;
-    if (command === "insertLink") return this.requestLink(before);
+    if (command === "insertLink") return this.requestLink(before, clipboard);
     if (command === "insertMathBlock") {
       const range = this.mathInsertionTarget(view, true);
       return !!range && this.openBlockMath(range);
@@ -1219,6 +1225,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   applyLinkEdit(
     binding: LinkEditBinding,
     attrs: LinkAttrs | null,
+    fromClipboard = false,
   ): SourceNavigationResult<{ readonly changed: boolean }> {
     const view = this.view;
     const selection = this.session.rawSelection;
@@ -1249,7 +1256,20 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
 
     const before = this.session.currentRaw;
+    if (fromClipboard && normalized && !binding.target) {
+      if (!this.session.applyClipboardLinkCreation(normalized)) {
+        return { ok: false, message: "链接地址或标题无法安全写入当前选区" };
+      }
+      view.updateState(this.session.state);
+      this.notifyChange("document");
+      return { ok: true, value: { changed: true } };
+    }
     if (binding.target) {
+      if (fromClipboard && normalized) {
+        const href = normalizeMarkdownLink(normalized.href);
+        if (!href) return { ok: false, message: "链接地址无效" };
+        normalized = { ...normalized, href };
+      }
       if (!this.session.applyLinkOwnerEdit(binding.target, normalized)) {
         return { ok: false, message: this.session.diagnostic || "无法安全应用链接编辑" };
       }
@@ -1258,8 +1278,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return { ok: true, value: { changed: before !== this.session.currentRaw } };
     }
     const handled = (normalized ? setLink(normalized) : unsetLink)(
-      view.state,
-      transaction => view.dispatch(transaction),
+      view.state, transaction => view.dispatch(transaction),
     );
     if (!handled || this.session.unresolvedIntent) {
       return { ok: false, message: this.session.diagnostic || "无法安全应用链接编辑" };
@@ -1399,7 +1418,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return owner ?? (this.canCreateLink(state) ? null : undefined);
   }
 
-  private requestLink(state: EditorState): boolean {
+  private requestLink(state: EditorState, clipboard?: ClipboardLinkPrefill): boolean {
     if (!this.options.onLinkRequest) return false;
     const target = this.linkEditTarget(state);
     if (target === undefined) return false;
@@ -1416,7 +1435,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         ? { href: target.href, title: target.title }
         : this.linkAttrs(state),
       target,
-    }));
+    }), clipboard);
     return true;
   }
 

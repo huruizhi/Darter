@@ -73,7 +73,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var pendingImageRecoveryDeferred = false
   private var pendingImageRecoveryInFlight = false
   private let imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer?
-  private let clipboardImagePasteboard: () -> NSPasteboard
+  private let clipboardPasteboard: () -> NSPasteboard
   private let imageFilePicker: ((@escaping (URL?) -> Void) -> Void)?
   private var clipboardImageImport: ClipboardImageImport?
 
@@ -83,7 +83,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     requestTimeout: Duration = .seconds(5),
     diagnostics: BridgeDiagnostics = BridgeDiagnostics(),
     imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer? = nil,
-    clipboardImagePasteboard: @escaping () -> NSPasteboard = { .general },
+    clipboardPasteboard: @escaping () -> NSPasteboard = { .general },
     imageFilePicker: ((@escaping (URL?) -> Void) -> Void)? = nil,
     sidebarDocumentController: NSDocumentController = .shared,
     sidebarDocumentFactory: ((String) throws -> NSDocument)? = nil,
@@ -99,7 +99,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     self.requestTimeout = requestTimeout
     self.diagnostics = diagnostics
     self.imageSaveDirectoryAuthorizer = imageSaveDirectoryAuthorizer
-    self.clipboardImagePasteboard = clipboardImagePasteboard
+    self.clipboardPasteboard = clipboardPasteboard
     self.imageFilePicker = imageFilePicker
     super.init(nibName: nil, bundle: nil)
     NotificationCenter.default.addObserver(
@@ -155,6 +155,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge, contentWorld: .page, name: "darterFormulaCopy")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceLink")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterClipboardLink")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceTable")
     configuration.userContentController.addScriptMessageHandler(
@@ -538,7 +540,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
       return false
     }
-    if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut,
+    if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut
+      || command == .insertClipboardLink,
       !hasWritableDocument
     {
       return false
@@ -558,7 +561,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private func isSourceShortcutCommand(
     _ command: BridgeEditorCommand, at state: BridgeEditorState?
   ) -> Bool {
-    (command == .insertLink || command == .insertCodeBlock || command == .insertTable)
+    (command == .insertLink || command == .insertClipboardLink || command == .insertCodeBlock
+      || command == .insertTable)
       && (state?.viewMode == .source || state?.viewMode == .split)
   }
 
@@ -641,7 +645,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       isSourceShortcutCommand(command, at: editorState)
       || ((command == .insertMathBlock || command == .insertMermaid)
         && editorState?.sourceDraftBinding != nil)
-    let sourceLink = sourceInsertion && command == .insertLink
+    let clipboardLink = command == .insertClipboardLink
+    let sourceLink = sourceInsertion && (command == .insertLink || clipboardLink)
     let sourceCode = sourceInsertion && command == .insertCodeBlock
     let sourceTable = sourceInsertion && command == .insertTable
     // A stale or missing Web observation can reject a shortcut, never move its target.
@@ -649,10 +654,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
     let tablePermissionGeneration = bridge?.tableCommandPermissionGeneration
-    let guardsWindow = command.isTableOperation || sourceInsertion
+    let guardsWindow = command.isTableOperation || sourceInsertion || clipboardLink
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
-      || (sourceInsertion && !sourceShortcut)
+      || (sourceInsertion && !sourceShortcut) || clipboardLink
     if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
@@ -696,14 +701,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         {
           return
         }
-        if command.requiresWritableBlockInsertion || sourceInsertion {
+        if command.requiresWritableBlockInsertion || sourceInsertion || clipboardLink {
           guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             state.viewMode == origin.viewMode,
             state.sourceDraftBinding == origin.sourceDraftBinding
           else { return }
         }
       }
-      if command == .insertLink || command == .insertCodeBlock || command == .insertTable {
+      if command == .insertLink || clipboardLink || command == .insertCodeBlock
+        || command == .insertTable
+      {
         guard sourceInsertion == self.isSourceShortcutCommand(command, at: state) else { return }
       }
       if let origin = shortcutOrigin {
@@ -717,7 +724,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         if sourceInsertion {
           guard state.sourceDraftBinding != nil else { return }
         }
-        if sourceLink {
+        if sourceLink && !clipboardLink {
           self.sourceLinkOriginWindow = menuWindow
           self.sourceLinkOriginGeneration = windowGeneration
         }
@@ -725,6 +732,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self, weak menuWindow = menuWindow] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
+            if clipboardLink { self.document?.refreshFileState() }
             if guardsWindow || state.sourceDraftBinding != nil,
               hadMenuWindow && menuWindow == nil || self.webView?.window !== menuWindow
             {
@@ -737,7 +745,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if command.requiresWritableBlockInsertion || command.isTableOperation
-              || sourceInsertion,
+              || sourceInsertion || clipboardLink,
               !self.hasWritableDocument
             {
               return false
@@ -822,6 +830,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     sourceLinkOriginGeneration == editorCommandWindowGeneration
       && sourceLinkOriginWindow === webView?.window
       && hasWritableDocument && ownsEditorCommandFocus
+  }
+
+  func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? {
+    guard let items = clipboardPasteboard().pasteboardItems, items.count == 1 else { return nil }
+    let item = items[0]
+    let type: NSPasteboard.PasteboardType = item.types.contains(.string) ? .string : .URL
+    return item.string(forType: type)
   }
 
   @objc private func editorWindowDidResignKey(_ notification: Notification) {
@@ -1181,7 +1196,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         self.finishClipboardImage(operation)
         return
       }
-      if let source = ClipboardImageSource.read(from: self.clipboardImagePasteboard()) {
+      if let source = ClipboardImageSource.read(from: self.clipboardPasteboard()) {
         self.authorizeClipboardImage(source, operation: operation)
         return
       }

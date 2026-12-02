@@ -19,7 +19,7 @@ export const EDITOR_COMMANDS = [
   ...VISUAL_INSERTION_COMMANDS,
   ...TABLE_EDITOR_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-  "insertTable", "insertImage", "insertClipboardImage", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
+  "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 export type EditorViewMode = "visual" | "source" | "split";
@@ -33,7 +33,8 @@ export function isTableEditorCommand(command: string): command is TableMenuComma
 }
 
 export function commandBindsSelection(command: EditorCommand): boolean {
-  return command === "insertTable" || (VISUAL_INSERTION_COMMANDS as readonly string[]).includes(command) ||
+  return command === "insertTable" || command === "insertClipboardLink" ||
+    (VISUAL_INSERTION_COMMANDS as readonly string[]).includes(command) ||
     isVisualFormatCommand(command) || isTableEditorCommand(command);
 }
 

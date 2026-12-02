@@ -1,6 +1,7 @@
 import { Fragment, Node as PMNode } from 'prosemirror-model';
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
-import { parse, schema, type Issue, type Range } from "./source-document";
+import { normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
+import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
 import {
   buildSourceLedger,
   sourceToVisual,
@@ -1582,6 +1583,41 @@ export class SourceAuthoritySession {
       }
     }
     return candidates.length === 1 ? cloneLinkOwner(candidates[0]) : null;
+  }
+
+  applyClipboardLinkCreation(attrs: { href: string; title: string | null }): boolean {
+    if (this.composing || this.draft || !this.saveEligible) return false;
+    const { currentRaw: raw, state, version, rawSelection: selection } = this;
+    const href = normalizeMarkdownLink(attrs.href);
+    if (!href) return false;
+    const { from, to, empty } = state.selection;
+    const transaction = state.tr;
+    if (empty) transaction.insertText(attrs.href);
+    transaction.addMark(from, empty ? from + attrs.href.length : to,
+      schema.marks.link.create({ href, title: attrs.title }));
+
+    const plan = sourceDraftLinkPlan(sourceDraftLinkContext(raw), selection)?.(attrs);
+    if (!plan) {
+      // A formatted visual selection can still use the existing mark transaction.
+      const trial = empty ? undefined : this.provenDocumentChange(transaction);
+      return !!trial && this.applyProvenEdit({ state, version, selection, trial });
+    }
+    const patch = {
+      from: Math.min(selection.anchor, selection.head),
+      to: Math.max(selection.anchor, selection.head),
+      insert: plan.raw.slice(Math.min(selection.anchor, selection.head), plan.caret),
+    };
+    const trial = this.createEditTrial();
+    const target = state.apply(transaction);
+    const caret = empty ? plan.caret : undefined;
+    try {
+      const parsed = trial.parseSource(plan.raw);
+      if (parsed.issues.length || !parsed.doc.eq(target.doc)) return false;
+      trial.accept(plan.raw, target, [patch], trial.snapshot(), '从剪贴板插入链接', caret, transaction.mapping);
+      return trial.hasExactVisualSelection() && this.applyProvenEdit({ state, version, selection, trial });
+    } catch {
+      return false;
+    }
   }
 
   applyLinkOwnerEdit(
