@@ -72,6 +72,7 @@ function contextFor(state: EditorState, tablePos: number): TableContext | null {
 
 function rebuildTable(context: TableContext, command: TableCommandType, details: Partial<TableCommandMeta>): PMNode | null {
   const { table, rows, rowIndex, columnIndex } = context;
+  const alignment = tableCommandAlignment(command)?.alignment;
   const schema = table.type.schema;
   const head = rows[0];
   if (!head) return null;
@@ -141,6 +142,16 @@ function rebuildTable(context: TableContext, command: TableCommandType, details:
       resize(bodyRows[index], false) : schema.nodes.table_row.createChecked(null,
         Array.from({ length: size.columns }, (_unused, column) =>
           schema.nodes.table_cell.create({ alignment: nextHead.child(column).attrs.alignment }))));
+  } else if (alignment) {
+    const align = (row: PMNode): PMNode => {
+      const cells: PMNode[] = [];
+      row.forEach((cell, _offset, index) => cells.push(index === columnIndex
+        ? cell.type.create({ ...cell.attrs, alignment }, cell.content, cell.marks)
+        : cell));
+      return schema.nodes.table_row.createChecked(null, cells);
+    };
+    nextHead = align(nextHead);
+    nextBody = nextBody.map(align);
   }
   const headSection = schema.nodes.table_head.createChecked(null, nextHead);
   const sections = [headSection];
@@ -188,24 +199,21 @@ export function tableCommandTransaction(
   }
   const tr = state.tr.setMeta("inkoraTableCommand", meta);
   const alignmentCommand = tableCommandAlignment(type);
-  if (alignmentCommand) {
-    const { alignment, allColumns } = alignmentCommand;
-    context.table.descendants((cell, offset, _parent, column) => {
+  if (alignmentCommand?.allColumns) {
+    const { alignment } = alignmentCommand;
+    context.table.descendants((cell, offset) => {
       if (cell.type.name !== "table_cell" && cell.type.name !== "table_header") return;
-      if ((allColumns || column === context.columnIndex) && cell.attrs.alignment !== alignment) {
+      if (cell.attrs.alignment !== alignment) {
         tr.setNodeAttribute(tablePos + offset + 1, "alignment", alignment);
       }
       // Attribute steps preserve the descendants, including protected inline atoms.
       return false;
     });
-    if (!tr.docChanged) return null;
-    if (allColumns) return tr;
-  } else {
-    const rebuilt = rebuildTable(context, type, details);
-    if (!rebuilt || rebuilt.eq(context.table)) return null;
-    tr.replaceWith(tablePos, tablePos + context.table.nodeSize, rebuilt);
+    return tr.docChanged ? tr : null;
   }
-  const next = tr.doc.nodeAt(tablePos)!;
+  const next = rebuildTable(context, type, details);
+  if (!next || next.eq(context.table)) return null;
+  tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
   const targetRow = Math.min(type === "move_row" ? details.targetIndex! : context.rowIndex, tableRows(next).length - 1);
   const targetColumn = Math.min(type === "move_column" ? details.targetIndex! : context.columnIndex, tableRows(next)[0].childCount - 1);
   const positions: number[][] = [];

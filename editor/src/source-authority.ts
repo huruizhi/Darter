@@ -1983,7 +1983,7 @@ export class SourceAuthoritySession {
           Math.max(anchor, head) >= replacement.nodeSize) return full(transaction);
       const candidate = local.state.tr;
       const alignment = tableCommandAlignment(meta.type);
-      if (alignment) {
+      if (alignment?.allColumns) {
         for (const step of transaction.steps) {
           const change = step.toJSON();
           const position = change.pos - tablePos;

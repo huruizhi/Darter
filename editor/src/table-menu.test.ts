@@ -77,7 +77,7 @@ describe("production context tools", () => {
     runtime.destroy();
     dom.window.close();
   });
-  it("executes bound menu commands once and rejects detached actions", () => {
+  it("executes bound menu commands once and rejects detached actions", async () => {
     const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
     Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
     Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
@@ -132,13 +132,16 @@ describe("production context tools", () => {
     expect(composingKey.defaultPrevented).toBe(false);
     expect(currentMenu.hidden).toBe(false);
     const currentAction = parent.querySelector<HTMLButtonElement>("[data-table-command='delete_table']")!;
-    view.dom.dispatchEvent(new dom.window.Event("compositionstart", { bubbles: true }));
+    const currentEditor = parent.querySelector("#editor")!;
+    currentEditor.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    expect(runtime.composing).toBe(true);
     const pointer = new dom.window.Event("pointerdown", { bubbles: true, cancelable: true });
     currentAction.dispatchEvent(pointer);
     expect(pointer.defaultPrevented).toBe(true);
     currentAction.click();
     expect(runtime.getText()).toBe(changed);
-    view.dom.dispatchEvent(new dom.window.Event("compositionend", { bubbles: true }));
+    currentEditor.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    expect(await runtime.whenCompositionStable()).toBe(true);
     expect(runtime.enterSourceMode()).toBe(true);
     currentAction.click();
     expect(runtime.getText()).toBe(changed);
