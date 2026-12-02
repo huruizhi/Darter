@@ -66,6 +66,7 @@ declare global {
         darterClipboardLink?: { postMessage(requestID: string): Promise<string | null | false> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
         darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
+        darterFootnoteCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
@@ -416,10 +417,11 @@ function isClipboardImageTargetCurrent(token: string): boolean {
 
 type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
   "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
-  "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid">;
+  "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid" | "verifyFootnote">;
 
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
+  verifyFootnote = false,
 }: CommandVerification = {}): EditorCommand[] {
   const current = runtime;
   if (!current || editorCommandsBlocked(current)) return [];
@@ -447,7 +449,7 @@ function availableEditorCommands({
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
-    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid));
+    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote));
   if (documentEditingAllowed && commands.includes("insertLink")) commands.push("insertClipboardLink");
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
   return commands;
@@ -461,7 +463,7 @@ function visualTableBinding(): string | undefined {
 }
 
 type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
-const pendingTableAuthorizations = new Set<string>();
+const pendingSelectionAuthorizations = new Set<string>();
 const pendingClipboardLinkReads = new Set<string>();
 
 function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
@@ -485,15 +487,30 @@ function matchesAuthorizedTableTarget(command: EditorCommandRequest): boolean {
     command.selectionAnchor === selection?.selectionAnchor && command.selectionHead === selection?.selectionHead;
 }
 
-async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Promise<void> {
+function matchesAuthorizedFootnoteTarget(command: EditorCommandRequest): boolean {
+  const current = runtime;
+  if (!current || !documentEditingAllowed || editorCommandsBlocked(current) || auxiliaryFocus(current) ||
+      current.mode !== "visual" || command.loadRequestID !== acceptedLoadRequestID) return false;
+  const selection = current.directedSelection;
+  return command.selectionAnchor === selection.selectionAnchor && command.selectionHead === selection.selectionHead;
+}
+
+async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest): Promise<void> {
   const { requestID } = command;
-  if (pendingTableAuthorizations.has(requestID)) return;
-  pendingTableAuthorizations.add(requestID);
+  if (pendingSelectionAuthorizations.has(requestID)) return;
+  pendingSelectionAuthorizations.add(requestID);
   try {
-    const native = window.webkit?.messageHandlers?.darterTableCommand;
-    const apply = native && command.documentID === activeDocumentID && command.revision === activeRevision &&
-      !session.hasUsedRequestID(requestID) && matchesAuthorizedTableTarget(command) &&
-      isTableEditorCommand(command.command) ? runtime?.captureAuthorizedTableCommand?.(command.command) : undefined;
+    const footnote = command.command === "insertFootnote";
+    const handlers = window.webkit?.messageHandlers;
+    const native = footnote ? handlers?.darterFootnoteCommand : handlers?.darterTableCommand;
+    const matches = footnote ? matchesAuthorizedFootnoteTarget : matchesAuthorizedTableTarget;
+    const current = runtime;
+    let apply: (() => boolean) | undefined;
+    if (native && current && command.documentID === activeDocumentID && command.revision === activeRevision &&
+        !session.hasUsedRequestID(requestID) && matches(command)) {
+      if (footnote) apply = current.captureAuthorizedFootnoteInsertion?.();
+      else if (isTableEditorCommand(command.command)) apply = current.captureAuthorizedTableCommand?.(command.command);
+    }
     let authorized = false;
     if (native && apply) {
       // A revocation enqueued after executeCommand may still be waiting in WK.
@@ -501,11 +518,11 @@ async function receiveAuthorizedTableCommand(command: EditorCommandRequest): Pro
       try { authorized = await native.postMessage(requestID) === true; }
       catch { authorized = false; }
     }
-    commitEditorCommand(command, () => authorized && matchesAuthorizedTableTarget(command) && !!apply?.());
+    commitEditorCommand(command, () => authorized && runtime === current && matches(command) && !!apply?.());
   } catch (error) {
     reportBridgeError(requestID, error);
   } finally {
-    pendingTableAuthorizations.delete(requestID);
+    pendingSelectionAuthorizations.delete(requestID);
   }
 }
 
@@ -1105,7 +1122,7 @@ function postToNative(
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
     if ((verification?.verifyTables || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
         verification?.verifySourceLink || verification?.verifySourceCodeBlock ||
-        verification?.verifySourceTable || verification?.verifyMermaid) &&
+        verification?.verifySourceTable || verification?.verifyMermaid || verification?.verifyFootnote) &&
         activeDocumentID === message.state.documentID &&
         activeRevision === message.state.revision) return;
     activeDocumentID = message.state.documentID;
@@ -1323,8 +1340,8 @@ window.darter = {
             void receiveClipboardLinkCommand(command);
             break;
           }
-          if (requiresTableAuthorization(command.command)) {
-            void receiveAuthorizedTableCommand(command);
+          if (command.command === "insertFootnote" || requiresTableAuthorization(command.command)) {
+            void receiveAuthorizedSelectionCommand(command);
             break;
           }
           commitEditorCommand(command, () => {

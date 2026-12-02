@@ -107,6 +107,7 @@ type SourceEditProof = {
   readonly version: number;
   readonly selection: RawSelection;
   readonly trial: SourceAuthoritySession;
+  readonly footnote?: { referencePos: number; definitionPos: number; bodyStart: number };
 };
 
 function semanticWhitespaceShadow(raw: string): {
@@ -1125,6 +1126,83 @@ export class SourceAuthoritySession {
       }
     } catch {
       // A neighboring Markdown block or an unproven caret can reject this boundary.
+    }
+  }
+
+  captureFootnoteInsertion(): SourceEditProof | undefined {
+    if (this.composing || this.draft || !this.saveEligible) return;
+    const { state, version, rawSelection: selection, currentRaw: raw } = this;
+    const visual = state.selection;
+    if (!(visual instanceof TextSelection) || visual.$to.depth !== 1 ||
+        visual.$to.parent.type !== schema.nodes.paragraph) return;
+    try {
+      const parsed = this.parseSource(raw);
+      if (parsed.issues.length || !parsed.doc.eq(state.doc)) return;
+      const { ledger } = this.projectionContext();
+      // The two sides of a visual caret can have different source offsets at
+      // hidden Markdown syntax. A directed range supplies its own affinities.
+      const mapped = visualToSource(ledger, visual.anchor, visual.head);
+      if (!mapped.ok || mapped.anchor !== selection.anchor || mapped.head !== selection.head) return;
+      const ordinaryEndpoint = (source: number, pos: number): boolean => {
+        const endpoint = state.doc.resolve(pos);
+        for (let depth = endpoint.depth; depth > 0; depth--) {
+          const node = endpoint.node(depth);
+          if (node.type.spec.code || node.type === schema.nodes.table) return false;
+        }
+        return ledger.spans.some(span => span.visible && span.role === 'text' &&
+          ((span.sourceStart === source && span.visualStart === pos) ||
+            (span.sourceEnd === source && span.visualEnd === pos))) &&
+          !ledger.links.some(link => link.source.from < source && source < link.source.to) &&
+          !parsed.opaqueSpans.some(span => span.sourceStart < source && source < span.sourceEnd);
+      };
+      if (!ordinaryEndpoint(mapped.anchor, visual.anchor) || !ordinaryEndpoint(mapped.head, visual.head)) return;
+
+      const occupied = new Set(parsed.opaqueSpans.filter(span => span.kind === 'footnote')
+        .map(span => /^\[\^(\d+)\]/.exec(span.raw)?.[1]));
+      let number = 1;
+      while (occupied.has(String(number))) number++;
+      const reference = `[^${number}]`;
+      const definition = `${reference}: `;
+      const at = Math.max(mapped.anchor, mapped.head);
+      const end = raw.length;
+      const eol = eolForLine(raw, end, this.preferredEol);
+      const separator = /(?:^|\n)[ \t]*\r?\n$/.test(raw) ? '' :
+        /\n[ \t]*$/.test(raw) ? eol : eol + eol;
+      const append = separator + definition;
+      const patches = at === end ? [{ from: at, to: at, insert: reference + append }] :
+        [{ from: at, to: at, insert: reference }, { from: end, to: end, insert: append }];
+      const candidate = applyNativePatches(raw, patches);
+      const trial = this.createEditTrial();
+      const after = trial.parseSource(candidate);
+      const definitionStart = end + reference.length + separator.length;
+      const acceptedDefinition = after.ranges.at(-1);
+      if (after.issues.length || acceptedDefinition?.kind !== 'protected_block' ||
+          acceptedDefinition.start !== definitionStart || acceptedDefinition.end !== candidate.length ||
+          !after.opaqueSpans.some(span => span.kind === 'footnote' && span.form === 'inline' &&
+            span.sourceStart === at && span.sourceEnd === at + reference.length && span.raw === reference)) return;
+
+      const referencePos = visual.to;
+      const referenceNode = after.doc.nodeAt(referencePos);
+      const definitionNode = after.doc.lastChild;
+      if (referenceNode?.type !== schema.nodes.protected_inline || referenceNode.attrs.raw !== reference ||
+          definitionNode?.type !== schema.nodes.protected_block || definitionNode.attrs.kind !== 'footnote' ||
+          definitionNode.attrs.raw !== definition) return;
+      const transaction = state.tr.insert(referencePos, referenceNode);
+      const definitionPos = transaction.doc.content.size;
+      transaction.insert(definitionPos, definitionNode);
+      if (acceptedDefinition.pos !== definitionPos || !transaction.doc.eq(after.doc)) return;
+      transaction.setSelection(TextSelection.create(transaction.doc, visual.anchor, visual.head));
+      const placement = { sourceCaret: at, sourceBoundary: { pmPos: referencePos, sourceOffset: at } };
+      trial.accept(candidate, state.apply(transaction), patches, trial.snapshot(),
+        '菜单插入脚注', undefined, transaction.mapping, undefined, undefined, false, placement);
+      if (trial.saveEligible && trial.hasExactVisualSelection() &&
+          trial.rawSelection.anchor === selection.anchor && trial.rawSelection.head === selection.head) {
+        return { state, version, selection, trial, footnote: {
+          referencePos, definitionPos, bodyStart: candidate.length,
+        } };
+      }
+    } catch {
+      // Endpoints or the terminal definition are not reproducible from source.
     }
   }
 

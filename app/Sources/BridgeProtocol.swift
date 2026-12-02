@@ -35,7 +35,7 @@ enum BridgeEditorCommand: String, Codable {
   case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
   case readingWidth760, readingWidth900
   case insertLink, insertClipboardLink, insertCodeBlock, insertMathBlock, insertHorizontalRule,
-    insertMermaid
+    insertMermaid, insertFootnote
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone
@@ -55,6 +55,7 @@ enum BridgeEditorCommand: String, Codable {
 
   var requiresWritableBlockInsertion: Bool {
     self == .insertMathBlock || self == .insertHorizontalRule || self == .insertMermaid
+      || self == .insertFootnote
   }
 
   var requiresTableAuthorization: Bool {
@@ -247,6 +248,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let verifySourceCodeBlock: Bool?
   let verifySourceTable: Bool?
   let verifyMermaid: Bool?
+  let verifyFootnote: Bool?
   let blockMathEditingAllowed: Bool?
   let saveAsLoadRequestID: String?
   let imageDescriptorsOnly: Bool?
@@ -280,7 +282,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
     verifySourceLink: Bool? = nil, verifySourceCodeBlock: Bool? = nil,
     verifySourceTable: Bool? = nil,
-    verifyMermaid: Bool? = nil,
+    verifyMermaid: Bool? = nil, verifyFootnote: Bool? = nil,
     blockMathEditingAllowed: Bool? = nil,
     saveAsLoadRequestID: String? = nil, imageDescriptorsOnly: Bool? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil, verifyBlockMathSaveAs: Bool? = nil,
@@ -317,6 +319,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.verifySourceCodeBlock = verifySourceCodeBlock
     self.verifySourceTable = verifySourceTable
     self.verifyMermaid = verifyMermaid
+    self.verifyFootnote = verifyFootnote
     self.blockMathEditingAllowed = blockMathEditingAllowed
     self.saveAsLoadRequestID = saveAsLoadRequestID
     self.imageDescriptorsOnly = imageDescriptorsOnly
@@ -415,7 +418,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     revision: Int,
     command: BridgeEditorCommand,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
-    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil
+    sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil,
+    loadRequestID: String? = nil
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -433,7 +437,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       displayURL: nil,
       selectionAnchor: selectionAnchor, selectionHead: selectionHead,
       descriptors: nil,
-      rewrites: nil, sourceDraftBinding: sourceDraftBinding,
+      rewrites: nil, loadRequestID: loadRequestID, sourceDraftBinding: sourceDraftBinding,
       tableCommandBinding: tableCommandBinding
     )
   }
@@ -443,7 +447,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     verifyTables: Bool = false, verifyMathBlock: Bool = false, verifyHorizontalRule: Bool = false,
     verifySourceLink: Bool = false, verifySourceCodeBlock: Bool = false,
     verifySourceTable: Bool = false,
-    verifyMermaid: Bool = false
+    verifyMermaid: Bool = false, verifyFootnote: Bool = false
   ) -> Self {
     Self(
       protocolVersion: BridgeProtocolV1.version,
@@ -469,7 +473,8 @@ struct BridgeNativeCommand: Codable, Equatable {
       verifySourceLink: verifySourceLink ? true : nil,
       verifySourceCodeBlock: verifySourceCodeBlock ? true : nil,
       verifySourceTable: verifySourceTable ? true : nil,
-      verifyMermaid: verifyMermaid ? true : nil
+      verifyMermaid: verifyMermaid ? true : nil,
+      verifyFootnote: verifyFootnote ? true : nil
     )
   }
 
@@ -615,6 +620,9 @@ struct BridgeNativeCommand: Codable, Equatable {
       }
       if command.requiresTableAuthorization, tableCommandBinding?.isEmpty != false {
         throw BridgeProtocolValidationError.missingField("tableCommandBinding")
+      }
+      if command == .insertFootnote, loadRequestID?.isEmpty != false {
+        throw BridgeProtocolValidationError.missingField("loadRequestID")
       }
       try sourceDraftBinding?.validate()
     case .setBlockMathEditingAllowed:

@@ -32,6 +32,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction("数学公式块…", .insertMathBlock, to: insertMenu, modifiers: [])
     addEditorAction("水平分隔线", .insertHorizontalRule, to: insertMenu, modifiers: [])
     addEditorAction("Mermaid 图表", .insertMermaid, to: insertMenu, modifiers: [])
+    addEditorAction("脚注", .insertFootnote, to: insertMenu, modifiers: [])
     let insertItem = NSMenuItem(title: "插入", action: nil, keyEquivalent: "")
     insertItem.submenu = insertMenu
     insertMenu.delegate = self
@@ -197,7 +198,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu,
       verifySourceLink: menu === insertMenu, verifySourceCodeBlock: menu === insertMenu,
       verifySourceTable: menu === tableMenu,
-      verifyMermaid: menu === insertMenu
+      verifyMermaid: menu === insertMenu, verifyFootnote: menu === insertMenu
     ) { [weak menu] in
       menu?.update()
       completion()

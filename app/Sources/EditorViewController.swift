@@ -162,6 +162,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableCommand")
     configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterFootnoteCommand")
+    configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardImage")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
@@ -605,7 +607,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false, verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false, verifySourceTable: Bool = false,
-    verifyMermaid: Bool = false,
+    verifyMermaid: Bool = false, verifyFootnote: Bool = false,
     completion: @escaping () -> Void = {}
   ) {
     guard let bridge else {
@@ -616,7 +618,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
       verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
       verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
-      verifyMermaid: verifyMermaid
+      verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote
     ) { _ in
       completion()
     }
@@ -653,8 +655,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let shortcutOrigin = sourceShortcut ? editorState : nil
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
-    let tablePermissionGeneration = bridge?.tableCommandPermissionGeneration
-    let guardsWindow = command.isTableOperation || sourceInsertion || clipboardLink
+    let needsCommitAuthorization = command.requiresTableAuthorization || command == .insertFootnote
+    let permissionGeneration = bridge?.documentEditingPermissionGeneration
+    let guardsWindow =
+      command.isTableOperation || sourceInsertion || command == .insertFootnote || clipboardLink
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
       || (sourceInsertion && !sourceShortcut) || clipboardLink
@@ -674,7 +678,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
       verifySourceCodeBlock: sourceCode, verifySourceTable: sourceTable,
-      verifyMermaid: command == .insertMermaid
+      verifyMermaid: command == .insertMermaid, verifyFootnote: command == .insertFootnote
     ) {
       [weak self, weak menuWindow] result in
       guard let self, self.documentEpoch == epoch,
@@ -697,7 +701,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         else { return }
         if command.requiresTableAuthorization,
           state.tableCommandBinding != origin.tableCommandBinding
-            || self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+        {
+          return
+        }
+        if needsCommitAuthorization,
+          self.bridge?.documentEditingPermissionGeneration != permissionGeneration
         {
           return
         }
@@ -739,8 +747,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
-            if command.requiresTableAuthorization,
-              self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+            if needsCommitAuthorization,
+              self.bridge?.documentEditingPermissionGeneration != permissionGeneration
             {
               return false
             }
