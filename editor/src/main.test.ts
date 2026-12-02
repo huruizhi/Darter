@@ -1764,6 +1764,10 @@ it.each(["菜单桥接", "快捷键"])("%s 编辑已有图片链接，取消保�
 
 it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒绝", async () => {
   const h = await bootMain();
+  const authorize = vi.fn(async () => true as const);
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertion = { postMessage: authorize };
+  const commit = vi.fn(async (requestID: string) => h.dom.window.darter.commitTableInsertion(requestID));
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertionCommit = { postMessage: commit };
   const raw = "正文。\n";
   h.receive({ type: "loadDocument", requestID: "load-menu", documentID: "menu", revision: 0, text: raw });
   h.receive({ type: "queryState", requestID: "table-target" });
@@ -1774,6 +1778,11 @@ it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒
   expect(h.lastRevision()).toBe(0);
   expect(h.stateMessages()).toHaveLength(3);
   h.editorHost().querySelector('dialog form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  expect(authorize).toHaveBeenCalledExactlyOnceWith("table-menu");
+  expect(h.editorHost().querySelector("table")).toBeNull();
+  await settle();
+  expect(commit).toHaveBeenCalledExactlyOnceWith("table-menu");
+  expect(h.dom.window.darter.commitTableInsertion("table-menu")).toBe(false);
   expect(h.editorHost().querySelector("table")).not.toBeNull();
   expect(h.lastRevision()).toBe(1);
   expect(h.stateMessages()).toHaveLength(4);
@@ -1799,6 +1808,9 @@ it("原生插表只发布一次并可Undo，过期与组合输入动作原子拒
 
 it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () => {
   const h = await bootMain();
+  const authorize = vi.fn(async () => true as const);
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertion = { postMessage: authorize };
+  h.dom.window.webkit!.messageHandlers!.darterTableInsertionCommit = { postMessage: async () => false };
   h.receive({ type: "loadDocument", requestID: "caret-load", documentID: "caret", revision: 0, text: "正文内容\n" });
   h.receive({ type: "queryState", requestID: "caret-before" });
   const original = h.sent.at(-1)!.state!;
@@ -1809,8 +1821,46 @@ it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () =>
   h.receive({ type: "executeCommand", requestID: "caret-stale", documentID: "caret", revision: 0,
     command: "insertTable", selectionAnchor: original.selectionAnchor, selectionHead: original.selectionHead });
   expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(authorize).not.toHaveBeenCalled();
   expect(h.editorHost().querySelector("table")).toBeNull();
   expect(h.lastRevision()).toBe(0);
+});
+
+it.each([false, true])("插表回执不能代替同步提交，观察到权限往返时拒绝最终提交 (%s)", async (revoke) => {
+  const h = await bootMain();
+  const handlers = h.dom.window.webkit!.messageHandlers!;
+  const documentID = "table-commit";
+  const loadRequestID = "table-commit-load";
+  const requestID = "table-commit-intent";
+  handlers.darterTableInsertion = { postMessage: async () => true };
+  let sendReceipt!: () => void;
+  const receipt = new Promise<true>(resolve => { sendReceipt = () => resolve(true); });
+  const requestCommit = vi.fn(() => receipt);
+  handlers.darterTableInsertionCommit = { postMessage: requestCommit };
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text: "正文\n" });
+  h.receive({ type: "queryState", requestID: "table-commit-selection" });
+  const { selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID, documentID, revision: 0, command: "insertTable",
+    selectionAnchor, selectionHead });
+  h.editorHost().querySelector("dialog form")!.dispatchEvent(new h.dom.window.Event("submit", {
+    bubbles: true, cancelable: true,
+  }));
+  await settle();
+  expect(requestCommit).toHaveBeenCalledExactlyOnceWith(requestID);
+  expect(h.editorHost().querySelector("table")).toBeNull();
+  if (revoke) {
+    for (const blockMathEditingAllowed of [false, true]) {
+      h.receive({ type: "setBlockMathEditingAllowed", requestID: "table-permission-" + blockMathEditingAllowed,
+        documentID, loadRequestID, blockMathEditingAllowed });
+    }
+    expect(h.dom.window.darter.commitTableInsertion(requestID)).toBe("permissionDenied");
+  }
+  // The result of the IPC request is a receipt even if it is true.
+  sendReceipt();
+  await settle();
+  expect(h.editorHost().querySelector("table")).toBeNull();
+  expect(h.lastRevision()).toBe(0);
+  expect(h.dom.window.darter.commitTableInsertion(requestID)).toBe(false);
 });
 
 it.each(["tableAlignRight", "tableAlignAllRight"])("%s 只在明确查询时验证表格选区，并拒绝位置、文档、版本和模式失效的请求", async command => {

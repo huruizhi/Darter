@@ -1071,34 +1071,42 @@ final class InkoraDocument: NSDocument {
     fileState = .current
     guard let url = fileURL else { return }
     let wasEdited = isDocumentEdited
-    let accessed = url.startAccessingSecurityScopedResource()
-    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-    do {
-      let exists: Bool
-      do {
-        _ = try FileManager.default.attributesOfItem(atPath: url.path)
-        exists = true
-      } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-        exists = false
-      }
-      if missingOriginal || !exists {
-        missingOriginal = true
-        fileState = .deleted
-        synchronizeEditedState(true)
-      } else if let diskVersion, try DocumentDiskVersion(url: url) != diskVersion {
-        fileState = .externalChange
-      } else if try !DocumentFileState.isWritable(url)
-        || !DocumentFileState.isWritable(url.deletingLastPathComponent(), checkAccess: false)
-      {
-        fileState = .readOnly
-      } else {
-        fileState = .current
-      }
-    } catch {
-      fileState = .readOnly  // Fail closed if metadata or contents cannot be inspected.
+    fileState = inspectOriginal(at: url)
+    if fileState == .deleted {
+      missingOriginal = true
+      synchronizeEditedState(true)
     }
     updateFileStateSubtitle()
     if !wasEdited && isDocumentEdited { scheduleRecovery() }
+  }
+
+  // A rejected editor action must not change the edited flag or schedule recovery.
+  func canEditOriginalNow() -> Bool {
+    guard encodingError == nil, !isBareCRReadOnly else { return false }
+    guard let url = fileURL else { return true }
+    return inspectOriginal(at: url) == .current
+  }
+
+  private func inspectOriginal(at url: URL) -> DocumentFileState {
+    if missingOriginal { return .deleted }
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    do {
+      do {
+        _ = try FileManager.default.attributesOfItem(atPath: url.path)
+      } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        return .deleted
+      }
+      if let diskVersion, try DocumentDiskVersion(url: url) != diskVersion {
+        return .externalChange
+      }
+      guard try DocumentFileState.isWritable(url),
+        try DocumentFileState.isWritable(url.deletingLastPathComponent(), checkAccess: false)
+      else { return .readOnly }
+      return .current
+    } catch {
+      return .readOnly  // Fail closed if metadata or contents cannot be inspected.
+    }
   }
 
   private func updateFileStateSubtitle() {

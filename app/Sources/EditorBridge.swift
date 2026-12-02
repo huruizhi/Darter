@@ -7,6 +7,7 @@ protocol EditorBridgeDelegate: AnyObject {
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
     viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?)
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool
+  func editorBridgeAllowsTableInsertion(_ bridge: EditorBridge) -> Bool
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String?
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge)
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
@@ -25,6 +26,7 @@ extension EditorBridgeDelegate {
     viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
   ) {}
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool { false }
+  func editorBridgeAllowsTableInsertion(_ bridge: EditorBridge) -> Bool { false }
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? { nil }
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
@@ -237,8 +239,16 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private struct ActiveEditorCommand {
     let requestID: String
     let request: EditorCommandRequest
+    let editingPermissionGeneration: Int
     var selectionAuthorizationConsumed = false
     var clipboardLinkRead = false
+  }
+
+  private struct TableInsertionConfirmation {
+    let requestID: String
+    let permissionGeneration: Int
+    let isCurrent: () -> Bool
+    var prepared = false
   }
 
   weak var delegate: EditorBridgeDelegate?
@@ -267,7 +277,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var authorizeFormulaCopy: (() -> Bool)?
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
-  private var sourceTableConfirmation: (requestID: String, isCurrent: () -> Bool)?
+  private var tableInsertionConfirmation: TableInsertionConfirmation?
   private var clipboardLinkConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private var approvedClipboardImageRequestID: String?
   private let maximumSnapshotAttempts = 3
@@ -773,13 +783,45 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       replyHandler(delegate?.editorBridgeReadClipboardLink(self) as Any? ?? NSNull(), nil)
       return
     }
-    if message.name == "darterSourceTable" {
-      guard let confirmation = sourceTableConfirmation, confirmation.requestID == requestID else {
+    if message.name == "darterTableInsertion" || message.name == "darterTableInsertionCommit" {
+      let committing = message.name == "darterTableInsertionCommit"
+      guard var confirmation = tableInsertionConfirmation, confirmation.requestID == requestID,
+        confirmation.prepared == committing, let webView, message.webView === webView
+      else {
         replyHandler(false, nil)
         return
       }
-      sourceTableConfirmation = nil
-      replyHandler(confirmation.isCurrent(), nil)
+      tableInsertionConfirmation = nil
+      guard confirmation.isCurrent() else {
+        replyHandler(false, nil)
+        return
+      }
+      guard confirmation.permissionGeneration == documentEditingPermissionGeneration,
+        blockMathEditingAllowed == true,
+        delegate?.editorBridgeAllowsTableInsertion(self) == true
+      else {
+        replyHandler("permissionDenied", nil)
+        return
+      }
+      if !committing {
+        confirmation.prepared = true
+        tableInsertionConfirmation = confirmation
+        replyHandler(true, nil)
+        return
+      }
+      // A prepare reply only advances the request. Native owns the final dispatch,
+      // and the Web callback validates and applies synchronously in its own process.
+      webView.callAsyncJavaScript(
+        "return window.darter?.commitTableInsertion(requestID) ?? false",
+        arguments: ["requestID": requestID], in: nil, in: .page
+      ) { result in
+        let receipt = try? result.get()
+        if receipt as? String == "permissionDenied" {
+          replyHandler("permissionDenied", nil)
+        } else {
+          replyHandler(receipt as? Bool == true, nil)
+        }
+      }
       return
     }
     if message.name == "darterTableCommand" {
@@ -991,19 +1033,20 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       processNextEditorCommand()
       return
     }
-    if case .selectionCommand(.insertTable, _, _, let sourceDraftBinding?, _, let isCurrent) =
-      activeEditorCommand.request.payload
+    if case .selectionCommand(.insertTable, _, _, _, _, let isCurrent) =
+      activeEditorCommand.request.payload,
+      let binding = activeEditorCommand.request.binding, let loadRequestID = acceptedLoadRequestID,
+      state.documentID == binding.documentID, state.revision == binding.revision
     {
-      sourceTableConfirmation = (
-        requestID,
-        { [weak self] in
+      tableInsertionConfirmation = TableInsertionConfirmation(
+        requestID: requestID,
+        permissionGeneration: activeEditorCommand.editingPermissionGeneration,
+        isCurrent: { [weak self] in
           guard let self else { return false }
-          return self.lifecycle == .ready
-            && self.acceptedLoadRequestID == sourceDraftBinding.loadRequestID
-            && self.pendingLoadRequestID == sourceDraftBinding.loadRequestID
-            && self.revisionTracker.documentID == state.documentID
-            && self.revisionTracker.latestRevision == state.revision
-            && isCurrent()
+          return self.canPresentDocument && self.acceptedLoadRequestID == loadRequestID
+            && self.pendingLoadRequestID == loadRequestID
+            && self.revisionTracker.documentID == binding.documentID
+            && self.revisionTracker.latestRevision == binding.revision && isCurrent()
         }
       )
     }
@@ -1214,7 +1257,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     let commandDocumentID = request.binding?.documentID ?? documentID
     let commandRevision = request.binding?.revision ?? revision
     let requestID = UUID().uuidString
-    activeEditorCommand = ActiveEditorCommand(requestID: requestID, request: request)
+    activeEditorCommand = ActiveEditorCommand(
+      requestID: requestID, request: request,
+      editingPermissionGeneration: documentEditingPermissionGeneration)
     scheduleEditorCommandTimeout(for: requestID)
     sendImmediately(
       request.payload.command(
@@ -1251,7 +1296,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   }
 
   private func failEditorCommands(_ error: Error) {
-    sourceTableConfirmation = nil
+    tableInsertionConfirmation = nil
     clipboardLinkConfirmation = nil
     approvedClipboardImageRequestID = nil
     let queued = editorCommandQueue
