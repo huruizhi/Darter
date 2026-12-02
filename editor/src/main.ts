@@ -8,6 +8,7 @@ import {
   isTableEditorCommand,
   recoveryActionFor,
   type EditorMessage,
+  type EditorState,
   type EditorCommand,
   type EditorViewMode,
   type NativeCommand,
@@ -16,9 +17,9 @@ import {
   createEditorRuntime,
   type EditorRuntime,
   type EditorRuntimeStatus,
-  type LinkEditBinding,
   type RuntimeChangeKind,
 } from "./editor-runtime";
+import type { LinkAttrs } from "./inline-formatting";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
 import { sameSearchResult } from "./visual-search";
@@ -54,6 +55,7 @@ declare global {
       messageHandlers?: {
         darter?: { postMessage(serialized: string): void };
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
+        darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -154,17 +156,26 @@ let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
 let activeLinkEditor: HTMLFormElement | undefined;
+let invalidateSourceLinkFocus: (() => void) | undefined;
 const composingLinkEditors = new WeakSet<HTMLFormElement>();
+window.addEventListener("blur", () => invalidateSourceLinkFocus?.());
 
 function closeLinkEditor(form = activeLinkEditor): boolean {
   if (!form) return true;
   if (composingLinkEditors.has(form)) return false;
   form.remove();
-  if (activeLinkEditor === form) activeLinkEditor = undefined;
+  if (activeLinkEditor === form) {
+    activeLinkEditor = undefined;
+    invalidateSourceLinkFocus = undefined;
+  }
   return true;
 }
 
-function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
+function openLinkEditor(
+  owner: EditorRuntime, attrs: LinkAttrs | null,
+  applyEdit: (next: LinkAttrs | null) => ReturnType<EditorRuntime["applyLinkEdit"]>,
+  sourceLoadRequestID?: string,
+): void {
   if (owner.composing || runtime !== owner || activeDocumentID === undefined ||
       activeRevision === undefined) return;
   if (!closeLinkEditor()) return;
@@ -174,7 +185,7 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
   const form = document.createElement("form");
   form.className = "link-editor";
   form.setAttribute("role", "dialog");
-  form.setAttribute("aria-label", binding.attrs ? "编辑链接" : "创建链接");
+  form.setAttribute("aria-label", attrs ? "编辑链接" : "创建链接");
 
   const hrefLabel = document.createElement("label");
   hrefLabel.textContent = "链接";
@@ -183,7 +194,7 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
   href.type = "text";
   href.required = true;
   href.autocomplete = "off";
-  href.value = binding.attrs?.href ?? "";
+  href.value = attrs?.href ?? "";
   hrefLabel.append(href);
 
   const titleLabel = document.createElement("label");
@@ -192,7 +203,7 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
   title.className = "link-editor-title";
   title.type = "text";
   title.autocomplete = "off";
-  const originalTitle = binding.attrs?.title ?? null;
+  const originalTitle = attrs?.title ?? null;
   title.value = (originalTitle ?? "").replace(/\r\n|\r|\n/g, " ");
   const initialTitleValue = title.value;
   titleLabel.append(title);
@@ -200,7 +211,7 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
   const save = document.createElement("button");
   save.type = "submit";
   save.className = "link-editor-save";
-  save.textContent = binding.attrs ? "更新" : "创建";
+  save.textContent = attrs ? "更新" : "创建";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "link-editor-cancel";
@@ -209,23 +220,42 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
   status.className = "link-editor-status";
   status.setAttribute("role", "status");
 
-  const apply = (
-    attrs: { href: string; title: string | null } | null,
-    eventIsComposing = false,
-  ): void => {
-    if (eventIsComposing || composingLinkEditors.has(form)) return;
-    if (runtime !== owner || activeDocumentID !== documentID || activeRevision !== revision ||
-        loadEpoch !== epoch) {
-      status.textContent = "链接编辑请求已过期，请重新执行 Mod-K";
-      return;
-    }
-    const result = owner.applyLinkEdit(binding, attrs);
+  let sourceFocusLost = false;
+  let awaitingNativeFocus = false;
+  if (sourceLoadRequestID) {
+    invalidateSourceLinkFocus = () => { sourceFocusLost = true; };
+    form.addEventListener("focusout", event => {
+      if (!form.contains(event.relatedTarget as Node | null)) sourceFocusLost = true;
+    });
+  }
+  const isCurrent = (): boolean => runtime === owner && activeDocumentID === documentID &&
+    activeRevision === revision && loadEpoch === epoch && (!sourceLoadRequestID ||
+      !sourceFocusLost && activeLinkEditor === form && form.contains(document.activeElement));
+  const rejectStale = (): void => { status.textContent = "链接编辑请求已过期，请重新执行 Mod-K"; };
+  const finish = (next: LinkAttrs | null): void => {
+    if (!isCurrent()) return rejectStale();
+    if (composingLinkEditors.has(form) || owner.composing) return;
+    const result = applyEdit(next);
     if (!result.ok) {
       status.textContent = result.message;
       return;
     }
     closeLinkEditor(form);
     owner.focus();
+  };
+  const apply = (next: LinkAttrs | null, eventIsComposing = false): void => {
+    if (eventIsComposing || composingLinkEditors.has(form) || awaitingNativeFocus) return;
+    if (!isCurrent()) return rejectStale();
+    const native = window.webkit?.messageHandlers?.darterSourceLink;
+    if (!sourceLoadRequestID || !native) return finish(next);
+    awaitingNativeFocus = true;
+    void native.postMessage(sourceLoadRequestID).then(allowed => {
+      awaitingNativeFocus = false;
+      if (allowed) finish(next); else rejectStale();
+    }, () => {
+      awaitingNativeFocus = false;
+      rejectStale();
+    });
   };
   form.addEventListener("submit", event => {
     // This cancels form navigation, not the input method's key event.
@@ -271,7 +301,7 @@ function openLinkEditor(owner: EditorRuntime, binding: LinkEditBinding): void {
 
   const actions = document.createElement("div");
   actions.className = "link-editor-actions";
-  if (binding.attrs) {
+  if (attrs) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "link-editor-remove";
@@ -364,9 +394,12 @@ function availableEditorCommands({
       commands.push("applySource");
     }
   }
-  if (auxiliaryFocus(current)) return commands;
+  const sourceLinkOwnsFocus = current.mode === "source" && invalidateSourceLinkFocus &&
+    activeLinkEditor?.contains(document.activeElement);
+  if (auxiliaryFocus(current) && !sourceLinkOwnsFocus) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
   if (current.sourcePreviewOpen) commands.push("sourceMode");
+  if (sourceLinkOwnsFocus) return commands;
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
@@ -376,34 +409,50 @@ function availableEditorCommands({
   return commands;
 }
 
-function editorCommandState(verification?: CommandVerification, hasSourceRule = false) {
+function editorCommandState(verification?: CommandVerification) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
   const availableCommands = availableEditorCommands(verification);
-  if (hasSourceRule) availableCommands.push("insertHorizontalRule");
-  return { availableCommands, readingWidth, viewMode };
+  const sourceRule = sourceCommandTarget("insertHorizontalRule", verification?.verifyHorizontalRule);
+  const sourceLink = sourceCommandTarget("insertLink", verification !== undefined);
+  if (sourceRule) availableCommands.push("insertHorizontalRule");
+  if (sourceLink) availableCommands.push("insertLink");
+  const target = sourceLink ?? sourceRule;
+  const sourceSelection = target && acceptedLoadRequestID ? {
+    sourceDraftBinding: {
+      loadRequestID: acceptedLoadRequestID, draftVersion: target.draftVersion, viewMode: target.viewMode,
+    },
+    selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
+  } : undefined;
+  return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
-function sourceHorizontalRuleTarget(verify = false) {
+function sourceCommandTarget(command: "insertLink" | "insertHorizontalRule", verify = false) {
   if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
-  return runtime.sourceHorizontalRuleTarget?.(verify);
+  return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceHorizontalRuleTarget?.(verify);
 }
 
 function publishCommandAvailability(): void {
   if (!app?.isConnected || !observesCommands || executingCommand || !activeDocumentID || activeRevision === undefined) return;
-  const commandState = editorCommandState(undefined, !!sourceHorizontalRuleTarget());
-  const signature = JSON.stringify([activeDocumentID, activeRevision, commandState]);
+  const { commands, sourceSelection } = editorCommandState();
+  const signature = JSON.stringify([activeDocumentID, activeRevision, commands, sourceSelection]);
   if (signature === commandStateSignature) return;
   commandStateSignature = signature;
+  const status = runtime?.status;
+  const state: EditorState | undefined = sourceSelection && status ? {
+    documentID: activeDocumentID, revision: activeRevision,
+    dirty: status.dirty, canUndo: status.canUndo, canRedo: status.canRedo,
+    ...commands, ...sourceSelection,
+  } : undefined;
   postToNative({ protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "commandsChanged",
-    documentID: activeDocumentID, revision: activeRevision, ...commandState });
+    documentID: activeDocumentID, revision: activeRevision, ...commands, state });
 }
 
 // Focus/composition events settle their own handlers first; publishing observes
 // current state and never writes content or advances a document revision.
-for (const event of ["focusin", "focusout", "compositionstart", "compositionend"]) {
+for (const event of ["focusin", "focusout", "select", "compositionstart", "compositionend"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
 }
 document.addEventListener("selectionchange", () => queueMicrotask(publishCommandAvailability));
@@ -434,8 +483,14 @@ function performEditorAction(command: EditorCommand): boolean {
     case "splitMode": closeLinkEditor(); applied = runtime!.toggleSourcePreview(); break;
     case "blockSource": return runtime!.openBlockSource();
     case "visualMode":
-    case "cancelSource": applied = runtime!.cancelSourceDraft(); break;
-    case "applySource": applied = runtime!.applySourceDraft(); break;
+    case "cancelSource":
+      if (invalidateSourceLinkFocus) closeLinkEditor();
+      applied = runtime!.cancelSourceDraft();
+      break;
+    case "applySource":
+      if (invalidateSourceLinkFocus) closeLinkEditor();
+      applied = runtime!.applySourceDraft();
+      break;
     case "insertTable": return runtime!.requestTableInsertion();
     case "insertLink":
     case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
@@ -853,17 +908,9 @@ function postToNative(
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const sourceRule = sourceHorizontalRuleTarget(verification?.verifyHorizontalRule);
-    const commandState = editorCommandState(verification, !!sourceRule);
-    const sourceDraftBinding = sourceRule && acceptedLoadRequestID ? {
-      loadRequestID: acceptedLoadRequestID, draftVersion: sourceRule.draftVersion, viewMode: sourceRule.viewMode,
-    } : undefined;
-    message = { ...message, state: { ...message.state, ...commandState, sourceDraftBinding,
-      ...(sourceRule ? {
-        selectionAnchor: sourceRule.selection.anchor, selectionHead: sourceRule.selection.head,
-      } : {}),
-    } };
-    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commandState]);
+    const { commands, sourceSelection } = editorCommandState(verification);
+    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection } };
+    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection]);
   }
   const serialized = encodeEditorMessage(message);
   const handler = window.webkit?.messageHandlers?.darter;
@@ -958,7 +1005,14 @@ window.darter = {
                 allowsBlockMathEditing: () => blockMathEditingAllowed,
                 onLinkRequest: (binding) => {
                   const owner = runtime;
-                  if (owner) openLinkEditor(owner, binding);
+                  if (owner) openLinkEditor(owner, binding.attrs, attrs => owner.applyLinkEdit(binding, attrs));
+                },
+                onSourceLinkRequest: confirm => {
+                  const owner = runtime;
+                  if (owner && acceptedLoadRequestID) {
+                    openLinkEditor(owner, null, attrs => attrs ? confirm(attrs) :
+                      { ok: false, message: "缺少链接地址" }, acceptedLoadRequestID);
+                  }
                 },
                 onImageAccessRequest: href => {
                   if (loadEpoch !== runtimeEpoch) return;
@@ -1074,14 +1128,15 @@ window.darter = {
                 activeLinkEditor.contains(document.activeElement));
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
-                if (command.command === "insertHorizontalRule" &&
+                if ((command.command === "insertHorizontalRule" || command.command === "insertLink") &&
                     (runtime?.mode === "source" || command.sourceDraftBinding)) {
                   const binding = command.sourceDraftBinding;
-                  const target = sourceHorizontalRuleTarget();
+                  const target = sourceCommandTarget(command.command);
                   return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
                     binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
                     command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head &&
-                    (runtime?.applySourceHorizontalRule?.() ?? false);
+                    (command.command === "insertLink" ? runtime?.requestSourceLink?.() ?? false
+                      : runtime?.applySourceHorizontalRule?.() ?? false);
                 }
                 if (commandBindsSelection(command.command) && (
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||

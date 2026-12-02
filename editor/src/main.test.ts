@@ -1218,18 +1218,20 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule") {
+  if (command === "insertHorizontalRule" || command === "insertLink") {
     h.receive({ type: "queryState", requestID: "source-availability", verifyHorizontalRule: true });
-    expect(h.sent.at(-1)?.state?.availableCommands).toContain(command);
+    expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
+      sourceDraftBinding: { viewMode: "source" } });
   } else unavailable("source-availability");
   attempt("source-mode");
   h.receive({ type: "executeCommand", requestID: "format-split", documentID: "format", revision: 0, command: "splitMode" });
   area.value = "保留草稿\n";
   area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
   area.setSelectionRange(0, 2, "backward");
-  if (command === "insertHorizontalRule") {
+  if (command === "insertHorizontalRule" || command === "insertLink") {
     h.receive({ type: "queryState", requestID: "split-availability", verifyHorizontalRule: true });
-    expect(h.sent.at(-1)?.state?.availableCommands).toContain(command);
+    expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.arrayContaining([command]),
+      sourceDraftBinding: { viewMode: "split" } });
   } else unavailable("split-availability");
   attempt("split-draft");
   expect(area.value).toBe("保留草稿\n");
@@ -1289,6 +1291,60 @@ it("源码水平线拒绝相同修订下旧的加载与草稿版本", async () =
   h.receive({ type: "createSnapshot", requestID: "source-rule-snapshot", documentID, revision: 1 });
   expect(h.sent.find(message => message.requestID === "source-rule-snapshot")).toMatchObject({ type: "snapshotReady",
     text: "\uFEFF甲段\r\n\r\n---\r\n\r\n\r\n\n乙段\r\n", revision: 1 });
+});
+
+it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {
+  const h = await bootMain();
+  const documentID = "source-link";
+  h.receive({ type: "loadDocument", requestID: "load-link-draft", documentID, revision: 0, text: raw });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const offset = raw ? 1 : 0;
+  area.setSelectionRange(offset, offset);
+  h.receive({ type: "queryState", requestID: "query-link-draft" });
+  const { selectionAnchor, selectionHead, sourceDraftBinding, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertLink");
+  h.receive({ type: "executeCommand", requestID: "open-link-draft", command: "insertLink", documentID,
+    revision: 0, selectionAnchor, selectionHead, sourceDraftBinding });
+  const form = h.linkEditor()!;
+  const href = String.raw`./路径(a)\项?x=&amp;`;
+  form.querySelector<HTMLInputElement>(".link-editor-href")!.value = href;
+  form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
+  const link = h.dom.window.document.querySelector<HTMLAnchorElement>(".source-split-preview a");
+  expect(link?.textContent).toBe(href);
+  expect(h.lastRevision()).toBe(0);
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "accepted-link-draft", documentID, revision: 1 });
+  const expectedLink = String.raw`[\.\/路径\(a\)\\项\?x\=\&amp\;](./路径\(a\)\\项?x=\&amp;)`;
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1,
+    text: raw.slice(0, offset) + expectedLink + raw.slice(offset) });
+  h.visualMode().click();
+  expect(h.editorHost().querySelector("a")?.getAttribute("href"))
+    .toBe("./%E8%B7%AF%E5%BE%84(a)%5C%E9%A1%B9?x=&amp;");
+});
+
+it.each([
+  ["前[旧](./old)后", 1, 1],
+  ["前[旧](./old)后", 3, 4],
+  ["前\\[后", 2, 3],
+  ["前 `代码` 后", 3, 5],
+  ["前\n\n后", 0, 4],
+  ["```\n代码\n```", 5, 5],
+])("源码链接拒绝不安全的有向选区 %j %d %d", async (raw, from, to) => {
+  const h = await bootMain();
+  const documentID = "unsafe-link";
+  h.receive({ type: "loadDocument", requestID: "load-unsafe-link", documentID, revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(from, to, "backward");
+  h.receive({ type: "queryState", requestID: "query-unsafe-link" });
+  const { sourceDraftBinding, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).not.toContain("insertLink");
+  h.receive({ type: "executeCommand", requestID: "open-unsafe-link", command: "insertLink",
+    documentID, revision: 0, selectionAnchor: to, selectionHead: from, sourceDraftBinding });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(h.linkEditor()).toBeNull();
+  expect(area.value).toBe(raw);
 });
 
 it.each([

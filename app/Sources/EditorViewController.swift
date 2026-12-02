@@ -37,6 +37,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var documentEpoch = UUID()
   private var webView: WKWebView?
   private var editorState: BridgeEditorState?
+  private weak var sourceLinkOriginWindow: NSWindow?
+  private var sourceLinkWindowIsCurrent = false
   private var diagnosticRevision: String?
   private var automaticRecoveryAttempts = 0
   private let maximumAutomaticRecoveryAttempts = 1
@@ -65,6 +67,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     self.diagnostics = diagnostics
     self.imageSaveDirectoryAuthorizer = imageSaveDirectoryAuthorizer
     super.init(nibName: nil, bundle: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(sourceLinkWindowDidResignKey(_:)),
+      name: NSWindow.didResignKeyNotification, object: nil)
   }
 
   @available(*, unavailable)
@@ -107,6 +112,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.add(bridge, name: "darter")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterFormulaCopy")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterSourceLink")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -155,6 +162,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let webView = InkoraWebView(frame: .zero, configuration: configuration)
     webView.imageFileHandler = { [weak self] url in self?.beginImageImport(fileURL: url) }
     webView.bitmapPNGHandler = { [weak self] data in self?.beginPastedImageImport(data) }
+    webView.sourceLinkShortcut = { [weak self] in
+      guard let self, self.isSourceLink(.insertLink, at: self.editorState),
+        self.hasWritableDocument, self.ownsEditorCommandFocus
+      else { return false }
+      self.performEditorCommand(.insertLink, sourceShortcut: true)
+      return true
+    }
     webView.setAccessibilityIdentifier("MarkdownEditor")
     webView.setAccessibilityLabel("Markdown document content")
     webView.navigationDelegate = self
@@ -241,6 +255,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func reloadDocument() {
+    sourceLinkWindowIsCurrent = false
     if let pending = pendingSidebarLocation {
       pendingSidebarLocation = nil
       pending.completion(EditorBridgeError.staleRevision)
@@ -442,7 +457,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let editorState else { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command.requiresEditorCommandFocus, !ownsEditorCommandFocus { return false }
-    if command.requiresWritableBlockInsertion, !hasWritableDocument { return false }
+    if command.requiresWritableBlockInsertion || isSourceLink(command, at: editorState),
+      !hasWritableDocument
+    {
+      return false
+    }
     switch command {
     case .undo: return editorState.availableCommands?.contains(command) ?? editorState.canUndo
     case .redo: return editorState.availableCommands?.contains(command) ?? editorState.canRedo
@@ -453,6 +472,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var hasWritableDocument: Bool {
     guard let state = document?.fileState else { return false }
     return state == .current || state == .moved
+  }
+
+  private func isSourceLink(_ command: BridgeEditorCommand, at state: BridgeEditorState?) -> Bool {
+    command == .insertLink && (state?.viewMode == .source || state?.viewMode == .split)
   }
 
   private var ownsEditorCommandFocus: Bool {
@@ -513,14 +536,21 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     return view.window === NSApplication.shared.keyWindow
   }
 
-  func performEditorCommand(_ command: BridgeEditorCommand, isCurrent: (() -> Bool)? = nil) {
+  func performEditorCommand(
+    _ command: BridgeEditorCommand, sourceShortcut: Bool = false, isCurrent: (() -> Bool)? = nil
+  ) {
     guard isCurrent?() != false else { return }
     if command.isHistory {
       guard canPerformEditorCommand(command) else { return }
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
-    let bindsMenuOrigin = command.isTableOperation || command.requiresWritableBlockInsertion
+    let sourceLink = isSourceLink(command, at: editorState)
+    let viewMode = editorState?.viewMode
+    let revision = editorState?.revision
+    let bindsMenuOrigin =
+      command.isTableOperation || command.requiresWritableBlockInsertion
+      || (sourceLink && !sourceShortcut)
     if command.isVisualFormat || bindsMenuOrigin, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
@@ -551,21 +581,31 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
-        if command == .insertHorizontalRule {
+        if command == .insertHorizontalRule || sourceLink {
           guard self.webView?.window === menuWindow, state.viewMode == origin.viewMode,
             state.sourceDraftBinding == origin.sourceDraftBinding
           else { return }
         }
       }
+      if command == .insertLink, sourceLink != self.isSourceLink(command, at: state) { return }
+      if sourceShortcut, state.viewMode != viewMode || state.revision != revision { return }
       if command == .insertImage {
         self.chooseImage(nil)
       } else if command.bindsSelection {
+        if sourceLink {
+          guard self.webView?.window === menuWindow else { return }
+          self.sourceLinkOriginWindow = menuWindow
+          self.sourceLinkWindowIsCurrent = true
+        }
         self.bridge?.executeSelectionCommand(
           command, at: state,
           isCurrent: { [weak self] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
             if state.sourceDraftBinding != nil, self.webView?.window !== menuWindow { return false }
-            if command.requiresWritableBlockInsertion, !self.hasWritableDocument { return false }
+            if sourceLink, !self.sourceLinkWindowIsCurrent { return false }
+            if command.requiresWritableBlockInsertion || sourceLink, !self.hasWritableDocument {
+              return false
+            }
             return !command.requiresEditorCommandFocus || self.ownsEditorCommandFocus
           })
       } else {
@@ -626,16 +666,28 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?
+    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
   ) {
     guard let state = editorState else { return }
     editorState = BridgeEditorState(
       documentID: state.documentID, revision: state.revision,
       dirty: state.dirty, canUndo: state.canUndo, canRedo: state.canRedo,
-      selectionAnchor: state.selectionAnchor, selectionHead: state.selectionHead,
+      selectionAnchor: sourceState?.selectionAnchor ?? state.selectionAnchor,
+      selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
-      sourceDraftBinding: state.sourceDraftBinding)
+      sourceDraftBinding: sourceState?.sourceDraftBinding)
     NSApplication.shared.mainMenu?.update()
+  }
+
+  func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool {
+    sourceLinkWindowIsCurrent && sourceLinkOriginWindow === webView?.window
+      && hasWritableDocument && ownsEditorCommandFocus
+  }
+
+  @objc private func sourceLinkWindowDidResignKey(_ notification: Notification) {
+    if let window = notification.object as? NSWindow, window === sourceLinkOriginWindow {
+      sourceLinkWindowIsCurrent = false
+    }
   }
 
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge) {
@@ -1536,6 +1588,7 @@ final class InkoraWebView: WKWebView {
   let titlebarDragSurface = WindowTitlebarDragSurface(frame: .zero)
   var imageFileHandler: ((URL) -> Void)?
   var bitmapPNGHandler: ((Data) -> Void)?
+  var sourceLinkShortcut: (() -> Bool)?
   var pastePayloadProvider: @MainActor () -> InkoraPastePayload =
     InkoraWebView.systemPastePayload
 
@@ -1579,8 +1632,10 @@ final class InkoraWebView: WKWebView {
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-      event.charactersIgnoringModifiers?.lowercased() == "v"
+      let key = event.charactersIgnoringModifiers?.lowercased()
     else { return super.performKeyEquivalent(with: event) }
+    if key == "k", sourceLinkShortcut?() == true { return true }
+    guard key == "v" else { return super.performKeyEquivalent(with: event) }
     switch pastePayloadProvider() {
     case .ordinary, .none:
       return super.performKeyEquivalent(with: event)

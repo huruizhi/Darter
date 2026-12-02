@@ -5,7 +5,8 @@ import WebKit
 protocol EditorBridgeDelegate: AnyObject {
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?)
+    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?)
+  func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge)
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error)
@@ -20,8 +21,9 @@ protocol EditorBridgeDelegate: AnyObject {
 extension EditorBridgeDelegate {
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?
+    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
   ) {}
+  func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool { false }
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
   func editorBridge(
@@ -700,10 +702,22 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     didReceive message: WKScriptMessage,
     replyHandler: @escaping @MainActor (Any?, String?) -> Void
   ) {
-    guard message.name == "darterFormulaCopy", message.frameInfo.isMainFrame,
+    guard message.frameInfo.isMainFrame,
       message.frameInfo.securityOrigin.protocol == EditorResourceSchemeHandler.scheme,
       message.frameInfo.securityOrigin.host == "app",
-      let requestID = message.body as? String, requestID == pendingFormulaSaveConfirmationID,
+      let requestID = message.body as? String
+    else {
+      replyHandler(false, nil)
+      return
+    }
+    if message.name == "darterSourceLink" {
+      replyHandler(
+        lifecycle == .ready && requestID == acceptedLoadRequestID
+          && acceptedLoadRequestID == pendingLoadRequestID
+          && delegate?.editorBridgeAllowsSourceLinkConfirmation(self) == true, nil)
+      return
+    }
+    guard message.name == "darterFormulaCopy", requestID == pendingFormulaSaveConfirmationID,
       let authorize = authorizeFormulaCopy
     else {
       replyHandler(false, nil)
@@ -766,7 +780,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         let commands = editorEvent.availableCommands, let width = editorEvent.readingWidth
       else { return }
       delegate?.editorBridge(
-        self, didChangeCommands: commands, readingWidth: width, viewMode: editorEvent.viewMode)
+        self, didChangeCommands: commands, readingWidth: width, viewMode: editorEvent.viewMode,
+        sourceState: editorEvent.state)
     case .ready:
       completeReadyHandshake()
     case .stateChanged:

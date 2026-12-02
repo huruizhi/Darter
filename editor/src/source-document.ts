@@ -25,6 +25,12 @@ installInlineProvenance(tokenizer);
 installImageDestinationCapture(tokenizer);
 installGfmAutolinks(tokenizer);
 configureProjectionTokens(tokenizer);
+
+export function normalizeMarkdownLink(href: string): string | undefined {
+  const normalized = tokenizer.normalizeLink(href);
+  return tokenizer.validateLink(normalized) ? normalized : undefined;
+}
+
 export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences,
   imageHistoryTargets?: ReadonlySet<string>) {
   const starts = [0];

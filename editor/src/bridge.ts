@@ -219,7 +219,7 @@ export type EditorMessage =
   | { protocolVersion: 1; type: "presentationApplied"; requestID: string;
       documentID: string; revision: number; loadRequestID: string; outcome: "applied" | "sourceChoice" }
   | { protocolVersion: 1; type: "commandsChanged"; documentID: string; revision: number;
-      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode }
+      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode; state?: EditorState }
   | { protocolVersion: 1; type: "ready" }
   | {
       protocolVersion: 1;

@@ -774,6 +774,16 @@ struct BridgeEditorEvent: Codable, Equatable {
         availableCommands != nil, let readingWidth, [760, 900].contains(readingWidth)
       else { throw BridgeProtocolValidationError.missingField("commands") }
       try Self.validateRevision(revision)
+      if let state {
+        guard state.documentID == documentID, state.revision == revision,
+          state.viewMode == viewMode, let binding = state.sourceDraftBinding,
+          binding.viewMode == viewMode, let anchor = state.selectionAnchor,
+          let head = state.selectionHead
+        else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
+        try binding.validate()
+        try Self.validateRevision(anchor)
+        try Self.validateRevision(head)
+      }
     case .ready:
       break
     case .stateChanged:
