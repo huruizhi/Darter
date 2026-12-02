@@ -1332,7 +1332,12 @@ it.each([
   ["mailto:author@example.test", "mailto:author@example.test"],
   ["xmpp:author@example.test", "xmpp:author@example.test"],
   ["ftp://example.test/file", "ftp://example.test/file"],
-  ["ftp://[::1]:2121/file", "ftp://%5B::1%5D:2121/file"],
+  ["ftp://[::1]:2121/file", "ftp://[::1]:2121/file"],
+  ["https://[::1]:8443/path", "https://[::1]:8443/path"],
+  ["//[2001:db8::1]:9443/share", "//[2001:db8::1]:9443/share"],
+  ["ftp://127.0.0.1:2121/file", "ftp://127.0.0.1:2121/file"],
+  ["https://[::1]/[p]?q=%5Ba%5D#[f]", "https://[::1]/%5Bp%5D?q=%5Ba%5D#%5Bf%5D"],
+  ["https://example.test/%5B::1%5D?[q]#%5Bx%5D", "https://example.test/%5B::1%5D?%5Bq%5D#%5Bx%5D"],
   ["ftp://例子.test/路径(a)", "ftp://%E4%BE%8B%E5%AD%90.test/%E8%B7%AF%E5%BE%84(a)"],
   ["wss://example.test:8443/channel", "wss://example.test:8443/channel"],
   ["obsidian://open?vault=notes", "obsidian://open?vault=notes"],
@@ -1352,12 +1357,15 @@ it.each([
   form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
   h.sourceApply().click();
   h.visualMode().click();
-  expect(h.editorHost().querySelector("a")?.getAttribute("href")).toBe(expected);
+  const projected = h.editorHost().querySelector("a")!.getAttribute("href")!;
+  expect(projected).toBe(expected);
+  expect(new URL(projected, "https://base.test/").href).toBe(new URL(expected, "https://base.test/").href);
 });
 
 it.each([
   "//example.com:invalid", "//[broken", "///missing-host", "https://",
   "ftp://", "ftp://example.com:invalid", "ftp://example.test:70000/file", "ftp://[broken",
+  "ftp://[::1]:invalid/file", "https://[::1]:70000/path", "//[::bad::1]/", "https://%5B::1%5D/",
   "ws://", "wss://example.test:invalid", "gopher://example.test:invalid",
 ])(
   "源码链接拒绝无效的服务器地址 %s", async href => {
