@@ -293,21 +293,28 @@ final class BridgeProtocolTests: XCTestCase {
     XCTAssertEqual(command.command, .undo)
   }
 
-  func testFormatCommandRequiresBothSafeDirectedEndpoints() throws {
-    let reverse = BridgeNativeCommand.execute(
-      requestID: "format-1", documentID: "doc-1", revision: 8, command: .formatBold,
-      selectionAnchor: 6, selectionHead: 2)
-    try reverse.validate()
-    let decoded = try JSONDecoder().decode(
-      BridgeNativeCommand.self, from: JSONEncoder().encode(reverse))
-    XCTAssertEqual(decoded, reverse)
+  func testFormatAndWholeTableCommandsRequireBothSafeDirectedEndpoints() throws {
+    let actions: [BridgeEditorCommand] = [
+      .formatBold, .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight,
+    ]
+    for action in actions {
+      let reverse = BridgeNativeCommand.execute(
+        requestID: "selection-1", documentID: "doc-1", revision: 8, command: action,
+        selectionAnchor: 6, selectionHead: 2)
+      try reverse.validate()
+      let decoded = try JSONDecoder().decode(
+        BridgeNativeCommand.self, from: JSONEncoder().encode(reverse))
+      XCTAssertEqual(decoded, reverse)
 
-    for (anchor, head) in [(nil, 2), (6, nil), (-1, 2), (6, BridgeProtocolV1.maxSafeRevision + 1)] {
-      let invalid = BridgeNativeCommand.execute(
-        requestID: "format-invalid", documentID: "doc-1", revision: 8, command: .formatBold,
-        selectionAnchor: anchor, selectionHead: head)
-      XCTAssertThrowsError(try invalid.validate()) { error in
-        XCTAssertEqual(error as? BridgeProtocolValidationError, .missingField("selection"))
+      for (anchor, head) in [
+        (nil, 2), (6, nil), (-1, 2), (6, BridgeProtocolV1.maxSafeRevision + 1),
+      ] {
+        let invalid = BridgeNativeCommand.execute(
+          requestID: "selection-invalid", documentID: "doc-1", revision: 8, command: action,
+          selectionAnchor: anchor, selectionHead: head)
+        XCTAssertThrowsError(try invalid.validate()) { error in
+          XCTAssertEqual(error as? BridgeProtocolValidationError, .missingField("selection"))
+        }
       }
     }
   }

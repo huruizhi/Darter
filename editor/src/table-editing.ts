@@ -5,7 +5,7 @@ import { Selection, TextSelection, type EditorState, type Transaction } from "pr
 import type { EditorView, NodeView } from "prosemirror-view";
 import { bindContextToolbar } from "./context-tools";
 
-import { validTableSize, type TableAlignment, type TableCommandType, type TableCommandMeta, type TableSize } from './table-commands';
+import { tableCommandAlignment, validTableSize, type TableCommandType, type TableCommandMeta, type TableSize } from './table-commands';
 export { TABLE_LIMITS, validTableSize } from './table-commands';
 export type { TableAlignment, TableCommandType, TableCommandMeta, TableSize } from './table-commands';
 
@@ -70,7 +70,10 @@ function contextFor(state: EditorState, tablePos: number): TableContext | null {
   return { table, tablePos, rows, rowIndex, columnIndex };
 }
 
-function rebuildTable(context: TableContext, command: TableCommandType, details: Partial<TableCommandMeta>): PMNode | null {
+function rebuildTable(
+  context: TableContext, command: TableCommandType, details: Partial<TableCommandMeta>,
+  alignmentCommand: ReturnType<typeof tableCommandAlignment>,
+): PMNode | null {
   const { table, rows, rowIndex, columnIndex } = context;
   const schema = table.type.schema;
   const head = rows[0];
@@ -141,11 +144,11 @@ function rebuildTable(context: TableContext, command: TableCommandType, details:
       resize(bodyRows[index], false) : schema.nodes.table_row.createChecked(null,
         Array.from({ length: size.columns }, (_unused, column) =>
           schema.nodes.table_cell.create({ alignment: nextHead.child(column).attrs.alignment }))));
-  } else if (command.startsWith("align_")) {
-    const alignment = command.slice("align_".length) as TableAlignment;
+  } else if (alignmentCommand) {
+    const { alignment, allColumns } = alignmentCommand;
     const align = (row: PMNode): PMNode => {
       const cells: PMNode[] = [];
-      row.forEach((cell, _offset, index) => cells.push(index === columnIndex
+      row.forEach((cell, _offset, index) => cells.push((allColumns || index === columnIndex) && cell.attrs.alignment !== alignment
         ? cell.type.create({ ...cell.attrs, alignment }, cell.content, cell.marks)
         : cell));
       return schema.nodes.table_row.createChecked(null, cells);
@@ -193,14 +196,19 @@ export function tableCommandTransaction(
     tablePos,
     rowIndex: context.rowIndex,
     columnIndex: context.columnIndex,
-    alignment: type.startsWith("align_") ? type.slice(6) as TableAlignment : undefined,
   };
   if (type === "delete_table") {
     return deleteTable(state, tablePos, tablePos + context.table.nodeSize).setMeta("inkoraTableCommand", meta);
   }
-  const next = rebuildTable(context, type, details);
+  const alignment = tableCommandAlignment(type);
+  const next = rebuildTable(context, type, details, alignment);
   if (!next || next.eq(context.table)) return null;
   const tr = state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
+  if (alignment?.allColumns) {
+    // Alignment changes only cell attributes, so both visual endpoints still have the same positions.
+    const { anchor, head } = state.selection;
+    return tr.setSelection(TextSelection.create(tr.doc, anchor, head)).setMeta("inkoraTableCommand", meta);
+  }
   const targetRow = Math.min(type === "move_row" ? details.targetIndex! : context.rowIndex, tableRows(next).length - 1);
   const targetColumn = Math.min(type === "move_column" ? details.targetIndex! : context.columnIndex, tableRows(next)[0].childCount - 1);
   const positions: number[][] = [];

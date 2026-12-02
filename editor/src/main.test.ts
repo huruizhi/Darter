@@ -1787,7 +1787,7 @@ it("原生插表拒绝旧caret，不迁移到同版本的新选区", async () =>
   expect(h.lastRevision()).toBe(0);
 });
 
-it("只在明确查询时验证表格选区，并拒绝位置、文档、版本和模式失效的请求", async () => {
+it.each(["tableAlignRight", "tableAlignAllRight"])("%s 只在明确查询时验证表格选区，并拒绝位置、文档、版本和模式失效的请求", async command => {
   const h = await bootMain();
   const { SourceAuthoritySession } = await import("./source-authority");
   const verify = vi.spyOn(SourceAuthoritySession.prototype, "hasExactVisualSelection");
@@ -1810,7 +1810,7 @@ it("只在明确查询时验证表格选区，并拒绝位置、文档、版本�
     };
     const query = (verifyTables = true) => receive("queryState", { verifyTables, observeCommands: true })!.state!;
     const action = (target: SentMessage["state"], overrides: Record<string, unknown> = {}) =>
-      receive("executeCommand", { command: "tableAlignRight",
+      receive("executeCommand", { command,
         selectionAnchor: target!.selectionAnchor, selectionHead: target!.selectionHead, ...overrides });
     const refused = (message: SentMessage | undefined, code = "command_rejected") =>
       expect(message).toMatchObject({ type: "editorError", code });
@@ -1822,7 +1822,7 @@ it("只在明确查询时验证表格选区，并拒绝位置、文档、版本�
     receive("queryState", { verifyFormats: true });
     expect(verify).not.toHaveBeenCalled();
     const sameTable = query();
-    expect(sameTable.availableCommands).toContain("tableAlignRight");
+    expect(sameTable.availableCommands).toContain(command);
     expect(verify).toHaveBeenCalledTimes(1);
     query(false);
     expect(verify).toHaveBeenCalledTimes(1);
@@ -1870,6 +1870,9 @@ it("只在明确查询时验证表格选区，并拒绝位置、文档、版本�
 
 it.each([
   ["tableAlignRight", "A | B\n--- | ---:\n一 | 二\n"],
+  ["tableAlignAllLeft", "A | B\n:--- | :---\n一 | 二\n"],
+  ["tableAlignAllCenter", "A | B\n:---: | :---:\n一 | 二\n"],
+  ["tableAlignAllRight", "A | B\n---: | ---:\n一 | 二\n"],
   ["tableAddRowAfter", "A | B\n--- | ---\n一 | 二\n|  |  |\n"],
   ["tableAddColumnBefore", "A |  | B\n--- | --- | ---\n一 |  | 二\n"],
   ["tableAddColumnAfter", "A | B |  |\n--- | --- | --- |\n一 | 二 |  |\n"],
@@ -1957,7 +1960,9 @@ it("独立表格冷查与换格只做一次整篇证明，热查及普通查询�
     receive("queryState", { observeCommands: true });
     expect(prove).not.toHaveBeenCalled();
     const cold = receive("queryState", { verifyTables: true })!.state!;
-    expect(cold.availableCommands).toEqual(expect.arrayContaining(["tableAlignRight", "tableDeleteRow", "tableDelete"]));
+    expect(cold.availableCommands).toEqual(expect.arrayContaining([
+      "tableAlignRight", "tableAlignAllLeft", "tableAlignAllCenter", "tableAlignAllRight", "tableDeleteRow", "tableDelete",
+    ]));
     expect(wholeDocumentProofs()).toHaveLength(1);
     prove.mockClear();
     receive("queryState", { verifyTables: true });

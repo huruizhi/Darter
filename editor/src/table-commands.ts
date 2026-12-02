@@ -10,17 +10,25 @@ export const TABLE_MENU_COMMANDS = {
   tableAlignCenter: "align_center",
   tableAlignRight: "align_right",
   tableAlignNone: "align_none",
+  tableAlignAllLeft: "align_all_left",
+  tableAlignAllCenter: "align_all_center",
+  tableAlignAllRight: "align_all_right",
   tableDelete: "delete_table",
 } as const;
 export type TableMenuCommand = keyof typeof TABLE_MENU_COMMANDS;
 export type TableCommandType = typeof TABLE_MENU_COMMANDS[TableMenuCommand] | "move_row" | "move_column" | "resize";
+
+export function tableCommandAlignment(type: TableCommandType): { alignment: TableAlignment; allColumns: boolean } | undefined {
+  if (!type.startsWith("align_")) return;
+  const allColumns = type.startsWith("align_all_");
+  return { alignment: type.slice(allColumns ? "align_all_".length : "align_".length) as TableAlignment, allColumns };
+}
 
 export type TableCommandMeta = {
   type: TableCommandType;
   tablePos: number;
   rowIndex: number;
   columnIndex: number;
-  alignment?: TableAlignment;
   targetIndex?: number;
   columns?: number;
   rows?: number;

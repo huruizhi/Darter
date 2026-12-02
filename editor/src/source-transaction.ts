@@ -1,6 +1,6 @@
 import { planHeadingStartEdit } from './heading-start-edit';
 import { planEmptyParagraphEdit } from './empty-paragraph-edit';
-import { validTableSize, type TableCommandMeta } from "./table-commands";
+import { tableCommandAlignment, validTableSize, type TableCommandMeta } from "./table-commands";
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, Selection, type Transaction } from 'prosemirror-state';
 import MarkdownIt from 'markdown-it';
@@ -933,6 +933,7 @@ function tableCommandPlan(
   const columns = table?.firstChild?.firstChild?.childCount ?? 0;
   if (!columns) throw Error('表格结构命令无法确定列数');
   const patches: NativePatch[] = [];
+  const alignmentCommand = tableCommandAlignment(meta.type);
 
   if (meta.type === 'move_column' || meta.type === 'move_row' || meta.type === 'resize') {
     const rowCount = (table?.firstChild?.childCount ?? 0) + (table?.lastChild?.type.name === 'table_body' ? table.lastChild.childCount : 0);
@@ -1026,17 +1027,26 @@ function tableCommandPlan(
       }
       patches.push({ from: line.start, to: line.contentEnd, insert: renderTableSourceRow(row) });
     }
-  } else if (meta.type.startsWith('align_')) {
-    const alignment = meta.alignment ?? meta.type.slice('align_'.length) as TableCommandMeta['alignment'];
+  } else if (alignmentCommand) {
+    const { alignment, allColumns } = alignmentCommand;
     const line = lines[1];
     const row = splitTableSourceRow(source.slice(line.start, line.contentEnd));
-    const cell = row.cells[meta.columnIndex];
-    const marker = cell && /^([\t ]*):?(-+):?([\t ]*)$/.exec(cell);
-    if (!marker) throw Error('分隔单元不是合法 GFM marker');
-    const [, before, hyphens, after] = marker;
-    const replacement = `${alignment === 'left' || alignment === 'center' ? ':' : ''}${hyphens}${alignment === 'right' || alignment === 'center' ? ':' : ''}`;
-    row.cells[meta.columnIndex] = before + replacement + after;
-    patches.push({ from: line.start, to: line.contentEnd, insert: renderTableSourceRow(row) });
+    if (row.cells.length !== columns) throw Error('表格分隔行列数与当前投影不一致');
+    let offset = line.start + row.prefix.length + Number(row.leading);
+    for (const [index, cell] of row.cells.entries()) {
+      if (allColumns || index === meta.columnIndex) {
+        const marker = /^([\t ]*)(:?)(-+)(:?)[\t ]*$/.exec(cell);
+        if (!marker) throw Error('分隔单元不是合法 GFM marker');
+        const [, spacing, left, hyphens, right] = marker;
+        const from = offset + spacing.length;
+        const afterHyphens = from + left.length + hyphens.length;
+        const nextLeft = alignment === 'left' || alignment === 'center' ? ':' : '';
+        const nextRight = alignment === 'right' || alignment === 'center' ? ':' : '';
+        if (left !== nextLeft) patches.push({ from, to: from + left.length, insert: nextLeft });
+        if (right !== nextRight) patches.push({ from: afterHyphens, to: afterHyphens + right.length, insert: nextRight });
+      }
+      offset += cell.length + 1; // The next delimiter cell starts after its pipe.
+    }
   } else throw Error(`未知表格命令：${meta.type}`);
 
   const candidate = applyNativePatches(source, patches);

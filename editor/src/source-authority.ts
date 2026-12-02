@@ -1975,17 +1975,18 @@ export class SourceAuthoritySession {
     return transaction => {
       const meta = transaction.getMeta('inkoraTableCommand') as TableCommandMeta | undefined;
       const replacement = transaction.doc.nodeAt(tablePos);
-      const caret = transaction.selection.head - tablePos;
+      const anchor = transaction.selection.anchor - tablePos;
+      const head = transaction.selection.head - tablePos;
       if (!meta || meta.tablePos !== tablePos || meta.type === 'delete_table' ||
           this.state !== state || transaction.before !== state.doc || transaction.steps.length !== 1 ||
-          replacement?.type !== before.type || !transaction.selection.empty ||
-          caret < 1 || caret >= replacement.nodeSize) return full(transaction);
+          replacement?.type !== before.type || Math.min(anchor, head) < 1 ||
+          Math.max(anchor, head) >= replacement.nodeSize) return full(transaction);
       const step = transaction.steps[0].toJSON();
       if (step.stepType !== 'replace' || step.from !== tablePos || step.to !== tablePos + before.nodeSize) {
         return full(transaction);
       }
       const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
-      candidate.setSelection(TextSelection.create(candidate.doc, caret))
+      candidate.setSelection(TextSelection.create(candidate.doc, anchor, head))
         .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
       const proved = local.provenDocumentChange(candidate);
       // 前面存在其他块时，缩进表头可能被前面的列表接管。即使

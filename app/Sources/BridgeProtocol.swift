@@ -37,7 +37,8 @@ enum BridgeEditorCommand: String, Codable {
   case insertLink, insertCodeBlock, insertMathBlock, insertHorizontalRule, insertMermaid
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
-  case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone, tableDelete
+  case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone
+  case tableAlignAllLeft, tableAlignAllCenter, tableAlignAllRight, tableDelete
   case formatBold, formatItalic, formatStrike, formatInlineCode
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
@@ -58,7 +59,8 @@ enum BridgeEditorCommand: String, Codable {
     switch self {
     case .tableAddRowBefore, .tableAddRowAfter, .tableDeleteRow,
       .tableAddColumnBefore, .tableAddColumnAfter, .tableDeleteColumn,
-      .tableAlignLeft, .tableAlignCenter, .tableAlignRight, .tableAlignNone, .tableDelete:
+      .tableAlignLeft, .tableAlignCenter, .tableAlignRight, .tableAlignNone,
+      .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight, .tableDelete:
       true
     default: false
     }
