@@ -898,13 +898,19 @@ final class InkoraDocument: NSDocument {
     if copiesFormulaDraft { textStorage.setSaveCandidate(snapshot.text) }
     // Keep provisional resource bytes alive across the coordinated write. A
     // surviving disk owner is independent of the editor's import acknowledgement.
+    let imageDirectory: URL?
     let imageClaims: [LocalImageSession.SavePublicationClaim]
-    if snapshot.documentID == bridgeDocumentID,
-      let ownership = try? snapshot.requireImageOwnership()
+    if LocalImageSession.hasPendingPublications, snapshot.documentID == bridgeDocumentID,
+      let ownership = try? snapshot.requireImageOwnership(), !ownership.imageURIs.isEmpty
     {
+      imageDirectory =
+        preparedImageSave?.targetAuthorizedDirectory
+        ?? restoredImageDirectory(role: "document-directory", for: save.url)
+        ?? restoredImageDirectory(role: "document-read-directory", for: save.url)
       imageClaims = LocalImageSession.reservePublicationsForSave(
-        ownerURIs: ownership.imageURIs, documentURL: save.url)
+        ownerURIs: ownership.imageURIs, documentURL: save.url, documentDirectory: imageDirectory)
     } else {
+      imageDirectory = nil
       imageClaims = []
     }
     let expectedImageOwnerBytes = imageClaims.isEmpty ? nil : encodedDocumentData(snapshot.text)
@@ -914,20 +920,43 @@ final class InkoraDocument: NSDocument {
       to: save.url, ofType: save.typeName,
       for: copiesFormulaDraft ? .saveToOperation : save.operation
     ) { [weak self] error in
-      let committed: DocumentDiskVersion? =
-        if error == nil, let expectedImageOwnerBytes,
-          let disk = try? DocumentDiskVersion(url: save.url), disk.data == expectedImageOwnerBytes
-        { disk } else { nil }
-      LocalImageSession.finishSavePublications(imageClaims, committed: committed != nil)
-      guard let self else { return }
-      self.textStorage.setSaveCandidate(nil)
-      if let error {
-        self.finishCurrentSave(error)
-      } else if copiesFormulaDraft {
-        self.adoptFormulaCopy(snapshot, for: save)
-      } else {
-        self.finishSavedDocument(snapshot, for: save, verifiedDiskVersion: committed)
+      let finish: (DocumentDiskVersion?) -> Void = { [weak self] verifiedDisk in
+        guard let self else { return }
+        self.textStorage.setSaveCandidate(nil)
+        if let error {
+          self.finishCurrentSave(error)
+        } else if copiesFormulaDraft {
+          self.adoptFormulaCopy(snapshot, for: save)
+        } else {
+          self.finishSavedDocument(snapshot, for: save, verifiedDiskVersion: verifiedDisk)
+        }
       }
+      guard let expectedImageOwnerBytes else {
+        finish(nil)
+        return
+      }
+      let disk = try? DocumentDiskVersion(url: save.url)
+      if let disk, disk.data == expectedImageOwnerBytes {
+        LocalImageSession.finishSavePublications(imageClaims, committed: true)
+        finish(disk)
+        return
+      }
+      let settle: ([String]?) -> Void = { owners in
+        let verifiedOwners = owners.flatMap { imageURIs in
+          (try? DocumentDiskVersion(url: save.url)) == disk ? imageURIs : nil
+        }
+        LocalImageSession.reconcileSavePublications(
+          imageClaims, diskOwnerURIs: verifiedOwners, documentURL: save.url,
+          documentDirectory: imageDirectory)
+        finish(nil)
+      }
+      guard let disk, let raw = String(data: disk.data, encoding: .utf8),
+        let controller = self?.editorViewController
+      else {
+        settle(nil)
+        return
+      }
+      controller.readSavedImageOwners(in: raw, completion: settle)
     }
   }
 

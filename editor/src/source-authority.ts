@@ -44,6 +44,21 @@ export type ManagedImageInsertion = {
   alt: string;
   title: string | null;
 };
+
+function canonicalImageURIs(doc: PMNode): string[] {
+  const imageURIs: string[] = [];
+  doc.descendants(node => {
+    if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
+      imageURIs.push(node.attrs.href);
+    }
+  });
+  return imageURIs;
+}
+
+export function confirmedSavedImageOwners(raw: string): string[] | undefined {
+  const parsed = parse(raw);
+  return parsed.issues.length ? undefined : canonicalImageURIs(parsed.doc);
+}
 export type ManagedImageRewrite = { assetID: string; from: string; to: string };
 export type CanonicalImageOwnership = {
   readonly raw: string;
@@ -887,17 +902,7 @@ export class SourceAuthoritySession {
   }
 
   captureImageOwnership(): CanonicalImageOwnership {
-    return { raw: this.currentRaw, imageURIs: this.imageURIsIn(this.state.doc) };
-  }
-
-  private imageURIsIn(doc: PMNode): string[] {
-    const imageURIs: string[] = [];
-    doc.descendants(node => {
-      if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
-        imageURIs.push(node.attrs.href);
-      }
-    });
-    return imageURIs;
+    return { raw: this.currentRaw, imageURIs: canonicalImageURIs(this.state.doc) };
   }
 
   captureBlockMathInsertion(): BlockMathSource | undefined {
@@ -2540,7 +2545,7 @@ export class SourceAuthoritySession {
       const raw = applyNativePatches(candidate, mapped);
       const parsed = parse(raw);
       if (parsed.issues.length) return;
-      return { raw, parsed, formulaShift, imageURIs: this.imageURIsIn(parsed.doc) };
+      return { raw, parsed, formulaShift, imageURIs: canonicalImageURIs(parsed.doc) };
     } catch { return; }
   }
 

@@ -163,6 +163,7 @@ final class LocalImageSession {
 
   struct SavePublicationClaim {
     fileprivate let owner: UUID
+    fileprivate let href: String
     fileprivate let file: URL
     fileprivate let authorizedDirectory: URL
     fileprivate let sha256: String
@@ -195,6 +196,7 @@ final class LocalImageSession {
 
   static let maximumBytes = 25 * 1024 * 1024
   private static let provisionalPublications = ProvisionalImagePublications()
+  static var hasPendingPublications: Bool { provisionalPublications.hasEntries }
   private let root: URL
   private let directory: URL
   private let manifestURL: URL
@@ -455,11 +457,12 @@ final class LocalImageSession {
     try FileManager.default.removeItem(at: file)
   }
 
-  static func reservePublicationsForSave(ownerURIs: [String], documentURL: URL)
-    -> [SavePublicationClaim]
-  {
-    let directories = provisionalPublications.authorizedDirectories()
-    guard !directories.isEmpty else { return [] }
+  static func reservePublicationsForSave(
+    ownerURIs: [String], documentURL: URL, documentDirectory: URL? = nil
+  ) -> [SavePublicationClaim] {
+    let pendingDirectories = provisionalPublications.authorizedDirectories()
+    guard !pendingDirectories.isEmpty else { return [] }
+    let directories = documentDirectory.map { Set([$0]) } ?? pendingDirectories
     let localURIs = Set(LocalImageMigrationCoordinator.localImageURIs(in: ownerURIs))
     var claims: [SavePublicationClaim] = []
     var claimed = Set<URL>()
@@ -470,13 +473,34 @@ final class LocalImageSession {
         guard
           let file = try? LocalImageMigrationCoordinator.resolveExistingImage(
             uri: uri, documentURL: documentURL, authorizedDirectory: directory),
-          !claimed.contains(file), let claim = provisionalPublications.reserveSave(at: file)
+          !claimed.contains(file),
+          let claim = provisionalPublications.reserveSave(at: file, href: uri)
         else { continue }
         claimed.insert(file)
         claims.append(claim)
       }
     }
     return claims
+  }
+
+  static func reconcileSavePublications(
+    _ claims: [SavePublicationClaim], diskOwnerURIs: [String]?, documentURL: URL,
+    documentDirectory: URL?
+  ) {
+    guard let diskOwnerURIs else {
+      // When the saved owners cannot be proved, keep bytes already reserved by
+      // this save. Neither a failed read nor a lost Web page proves no owner.
+      finishSavePublications(claims, committed: true)
+      return
+    }
+    // Re-resolve aliases under the saving document's grant. Exact URI matches
+    // also protect owners if the resource cannot be read during settlement.
+    let diskClaims = reservePublicationsForSave(
+      ownerURIs: diskOwnerURIs, documentURL: documentURL, documentDirectory: documentDirectory)
+    finishSavePublications(diskClaims, committed: true)
+    let diskOwners = Set(diskOwnerURIs)
+    finishSavePublications(claims.filter { diskOwners.contains($0.href) }, committed: true)
+    finishSavePublications(claims.filter { !diskOwners.contains($0.href) }, committed: false)
   }
 
   static func finishSavePublications(_ claims: [SavePublicationClaim], committed: Bool) {
@@ -941,6 +965,7 @@ private final class ProvisionalImagePublications: @unchecked Sendable {
 
   private let lock = NSLock()
   private var publications: [FileIdentity: Publication] = [:]
+  var hasEntries: Bool { lock.withLock { !publications.isEmpty } }
 
   func begin(_ asset: LocalImageAsset, authorizedDirectory: URL) {
     guard let file = FileIdentity(asset.storageURL) else { return }
@@ -959,7 +984,7 @@ private final class ProvisionalImagePublications: @unchecked Sendable {
     lock.withLock { Set(publications.values.map(\.authorizedDirectory)) }
   }
 
-  func reserveSave(at url: URL) -> LocalImageSession.SavePublicationClaim? {
+  func reserveSave(at url: URL, href: String) -> LocalImageSession.SavePublicationClaim? {
     guard let file = FileIdentity(url) else { return nil }
     return lock.withLock {
       guard var publication = publications[file] else { return nil }
@@ -967,7 +992,7 @@ private final class ProvisionalImagePublications: @unchecked Sendable {
       publication.owners.insert(owner)
       publications[file] = publication
       return LocalImageSession.SavePublicationClaim(
-        owner: owner, file: url, authorizedDirectory: publication.authorizedDirectory,
+        owner: owner, href: href, file: url, authorizedDirectory: publication.authorizedDirectory,
         sha256: publication.sha256)
     }
   }

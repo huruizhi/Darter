@@ -7843,53 +7843,93 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testClipboardImagePersistsOnlyAfterSuccessfulNamedSaveWhenReceiptIsLost() async throws {
-    for shouldSave in [true, false] {
-      let writer = RetryableMathSaveWriter()
-      if shouldSave { writer.allowWrites() }
-      let fixture = try ClipboardImageFixture(named: true, raw: "正文\n", dataWriter: writer)
-      defer { fixture.close() }
-      let initial = try await prepareClipboardImageFixture(fixture, selection: (2, 2))
-      try fixture.writePasteboard([fixture.clipboardItem(bitmap: fixture.widePNG)])
-      try await holdClipboardImageAcknowledgement(in: fixture.web)
-      try fixture.invoke()
-      try await waitForClipboardImage { fixture.directoryReplies.count == 1 }
-      fixture.directoryReplies[0](fixture.root)
-      _ = try await waitForClipboardImage(in: fixture.web, width: 2)
-      _ = try await waitForJavaScriptValue(
-        in: fixture.web, script: "!!window.delayedClipboardFixtureAck"
-      ) { $0 as? Bool == true }
-      let asset = try XCTUnwrap(fixture.document.localImages().assets.first)
-      XCTAssertEqual(asset.insertion, .pending)
-      let bytes = try Data(contentsOf: asset.storageURL)
-      let expected = shouldSave ? "正文![](Note.assets/Pasted%20Image.png)\n" : initial.text
-      var saveError: Error?
-      do { try await fixture.save(to: fixture.url, operation: .saveOperation) } catch {
-        saveError = error
+    try await verifyClipboardImageLostReceipt(write: .exact)
+    try await verifyClipboardImageLostReceipt(write: .fail)
+  }
+
+  @MainActor
+  func testClipboardImageOwnerSurvivesAnAnnotationWrittenDuringSave() async throws {
+    try await verifyClipboardImageLostReceipt(write: .annotate)
+  }
+
+  @MainActor
+  func testClipboardImageKeepsReservedBytesWhenReadbackCannotProveOwnership() async throws {
+    try await verifyClipboardImageLostReceipt(write: .annotate, suppressReadback: true)
+  }
+
+  @MainActor
+  func testClipboardImageDiscardsBytesWhenSavedMarkdownQuotesTheImageAsCode() async throws {
+    try await verifyClipboardImageLostReceipt(write: .literalize)
+  }
+
+  @MainActor
+  private func verifyClipboardImageLostReceipt(
+    write: ClipboardImageWrite, suppressReadback: Bool = false
+  ) async throws {
+    let writer = ClipboardImageWriter(mode: write)
+    let fixture = try ClipboardImageFixture(named: true, raw: "正文\n", dataWriter: writer)
+    defer { fixture.close() }
+    let initial = try await prepareClipboardImageFixture(fixture, selection: (2, 2))
+    try fixture.writePasteboard([fixture.clipboardItem(bitmap: fixture.widePNG)])
+    try await holdClipboardImageAcknowledgement(in: fixture.web)
+    try fixture.invoke()
+    try await waitForClipboardImage { fixture.directoryReplies.count == 1 }
+    fixture.directoryReplies[0](fixture.root)
+    _ = try await waitForClipboardImage(in: fixture.web, width: 2)
+    _ = try await waitForJavaScriptValue(
+      in: fixture.web, script: "!!window.delayedClipboardFixtureAck"
+    ) { $0 as? Bool == true }
+    let asset = try XCTUnwrap(fixture.document.localImages().assets.first)
+    XCTAssertEqual(asset.insertion, .pending)
+    let bytes = try Data(contentsOf: asset.storageURL)
+    let inserted = "正文![](Note.assets/Pasted%20Image.png)\n"
+    let expected =
+      switch write {
+      case .exact: inserted
+      case .fail: initial.text
+      case .annotate: inserted + "\n附注\n"
+      case .literalize: "```\n" + inserted + "```\n"
       }
-      XCTAssertEqual(saveError == nil, shouldSave)
-      XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8))
+    let retainsImage = write == .exact || write == .annotate
+    if suppressReadback {
       _ = try await fixture.web.evaluateJavaScript(
-        "window.darter.finishClipboardImageTarget = () => false; void 0;")
-      fixture.controller.webViewWebContentProcessDidTerminate(fixture.web)
-      try await waitForClipboardImage {
-        (try? fixture.document.localImages().assets.isEmpty) == true
-      }
-      XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8))
-      if shouldSave {
-        XCTAssertEqual(try Data(contentsOf: asset.storageURL), bytes)
-      } else {
-        XCTAssertFalse(FileManager.default.fileExists(atPath: asset.storageURL.path))
-      }
-      fixture.document.close()
-      let (reopened, controller) = try fixture.reopen()
-      defer { reopened.close() }
-      let saved = try await waitForSnapshot(from: controller)
-      XCTAssertEqual(saved.text, expected)
-      if shouldSave {
-        _ = try await waitForClipboardImage(in: XCTUnwrap(controller.view as? WKWebView), width: 2)
-      } else {
-        XCTAssertTrue(try saved.requireImageOwnership().imageURIs.isEmpty)
-      }
+        """
+        window.fixtureReadbackRequests = 0;
+        window.darter.confirmedSavedImageOwners = () => { window.fixtureReadbackRequests++; return null; };
+        void 0;
+        """)
+    }
+    var saveError: Error?
+    do { try await fixture.save(to: fixture.url, operation: .saveOperation) } catch {
+      saveError = error
+    }
+    XCTAssertEqual(saveError == nil, write != .fail)
+    XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8))
+    if suppressReadback {
+      let calls = try await fixture.web.evaluateJavaScript("window.fixtureReadbackRequests")
+      XCTAssertEqual(calls as? Int, 1)
+    }
+    _ = try await fixture.web.evaluateJavaScript(
+      "window.darter.finishClipboardImageTarget = () => false; void 0;")
+    fixture.controller.webViewWebContentProcessDidTerminate(fixture.web)
+    try await waitForClipboardImage {
+      (try? fixture.document.localImages().assets.isEmpty) == true
+    }
+    XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8))
+    if retainsImage {
+      XCTAssertEqual(try Data(contentsOf: asset.storageURL), bytes)
+    } else {
+      XCTAssertFalse(FileManager.default.fileExists(atPath: asset.storageURL.path))
+    }
+    fixture.document.close()
+    let (reopened, controller) = try fixture.reopen()
+    defer { reopened.close() }
+    let saved = try await waitForSnapshot(from: controller)
+    XCTAssertEqual(saved.text, expected)
+    if retainsImage {
+      _ = try await waitForClipboardImage(in: XCTUnwrap(controller.view as? WKWebView), width: 2)
+    } else {
+      XCTAssertTrue(try saved.requireImageOwnership().imageURIs.isEmpty)
     }
   }
 
@@ -7904,14 +7944,32 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
-  private func verifyClipboardImageManualReference(savedReference: Bool) async throws {
-    let a = try ClipboardImageFixture(named: true, raw: "原文\n")
+  func testClipboardImageCrossDirectoryReferenceUsesTheSavingDocumentsGrant() async throws {
+    try await verifyClipboardImageManualReference(savedReference: false, crossDirectory: true)
+    try await verifyClipboardImageManualReference(savedReference: true, crossDirectory: true)
+  }
+
+  @MainActor
+  private func verifyClipboardImageManualReference(
+    savedReference: Bool, crossDirectory: Bool = false
+  ) async throws {
+    let shared = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: shared) }
+    let aDirectory = crossDirectory ? shared.appendingPathComponent("A") : shared
+    let bDirectory = crossDirectory ? shared.appendingPathComponent("B") : shared
+    for folder in [aDirectory, bDirectory] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let a = try ClipboardImageFixture(
+      named: true, raw: "原文\n", sharedURL: aDirectory.appendingPathComponent("Note.md"))
     defer { a.close() }
     let source = a.root.appendingPathComponent("shared.png")
     try a.png.write(to: source)
     try a.writePasteboard([a.clipboardItem(url: source)])
     let b = try ClipboardImageFixture(
-      named: true, raw: "另页\n", sharedURL: a.root.appendingPathComponent("Note.markdown"))
+      named: true, raw: "另页\n",
+      sharedURL: bDirectory.appendingPathComponent(crossDirectory ? "Other.md" : "Note.markdown"))
     defer { b.close() }
     let initialA = try await prepareClipboardImageFixture(a, selection: (2, 2))
     let initialB = try await prepareClipboardImageFixture(b, selection: (2, 2))
@@ -7926,7 +7984,7 @@ final class EditorWebViewTests: XCTestCase {
       """)
     try a.invoke()
     try await waitForClipboardImage { a.directoryReplies.count == 1 }
-    a.directoryReplies[0](a.root)
+    a.directoryReplies[0](aDirectory)
     _ = try await waitForJavaScriptValue(in: a.web, script: "!!window.delayedClipboardFixture") {
       $0 as? Bool == true
     }
@@ -7934,16 +7992,17 @@ final class EditorWebViewTests: XCTestCase {
     let other = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
     try b.document.rememberImageDirectory(
-      a.root, for: b.url, role: "document-directory", access: .readWrite)
+      shared, for: b.url, role: "document-directory", access: .readWrite)
 
     b.controller.performEditorCommand(.sourceMode)
     _ = try await waitForJavaScriptValue(
       in: b.web, script: "document.querySelector('#editor') instanceof HTMLTextAreaElement"
     ) { $0 as? Bool == true }
+    let href = crossDirectory ? "../A/Note.assets/shared.png" : "Note.assets/shared.png"
     _ = try await b.web.evaluateJavaScript(
       """
       const source = document.querySelector('#editor');
-      source.value = '另页![](Note.assets/shared.png)\\n';
+      source.value = '另页![](\(href))\\n';
       source.dispatchEvent(new InputEvent('input', {bubbles:true}));
       """)
     try await waitForEditorCommand(.applySource, enabled: true, in: b.controller)
@@ -7961,9 +8020,9 @@ final class EditorWebViewTests: XCTestCase {
     let expectedB: String
     if savedReference {
       let adopted = try await requestSnapshot(from: b.controller)
-      expectedB = "另页![](Note.assets/shared.png)\n"
+      expectedB = "另页![](\(href))\n"
       XCTAssertEqual(adopted.text, expectedB)
-      XCTAssertEqual(try adopted.requireImageOwnership().imageURIs, ["Note.assets/shared.png"])
+      XCTAssertEqual(try adopted.requireImageOwnership().imageURIs, [href])
     } else {
       b.controller.inkoraUndo(nil)
       try await waitForEditorCommand(.redo, enabled: true, in: b.controller)
@@ -9329,6 +9388,24 @@ private final class ClipboardImageFixture {
     reopened.attachSidebarEditor(controller)
     controller.loadViewIfNeeded()
     return (reopened, controller)
+  }
+}
+
+private enum ClipboardImageWrite: Sendable { case exact, fail, annotate, literalize }
+
+private struct ClipboardImageWriter: DocumentDataWriting {
+  let mode: ClipboardImageWrite
+
+  func write(_ data: Data, to url: URL) throws {
+    if mode == .fail { throw CocoaError(.fileWriteNoPermission) }
+    var output = data
+    if mode == .annotate { output.append(Data("\n附注\n".utf8)) }
+    if mode == .literalize {
+      let bom = Data([0xEF, 0xBB, 0xBF])
+      let prefix = data.starts(with: bom) ? bom : Data()
+      output = prefix + Data("```\n".utf8) + data.dropFirst(prefix.count) + Data("```\n".utf8)
+    }
+    try AtomicDocumentDataWriter().write(output, to: url)
   }
 }
 

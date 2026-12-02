@@ -222,6 +222,35 @@ final class LocalImageStoreTests: XCTestCase {
     }
   }
 
+  func testCrossDirectorySaveClaimsRequireTheSavingDocumentsGrant() throws {
+    let scratch = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = scratch.appendingPathComponent("A")
+    let b = scratch.appendingPathComponent("B")
+    for directory in [a, b] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let session = try LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+      .begin(documentID: "A")
+    let source = try LocalImageSession.bitmapImportSource(png)
+    let asset = try session.importSource(
+      source, documentURL: a.appendingPathComponent("Note.md"), authorizedDirectory: a,
+      importIntent: nil, rollbackPublicationOnRejection: true)
+    let owners = ["../A/\(asset.markdownURI)"]
+    let destination = b.appendingPathComponent("Other.md")
+    XCTAssertTrue(
+      LocalImageSession.reservePublicationsForSave(
+        ownerURIs: owners, documentURL: destination, documentDirectory: b
+      ).isEmpty)
+    let allowed = LocalImageSession.reservePublicationsForSave(
+      ownerURIs: owners, documentURL: destination, documentDirectory: scratch)
+    XCTAssertEqual(allowed.count, 1)
+    try session.discardUninsertedImage(assetID: asset.id, authorizedDirectory: a)
+    XCTAssertEqual(try Data(contentsOf: asset.storageURL), png)
+    LocalImageSession.finishSavePublications(allowed, committed: false)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: asset.storageURL.path))
+  }
+
   func testRejectsUnsupportedOrMismatchedBytesWithoutCreatingAnAsset() throws {
     let scratch = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }

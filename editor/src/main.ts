@@ -20,6 +20,7 @@ import {
   type RuntimeChangeKind,
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
+import { confirmedSavedImageOwners } from "./source-authority";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
 import { sameSearchResult } from "./visual-search";
@@ -52,6 +53,7 @@ declare global {
       captureClipboardImageTarget(token: string, documentID: string, revision: number, anchor: number, head: number): boolean;
       isClipboardImageTargetCurrent(token: string): boolean;
       finishClipboardImageTarget(token: string): boolean;
+      confirmedSavedImageOwners(raw: string): string[] | undefined;
     };
     darterSidebar: { receive(serialized: string): void };
     webkit?: {
@@ -1012,6 +1014,7 @@ function recordRuntimeChange(
 }
 
 window.darter = {
+  confirmedSavedImageOwners,
   prepareMenuCompositionCancellation: () => runtime?.prepareMenuCompositionCancellation() ?? false,
   captureClipboardImageTarget(token, documentID, revision, anchor, head) {
     const position = clipboardImagePosition(true);

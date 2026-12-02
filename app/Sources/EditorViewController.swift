@@ -261,6 +261,30 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     requestSnapshot(forSaveAs: true, completion: completion)
   }
 
+  func readSavedImageOwners(in raw: String, completion: @escaping ([String]?) -> Void) {
+    guard let webView else {
+      completion(nil)
+      return
+    }
+    var pending: (([String]?) -> Void)? = completion
+    let finish: ([String]?) -> Void = { owners in
+      let callback = pending
+      pending = nil
+      callback?(owners)
+    }
+    webView.callAsyncJavaScript(
+      "return window.darter?.confirmedSavedImageOwners(raw) ?? null",
+      arguments: ["raw": raw], in: nil, in: .page
+    ) { result in
+      finish((try? result.get()) as? [String])
+    }
+    let timeout = requestTimeout
+    Task { @MainActor in
+      try? await Task.sleep(for: timeout)
+      finish(nil)
+    }
+  }
+
   func requestSaveAsImageSnapshot(
     ownership: BridgeImageOwnershipProof, rewrites: [BridgeImageRewrite],
     completion: @escaping (Result<BridgeSnapshot, Error>) -> Void
