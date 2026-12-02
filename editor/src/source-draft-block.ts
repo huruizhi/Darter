@@ -10,7 +10,7 @@ import { DEFAULT_TABLE_SIZE, validTableSize, type TableSize } from "./table-comm
 type DraftBlock = { text: string; caret: number; matches: (node: PMNode) => boolean };
 
 function planDraftBlock(
-  raw: string, selection: DirectedSelection, create: (eol: string) => DraftBlock,
+  raw: string, selection: DirectedSelection, kind: "code_block" | "table", create: (eol: string) => DraftBlock,
 ): { raw: string; caret: number } | undefined {
   if (!isWellFormed(raw) || /\r(?!\n)/.test(raw)) return;
   try {
@@ -29,12 +29,16 @@ function planDraftBlock(
     const touchesCode = tokens.some(token => {
       if ((token.type !== "fence" && token.type !== "code_block") || !token.map) return false;
       const [startLine, nextLine] = token.map;
+      const start = Math.max(bomEnd, lines[startLine].start);
       const end = lines[nextLine - 1].contentEnd;
-      // A top-level fence needs a distinct, parser-confirmed closing line.
+      // A closed fence needs a distinct, parser-confirmed closing line.
       // A lone opening marker can also match the closing line's spelling.
-      const outsideClosedFence = empty && from === end && token.type === "fence" &&
-        token.level === 0 && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
-      return !outsideClosedFence && touches(lines[startLine].start, end);
+      const closedFence = token.type === "fence" && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
+      const outsideClosedFence = closedFence && empty && from === end && token.level === 0;
+      // A table can follow the selection's last block when the whole fence
+      // lies inside the selection and neither endpoint is inside the fence.
+      const crossesClosedFence = kind === "table" && closedFence && from <= start && end < to;
+      return !outsideClosedFence && !crossesClosedFence && touches(start, end);
     });
     if (touchesCode ||
         references.some(ref => touches(lines[ref.startLine].start, lines[ref.endLine - 1].contentEnd))) return;
@@ -78,7 +82,7 @@ function planDraftBlock(
     const inserted = after.ranges[insertedIndex];
     const start = at + prefix.length;
     if (after.issues.length || after.ranges.length !== before.ranges.length + 1 ||
-        !inserted || inserted.start !== start || inserted.end !== start + block.text.length) return;
+        inserted?.kind !== kind || inserted.start !== start || inserted.end !== start + block.text.length) return;
     const node = after.doc.nodeAt(inserted.pos);
     if (!node || !block.matches(node)) return;
     const unchanged = before.ranges.every((range, index) => {
@@ -93,10 +97,10 @@ function planDraftBlock(
 }
 
 export function planDraftCodeBlock(raw: string, selection: DirectedSelection) {
-  return planDraftBlock(raw, selection, eol => ({
+  return planDraftBlock(raw, selection, "code_block", eol => ({
     text: ["```", "", "```"].join(eol),
     caret: 3 + eol.length,
-    matches: node => node.type.name === "code_block" && node.content.size === 0,
+    matches: node => node.content.size === 0,
   }));
 }
 
@@ -104,14 +108,13 @@ export function planDraftTable(
   raw: string, selection: DirectedSelection, size: TableSize = DEFAULT_TABLE_SIZE,
 ) {
   if (!validTableSize(size)) return;
-  return planDraftBlock(raw, selection, eol => {
+  return planDraftBlock(raw, selection, "table", eol => {
     const blank = "|" + "  |".repeat(size.columns);
     const delimiter = "|" + " --- |".repeat(size.columns);
     return {
       text: [blank, delimiter, ...Array<string>(size.rows - 1).fill(blank)].join(eol),
       caret: 2,
       matches: node => {
-        if (node.type.name !== "table") return false;
         const head = node.firstChild;
         const body = node.maybeChild(1);
         return head?.firstChild?.childCount === size.columns && (body?.childCount ?? 0) === size.rows - 1 &&

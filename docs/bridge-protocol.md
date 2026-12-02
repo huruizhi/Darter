@@ -1,15 +1,17 @@
 # Editor Bridge Protocol v1
 
-Darter 只使用这一条 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器。原生层拥有文件、窗口、保存和关闭决策；编辑器拥有文档模型、selection、history 与 composition。Bridge 不访问网络。
+Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器。原生层拥有文件、窗口、保存和关闭决策。编辑器拥有文档模型、selection、history 与 composition。Bridge 不访问网络。
 
 ## 传输与公共字段
 
 - Swift 通过 `window.darter.receive(serializedJSON)` 发送命令。
 - 编辑器通过 `window.webkit.messageHandlers.darter.postMessage(serializedJSON)` 发送事件。
-- 所有消息均为 UTF-8 JSON 字符串，且必须包含 `protocolVersion: 1` 和 `type`。
+- v1 命令与事件均为 UTF-8 JSON 字符串，且必须包含 `protocolVersion: 1` 和 `type`。
 - 每个 Native → Editor 命令必须带非空 `requestID`；同一编辑器会话内不得复用。
 - 文档相关命令携带非空 `documentID` 和非负、JavaScript safe integer `revision`。
 - 正文只出现在 `loadDocument.text`、`snapshotReady.text` 与 `markSaved.text`，必须作为 JSON string 原样传输。
+
+原生使用 `WKScriptMessageHandlerWithReply` 复核三种确认。确认消息只接受来自 `darter-editor://app` 主框架的 ID 字符串，回复是布尔值。`darterSourceLink` 对应源码链接面板的加载请求，`darterSourceTable` 对应打开源码表格面板的命令，`darterFormulaCopy` 对应公式另存时采用已写副本的请求。正文、修订和草稿状态仍通过 v1 命令与事件同步。
 
 ## Revision 不变量
 
@@ -80,7 +82,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码内部、保护范围和无法确认的边界拒绝动作。解析器确认闭合的顶层围栏允许在闭合行右端的折叠光标处向后插入，包括文件没有末尾换行的情况。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
 
-源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。命令按草稿版本和有向选区打开尺寸面板，使用现有尺寸限制，总行数含表头。确认时通过 `darterSourceTable` 回复检查本次命令的 request ID、加载代次、修订、原窗口和写权限。应用前再次核对草稿、模式、有向选区和面板焦点。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
+源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。选区完整跨过已确认闭合的围栏时，从最后触及的块核对落点。命令按草稿版本和有向选区打开尺寸面板，使用现有尺寸限制，总行数含表头。面板打开期间暂停草稿撤销和重做，也拒绝此前已派发的历史命令。确认时通过 `darterSourceTable` 回复检查本次命令的 request ID、加载代次、修订、原窗口和写权限。应用前再次核对草稿、模式、有向选区和面板焦点。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
 
 源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码 ⌘K、⌥⌘C 和 ⌥⌘T 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 

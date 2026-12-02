@@ -164,6 +164,7 @@ export interface EditorRuntime {
   }>;
   readonly composing: boolean;
   readonly auxiliaryInputFocused: boolean;
+  readonly sourceTableDialogOpen: boolean;
   readonly blockSourceOpen: boolean;
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
@@ -1090,6 +1091,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private tableDialog?: () => void;
+
+  get sourceTableDialogOpen(): boolean { return this.mode === "source" && this.tableDialog !== undefined; }
 
   requestSourceTable(authorize: () => Promise<boolean>): boolean {
     const proof = this.sourceDraftBlockProofs.get("insertTable");
@@ -2102,6 +2105,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   cancelSourceDraft(): boolean { return false; }
   snapshotText(): SourceNavigationResult<string> { return { ok: true, value: this.text }; }
   get auxiliaryInputFocused(): boolean { return false; }
+  get sourceTableDialogOpen(): boolean { return false; }
   prepareMenuCompositionCancellation(): boolean { return false; }
   whenCompositionStable(): Promise<boolean> { return Promise.resolve(true); }
   getSourceSelection(raw: string): SourceNavigationResult<DirectedSelection> {

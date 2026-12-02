@@ -407,7 +407,7 @@ function availableEditorCommands({
   if (auxiliaryFocus(current) && !sourceLinkOwnsFocus) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
   if (current.sourcePreviewOpen) commands.push("sourceMode");
-  if (sourceLinkOwnsFocus) return commands;
+  if (sourceLinkOwnsFocus || current.sourceTableDialogOpen) return commands;
   if (status.canUndo) commands.push("undo");
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
@@ -1149,10 +1149,9 @@ window.darter = {
           try {
             const before = runtime?.getText();
             const historyCommand = command.command === "undo" || command.command === "redo";
-            const documentCommandBlocked = runtime?.composing || runtime?.auxiliaryInputFocused ||
-              searchPanel.ownsFocus || searchPanel.isInputComposing || panel.ownsInputFocus || panel.isInputComposing ||
-              !!activeLinkEditor && (composingLinkEditors.has(activeLinkEditor) ||
-                activeLinkEditor.contains(document.activeElement));
+            const documentCommandBlocked = runtime && (
+              runtime.sourceTableDialogOpen || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)
+            );
             postToNative(session.executeCommand(command, () => {
               if (!historyCommand) {
                 if (isSourceDraftInsertion(command.command) &&

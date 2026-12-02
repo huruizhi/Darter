@@ -2639,8 +2639,18 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeSourceTableMenuKeepsDraftHistoryAndSavedBytes() async throws {
+    try await exerciseSourceTableAcrossFence(useShortcut: false)
+  }
+
+  @MainActor
+  func testNativeSourceTableShortcutKeepsDraftHistoryAndSavedBytes() async throws {
+    try await exerciseSourceTableAcrossFence(useShortcut: true)
+  }
+
+  @MainActor
+  private func exerciseSourceTableAcrossFence(useShortcut: Bool) async throws {
     let type = "net.daringfireball.markdown"
-    let raw = "甲段\n\n乙段\r\n\r\n__尾部__  \n"
+    let raw = "甲段\n\n````swift\r\n原有代码  \n````\r\n\r\n乙段\r\n\r\n__尾部__  \n"
     let bom = Data([0xEF, 0xBB, 0xBF])
     let original = bom + Data(raw.utf8)
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
@@ -2659,29 +2669,44 @@ final class EditorWebViewTests: XCTestCase {
     let menus = EditorCommandMenus()
     let mainMenu = NSMenu()
     menus.install(in: mainMenu, editMenu: NSMenu())
-    let tableMenu = try XCTUnwrap(
-      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let insertMenu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let tableMenu = try XCTUnwrap(insertMenu.item(withTitle: "表格")?.submenu)
     let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
     let action = try XCTUnwrap(table.action)
     let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
     _ = try await web.evaluateJavaScript(
       """
-      document.querySelector('.editor-mode-split').click();
+      document.querySelector('.editor-mode-\(useShortcut ? "source" : "split")').click();
       const area = document.querySelector('textarea#editor');
       area.focus();
-      area.setSelectionRange(area.value.indexOf('甲'), area.value.indexOf('乙') + 1, 'backward');
+      area.setSelectionRange(area.value.indexOf('甲'), area.value.indexOf('乙') + 1,
+        '\(useShortcut ? "forward" : "backward")');
       """)
     let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
     let before = try await web.evaluateJavaScript(selection)
+    await refreshMenu(insertMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.canPerformEditorCommand(.insertCodeBlock))
     await refreshMenu(tableMenu, using: menus, in: controller)
-    guard controller.validateUserInterfaceItem(table) else {
-      return XCTFail("活动分栏源码的插入表格菜单应启用")
-    }
+    let tableEnabled = controller.validateUserInterfaceItem(table)
+    XCTAssertTrue(tableEnabled, "跨过闭合围栏到普通段落后应启用插入表格")
     for command in tableMenu.items.dropFirst() where !command.isSeparatorItem {
       XCTAssertFalse(controller.validateUserInterfaceItem(command), command.title)
     }
-    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table))
-    _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+    if useShortcut {
+      let shortcut = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+          windowNumber: 0, context: nil, characters: "†", charactersIgnoringModifiers: "t",
+          isARepeat: false, keyCode: 17))
+      XCTAssertTrue(web.performKeyEquivalent(with: shortcut))
+    } else {
+      guard tableEnabled else { return }
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: table))
+    }
+    let opened = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") {
+      $0 as? Bool == true
+    }
+    guard opened as? Bool == true else { return }
     let size = try await web.evaluateJavaScript(
       "Array.from(\(dialog).querySelectorAll('input[type=number]'), field => field.value)")
     XCTAssertEqual(size as? [String], ["2", "2"])
@@ -2692,13 +2717,6 @@ final class EditorWebViewTests: XCTestCase {
     _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
       $0 as? String == draft
     }
-    _ = try await waitForJavaScriptValue(
-      in: web, script: "!!document.querySelector('.source-split-preview table td')"
-    ) { $0 as? Bool == true }
-    let dimensions = try await web.evaluateJavaScript(
-      "Array.from(document.querySelector('.source-split-preview table').rows, row => row.cells.length)"
-    )
-    XCTAssertEqual(dimensions as? [Int], [2, 2])
     let firstCell = try await web.evaluateJavaScript(
       """
       document.activeElement === area && area.selectionStart === area.value.indexOf('|') + 2 &&
@@ -2728,12 +2746,19 @@ final class EditorWebViewTests: XCTestCase {
     let typed = try await web.evaluateJavaScript(
       "document.activeElement === area && document.execCommand('insertText', false, '续写')")
     XCTAssertEqual(typed as? Bool, true)
+    if useShortcut {
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
+    }
     let expected = inserted.replacingOccurrences(
       of: block,
       with: block.replacingOccurrences(of: "|  |  |\r\n| ---", with: "| 续写 |  |\r\n| ---"))
     _ = try await waitForJavaScriptValue(
       in: web, script: "document.querySelector('.source-split-preview table th')?.textContent"
     ) { $0 as? String == "续写" }
+    let dimensions = try await web.evaluateJavaScript(
+      "Array.from(document.querySelector('.source-split-preview table').rows, row => row.cells.length)"
+    )
+    XCTAssertEqual(dimensions as? [Int], [2, 2])
     XCTAssertEqual(document.bridgeRevision, 0)
     try await applySourceDraft(in: web)
     let committed = try await requestSnapshot(from: controller)
@@ -2753,6 +2778,161 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), expectedBytes)
     reopened.close()
+  }
+
+  @MainActor
+  func testNativeSourceTablePanelBlocksUndoFromStaleMenuState() async throws {
+    try await exerciseSourceTableModalHistory(.undo)
+  }
+
+  @MainActor
+  func testNativeSourceTablePanelBlocksRedoFromStaleMenuState() async throws {
+    try await exerciseSourceTableModalHistory(.redo)
+  }
+
+  @MainActor
+  private func exerciseSourceTableModalHistory(_ history: BridgeEditorCommand) async throws {
+    let initial = "正文"
+    let first = "新增正文"
+    let second = "再次新增正文"
+    let (document, controller, web) = try await loadedEditor(initialText: initial)
+    defer { document.close() }
+    try await enterSourceMode(in: web)
+    let mainMenu = NSMenu()
+    let editMenu = NSMenu(title: "编辑")
+    let undo = editMenu.addItem(
+      withTitle: "撤销", action: #selector(EditorViewController.inkoraUndo(_:)), keyEquivalent: "z")
+    let redo = editMenu.addItem(
+      withTitle: "重做", action: #selector(EditorViewController.inkoraRedo(_:)), keyEquivalent: "Z")
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: editMenu)
+    let tableMenu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let table = try XCTUnwrap(tableMenu.item(withTitle: "插入表格…"))
+    let target = history == .undo ? undo : redo
+    let targetAction = try XCTUnwrap(target.action)
+    let dialog = "document.querySelector('.inkora-table-size-dialog[open]')"
+
+    try await replaceSourceDraft(in: web, with: first)
+    try await replaceSourceDraft(in: web, with: second)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == first
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      const area = document.querySelector('textarea#editor');
+      area.focus();
+      area.setSelectionRange(1, 3, 'backward');
+      const receiveHistory = darter.receive;
+      let heldHistory;
+      darter.receive = serialized => {
+        const command = JSON.parse(serialized);
+        if (command.type === 'executeCommand' && command.command === '\(history.rawValue)') {
+          heldHistory = serialized;
+        } else receiveHistory(serialized);
+      };
+      true;
+      """)
+    let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
+    let origin = try await web.evaluateJavaScript(selection)
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(undo))
+    XCTAssertTrue(controller.validateUserInterfaceItem(redo))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(table.action), to: controller, from: table))
+    let panelOwnsFocus =
+      "\(dialog)?.contains(document.activeElement) && document.activeElement.name === 'columns'"
+    _ = try await waitForJavaScriptValue(in: web, script: panelOwnsFocus) { $0 as? Bool == true }
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(undo), "尺寸输入框持焦时撤销应禁用")
+    XCTAssertFalse(controller.validateUserInterfaceItem(redo), "尺寸输入框持焦时重做应禁用")
+    // Simulate an old availability observation arriving after the panel opened.
+    // The native action sends a real command that is held at the production WK boundary.
+    let staleState: [String: Any] = [
+      "protocolVersion": 1, "type": "commandsChanged", "documentID": document.bridgeDocumentID,
+      "revision": document.bridgeRevision, "availableCommands": ["undo", "redo"],
+      "readingWidth": 900, "viewMode": "source",
+    ]
+    let event = try JSONSerialization.data(withJSONObject: staleState)
+    let literal = try JSONEncoder().encode(String(decoding: event, as: UTF8.self))
+    _ = try await web.evaluateJavaScript(
+      """
+      window.webkit.messageHandlers.darter.postMessage(\(String(decoding: literal, as: UTF8.self)));
+      true;
+      """)
+    try await waitForEditorCommand(history, enabled: true, in: controller)
+    XCTAssertTrue(NSApplication.shared.sendAction(targetAction, to: controller, from: target))
+    _ = try await waitForJavaScriptValue(in: web, script: "typeof heldHistory === 'string'") {
+      $0 as? Bool == true
+    }
+    _ = try await web.evaluateJavaScript(
+      "darter.receive = receiveHistory; receiveHistory(heldHistory)")
+    await refreshMenu(tableMenu, using: menus, in: controller)
+    let unchanged = try await web.evaluateJavaScript(editorTextScript)
+    XCTAssertEqual(unchanged as? String, first, "在途命令不得改动背景草稿")
+    let unchangedSelection = try await web.evaluateJavaScript(selection)
+    XCTAssertEqual(unchangedSelection as? NSArray, origin as? NSArray)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(document.text, initial)
+    let remainedFocused = try await web.evaluateJavaScript(panelOwnsFocus)
+    guard remainedFocused as? Bool == true else { return XCTFail("拒绝后原尺寸面板应仍持焦") }
+
+    _ = try await web.evaluateJavaScript("\(dialog).querySelector('button[type=button]').click()")
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(redo.action), to: controller, from: redo))
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == second
+    }
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(undo.action), to: controller, from: undo))
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == first
+    }
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(undo.action), to: controller, from: undo))
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == initial
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
+    try await waitForEditorCommand(.undo, enabled: false, in: controller)
+  }
+
+  @MainActor
+  func testNativeSourceTableMenuRejectsUnprovedBlockTargets() async throws {
+    let fenced = "甲段\n\n```swift\n原有代码\n```\n\n乙段"
+    let protected = fenced.replacingOccurrences(of: "乙段", with: "<!-- 受保护 -->\n\n乙段")
+    let cases = [
+      (fenced, "area.value.indexOf('原有代码') + 1", "area.value.indexOf('乙段') + 1"),
+      (fenced, "0", "area.value.indexOf('原有代码') + 1"),
+      (protected, "0", "area.value.indexOf('乙段') + 1"),
+      ("甲段\n\n```swift\n未闭合\n", "0", "area.value.length"),
+    ]
+    for (raw, from, to) in cases {
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      defer { document.close() }
+      try await enterSourceMode(in: web)
+      _ = try await web.evaluateJavaScript(
+        """
+        const area = document.querySelector('textarea#editor');
+        area.focus();
+        area.setSelectionRange(\(from), \(to), 'forward');
+        """)
+      await withCheckedContinuation { done in
+        controller.refreshEditorCommands(verifySourceTable: true) { done.resume() }
+      }
+      XCTAssertFalse(controller.canPerformEditorCommand(.insertTable), "\(from) → \(to)")
+      controller.performEditorCommand(.insertTable)
+      let panel = try await web.evaluateJavaScript(
+        "!!document.querySelector('.inkora-table-size-dialog[open]')")
+      XCTAssertEqual(panel as? Bool, false)
+      let draft = try await web.evaluateJavaScript(editorTextScript)
+      XCTAssertEqual(draft as? String, raw)
+      XCTAssertEqual(document.bridgeRevision, 0)
+    }
   }
 
   @MainActor
