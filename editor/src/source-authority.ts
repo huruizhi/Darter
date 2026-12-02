@@ -2441,7 +2441,11 @@ export class SourceAuthoritySession {
     const { selection } = this.state;
     if (parsed.issues.length || !this.hasClipboardImagePosition() || !this.hasExactVisualSelection()) return false;
     const node = schema.nodes.image.create({ href: value.uri, alt: value.alt, title: value.title });
-    return parsed.doc.eq(this.state.tr.replaceSelectionWith(node).doc);
+    const parsedImage = parsed.doc.nodeAt(selection.from);
+    if (parsedImage?.type !== schema.nodes.image) return false;
+    // Source delimiters decide whether the image inherits a mark. Compare
+    // the whole projection against replacing just the selected inline span.
+    return parsed.doc.eq(this.state.tr.replaceSelectionWith(node.mark(parsedImage.marks), false).doc);
   }
 
   insertImage(value: ManagedImageInsertion, requireClipboardProof = false): boolean {

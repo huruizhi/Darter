@@ -1262,7 +1262,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           documentID: session.documentID, sessionID: session.sessionID,
           documentEpoch: operation.epoch,
           revision: operation.state.revision, selectionAnchor: anchor, selectionHead: head,
-          recoveryState: .requiresConfirmation))
+          recoveryState: .requiresConfirmation), rollbackPublicationOnRejection: true)
       let capability: DocumentAssetCapability
       do {
         capability = try register(asset)
@@ -1657,6 +1657,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         assetBroker.discardProvisional(tokens: [capability.token])
         throw LocalImageError.unauthorizedDirectory
       }
+      LocalImageSession.retainSharedPublication(at: imageURL)
       return PreparedImageDescriptor(
         descriptor: BridgeImageDescriptor(
           href: href, status: .ready, displayURL: capability.url.absoluteString,
@@ -1750,9 +1751,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let localOwners = LocalImageMigrationCoordinator.localImageURIs(in: ownership.imageURIs)
-    let hasDraftOwner = ownership.imageURIs.contains {
-      $0.lowercased().hasPrefix("darter-draft:")
-    }
+    let hasDraftOwner = ownership.imageURIs.contains(where: LocalImageAsset.isDraftURI)
     if localOwners.isEmpty && !hasDraftOwner {
       completion(.success(nil))
       return
@@ -1760,23 +1759,18 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let session: LocalImageSession
     do {
       session = try document.localImages()
+      if hasDraftOwner { try session.requireConfirmedDraftImages(in: ownership.imageURIs) }
     } catch {
       completion(.failure(error))
       return
     }
-    let owners = Set(ownership.imageURIs)
     let ownershipEpoch = documentEpoch
-    let hasDrafts = session.assets.contains {
-      ($0.state == .draft || $0.state == .awaitingMarkdown)
-        && $0.insertion == .accepted
-        && owners.contains($0.markdownURI)
-    }
     let needsMigration =
       (document.fileURL.map {
         $0.standardizedFileURL != targetURL.standardizedFileURL
       } ?? false)
       && !localOwners.isEmpty
-    guard hasDrafts || needsMigration else {
+    guard hasDraftOwner || needsMigration else {
       completion(.success(nil))
       return
     }

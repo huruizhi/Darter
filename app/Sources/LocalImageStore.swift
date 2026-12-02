@@ -31,6 +31,8 @@ enum LocalImageError: LocalizedError, Equatable {
 }
 
 struct LocalImageAsset: Codable, Equatable {
+  static func isDraftURI(_ uri: String) -> Bool { uri.lowercased().hasPrefix("darter-draft:") }
+
   enum Ownership: String, Codable { case session, operation, none }
   enum State: String, Codable { case draft, awaitingMarkdown, published, reused }
   enum Insertion: String, Codable { case pending, accepted }
@@ -185,6 +187,7 @@ final class LocalImageSession {
   }
 
   static let maximumBytes = 25 * 1024 * 1024
+  private static let provisionalPublications = ProvisionalImagePublications()
   private let root: URL
   private let directory: URL
   private let manifestURL: URL
@@ -254,6 +257,11 @@ final class LocalImageSession {
     }
   }
 
+  deinit {
+    // A remaining manifest can recover the owner in a different session.
+    for asset in assets { Self.provisionalPublications.retainOwner(asset.id) }
+  }
+
   @discardableResult
   func importFile(
     from sourceURL: URL,
@@ -317,7 +325,8 @@ final class LocalImageSession {
     _ source: ImportSource,
     documentURL: URL?,
     authorizedDirectory: URL?,
-    importIntent: LocalImageAsset.ImportIntent?
+    importIntent: LocalImageAsset.ImportIntent?,
+    rollbackPublicationOnRejection: Bool = false
   ) throws -> LocalImageAsset {
     let (data, image) = (source.data, source.image)
     let requestedName = Self.safeFilename(
@@ -376,6 +385,15 @@ final class LocalImageSession {
       }
       assets.append(asset)
       try persist()
+      if asset.state == .reused {
+        if rollbackPublicationOnRejection {
+          Self.provisionalPublications.addPendingOwner(asset)
+        } else {
+          Self.retainSharedPublication(at: asset.storageURL)
+        }
+      } else if asset.state == .published && rollbackPublicationOnRejection {
+        Self.provisionalPublications.begin(asset)
+      }
     } catch {
       if assets.last?.id == id { assets.removeLast() }
       if ownsNewFile { try Self.removeVerifiedFile(asset) }
@@ -395,7 +413,9 @@ final class LocalImageSession {
     let sharesStorage = assets.contains {
       $0.id != assetID && $0.storageURL.standardizedFileURL == asset.storageURL.standardizedFileURL
     }
-    let removesFile = !sharesStorage && asset.ownership != .none
+    let ownsDraftFile = asset.state == .draft && asset.ownership == .session
+    let canRemove = { ownsDraftFile || Self.provisionalPublications.canRemove(asset) }
+    let removesFile = !sharesStorage && canRemove()
     if removesFile {
       guard let root,
         asset.storageURL.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"),
@@ -408,17 +428,24 @@ final class LocalImageSession {
       throw error
     }
     if removesFile {
-      do { try Self.removeVerifiedFile(asset) } catch {
+      do { try Self.removeVerifiedFile(asset, ifOwned: canRemove) } catch {
         assets.insert(asset, at: index)
         try persist()
         throw error
       }
     }
+    Self.provisionalPublications.discardOwner(assetID)
   }
 
-  private static func removeVerifiedFile(_ asset: LocalImageAsset) throws {
+  static func retainSharedPublication(at url: URL) {
+    provisionalPublications.retainShared(at: url)
+  }
+
+  private static func removeVerifiedFile(_ asset: LocalImageAsset, ifOwned: () -> Bool = { true })
+    throws
+  {
     guard FileManager.default.fileExists(atPath: asset.storageURL.path),
-      let bytes = try? readRegularFile(asset.storageURL), sha256(bytes) == asset.sha256
+      let bytes = try? readRegularFile(asset.storageURL), sha256(bytes) == asset.sha256, ifOwned()
     else { return }
     try FileManager.default.removeItem(at: asset.storageURL)
   }
@@ -428,7 +455,18 @@ final class LocalImageSession {
       throw LocalImageError.corruptManifest
     }
     assets[index].insertion = .accepted
+    Self.provisionalPublications.retainOwner(assetID)
     try persist()
+  }
+
+  func requireConfirmedDraftImages(in owners: [String]) throws {
+    let confirmed = Set(
+      assets.filter {
+        ($0.state == .draft || $0.state == .awaitingMarkdown) && $0.insertion == .accepted
+      }.map(\.markdownURI))
+    guard owners.allSatisfy({ !LocalImageAsset.isDraftURI($0) || confirmed.contains($0) }) else {
+      throw LocalImageError.unresolvedMarkdownOwner
+    }
   }
 
   func requireInsertionConfirmation(assetID: UUID) throws {
@@ -579,6 +617,7 @@ final class LocalImageSession {
       if FileManager.default.fileExists(atPath: item.targetURL.path) {
         let existing = try Self.readRegularFile(item.targetURL)
         guard Self.sha256(existing) == item.sha256 else { throw LocalImageError.targetConflict }
+        Self.retainSharedPublication(at: item.targetURL)
       } else {
         try Self.atomicWrite(bytes, to: item.targetURL)
       }
@@ -825,5 +864,65 @@ final class LocalImageSession {
         String(format: "%%%02X", byte)
       }
     }.joined()
+  }
+}
+
+// Only files created by a live, rollback-capable import are registered. A
+// different session can durably reuse one and retire its own manifest before
+// the publishing session receives its reply. Keep that evidence with the
+// publication, keyed to the file itself rather than a path spelling.
+private final class ProvisionalImagePublications: @unchecked Sendable {
+  private struct FileIdentity: Hashable {
+    let device: dev_t
+    let inode: ino_t
+    let bornSeconds: Int
+    let bornNanoseconds: Int
+
+    init?(_ url: URL) {
+      var info = stat()
+      guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+      device = info.st_dev
+      inode = info.st_ino
+      bornSeconds = info.st_birthtimespec.tv_sec
+      bornNanoseconds = info.st_birthtimespec.tv_nsec
+    }
+  }
+
+  private let lock = NSLock()
+  private var owners: [FileIdentity: Set<UUID>] = [:]
+
+  func begin(_ asset: LocalImageAsset) {
+    guard let file = FileIdentity(asset.storageURL) else { return }
+    lock.withLock { owners[file] = [asset.id] }
+  }
+
+  func addPendingOwner(_ asset: LocalImageAsset) {
+    guard let file = FileIdentity(asset.storageURL) else { return }
+    lock.withLock { _ = owners[file]?.insert(asset.id) }
+  }
+
+  func retainShared(at url: URL) {
+    guard let file = FileIdentity(url) else { return }
+    lock.withLock { _ = owners.removeValue(forKey: file) }
+  }
+
+  func canRemove(_ asset: LocalImageAsset) -> Bool {
+    guard let file = FileIdentity(asset.storageURL) else { return false }
+    return lock.withLock { owners[file] == [asset.id] }
+  }
+
+  func retainOwner(_ id: UUID) {
+    lock.withLock {
+      guard let file = owners.first(where: { $0.value.contains(id) })?.key else { return }
+      owners.removeValue(forKey: file)
+    }
+  }
+
+  func discardOwner(_ id: UUID) {
+    lock.withLock {
+      guard let file = owners.first(where: { $0.value.contains(id) })?.key else { return }
+      owners[file]?.remove(id)
+      if owners[file]?.isEmpty == true { owners.removeValue(forKey: file) }
+    }
   }
 }

@@ -21,11 +21,11 @@ INK-M1-055 将图片接入正式 source-authoritative 编辑器与 `NSDocument` 
 
 PNG、JPEG、GIF、WebP 使用 ImageIO 做真实解码检查，保留源字节；剪贴板像素是唯一编码为系统 PNG 的路径。SVG/HTML 和其他格式不进入可执行预览。
 
-剪贴板导入在打开文件或目录面板前固定加载代次、可写状态、当前原文、位置依据、有向选区和焦点。面板返回后重新验证。Web 执行图片原文事务前还会向原生确认窗口、加载代次及权限，使用单次绑定核对实时投影。失效时清除本次操作新写的、未被引用的资源，共享及复用的文件保留。
+剪贴板导入在打开文件或目录面板前固定加载代次、可写状态、当前原文、位置依据、有向选区和焦点。面板返回后重新验证。Web 执行图片原文事务前还会向原生确认窗口、加载代次及权限，使用单次绑定核对实时投影。原文中的行内定界符决定插入图片的标记，插入前验证其余投影与原文一致。失效时按文件身份清理本次新写的资源。另一份文档复用该资源后，成功确认会保留原文件，所有在途的剪贴板请求均被拒绝时由最后一个请求清理资源。
 
 ## 故障与恢复
 
-导入先以 `pending` 和完整 source identity 持久化，Bridge 确认后才记为 `accepted`；`accepted` 只由当前编辑器 accepted 语义投影的 canonical owner proof 判定，代码、普通正文与链接中的 URI 不计。进程中断时，启动协调器提供恢复、稍后和明确放弃；有可信正文时恢复同一草稿，没有正文时只打开空白图片草稿。作者在常驻 banner 明确确认后，系统重新捕获当前 document/epoch/revision/directed selection，走真实图片事务并持久化包含相同 document/revision/raw owner proof 的 snapshot，最后才记 `handedOff/accepted`。旧 intent 保留用于审计，不重绑或自动重投。首存资源发布后、Markdown 提交前的状态为 `awaitingMarkdown`：manifest 仍保留 draft owner，草稿源和已发布孤儿都保留，重试相同目标复用，改目标则产生新的路径事务。
+导入先以 `pending` 和完整 source identity 持久化，Bridge 确认后才记为 `accepted`；`accepted` 只由当前编辑器 accepted 语义投影的 canonical owner proof 判定，代码、普通正文与链接中的 URI 不计。首存发现待确认或未知的草稿图片时拒绝写入，确认后才可用相对地址保存。进程中断时，启动协调器提供恢复、稍后和明确放弃；有可信正文时恢复同一草稿，没有正文时只打开空白图片草稿。作者在常驻 banner 明确确认后，系统重新捕获当前 document/epoch/revision/directed selection，走真实图片事务并持久化包含相同 document/revision/raw owner proof 的 snapshot，最后才记 `handedOff/accepted`。旧 intent 保留用于审计，不重绑或自动重投。首存资源发布后、Markdown 提交前的状态为 `awaitingMarkdown`：manifest 仍保留 draft owner，草稿源和已发布孤儿都保留，重试相同目标复用，改目标则产生新的路径事务。
 
 Save As 使用 UUID 私有 staging，并把 prepared、published-awaiting-markdown 或 failed-conservative schema 2 journal 写在 Recovery，记录 Markdown SHA、源/目标文档和授权根。启动只读枚举并分别报告历史 journal state 与当前 Markdown/资源 SHA 完整性；非法 schema/path/symlink 保留原记录并拒绝裁决。Markdown 成功后才删除 journal；失败只清本操作 staging，已发布资源保守保留。需要迁移的 URI 只取自编辑器生产 canonical parser 已接受的图片节点：行内、完整、折叠与快捷参考图，以及 CommonMark escape/entity/first-wins/case/whitespace、平衡括号和容器语义均与实际编辑器一致；Native 不再建立第二套 Markdown owner 语法真值。
 

@@ -136,6 +136,59 @@ final class LocalImageStoreTests: XCTestCase {
     XCTAssertEqual(session.assets.map(\.id), [original.id])
   }
 
+  func testImportRollbackKeepsManualFilesAndSameByteReplacements() throws {
+    let scratch = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let session = try LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+      .begin(documentID: "doc", sessionID: UUID())
+    let doc = scratch.appendingPathComponent("Note.md")
+    let source = try LocalImageSession.bitmapImportSource(png, preferredName: "manual.png")
+    let folder = scratch.appendingPathComponent("Note.assets")
+    let file = folder.appendingPathComponent("manual.png")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try png.write(to: file)
+    let reused = try session.importSource(
+      source, documentURL: doc, authorizedDirectory: scratch,
+      importIntent: nil, rollbackPublicationOnRejection: true)
+    XCTAssertEqual(reused.state, .reused)
+    try session.discardUninsertedImage(assetID: reused.id, authorizedDirectory: scratch)
+    XCTAssertEqual(try Data(contentsOf: file), png)
+
+    try FileManager.default.removeItem(at: file)
+    let published = try session.importSource(
+      source, documentURL: doc, authorizedDirectory: scratch,
+      importIntent: nil, rollbackPublicationOnRejection: true)
+    XCTAssertEqual(published.state, .published)
+    try FileManager.default.moveItem(at: file, to: scratch.appendingPathComponent("moved.png"))
+    try png.write(to: file)
+    try session.discardUninsertedImage(assetID: published.id, authorizedDirectory: scratch)
+    XCTAssertEqual(try Data(contentsOf: file), png)
+    XCTAssertTrue(session.assets.isEmpty)
+  }
+
+  func testLastRejectedImportRemovesUnclaimedSharedPublication() throws {
+    let scratch = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let store = LocalImageStore(root: scratch.appendingPathComponent("Recovery"))
+    let a = try store.begin(documentID: "A")
+    let b = try store.begin(documentID: "B")
+    let source = try LocalImageSession.bitmapImportSource(png)
+    let first = try a.importSource(
+      source, documentURL: scratch.appendingPathComponent("Note.md"),
+      authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
+    let second = try b.importSource(
+      source, documentURL: scratch.appendingPathComponent("Note.markdown"),
+      authorizedDirectory: scratch, importIntent: nil, rollbackPublicationOnRejection: true)
+    XCTAssertEqual(second.state, .reused)
+    XCTAssertEqual(first.storageURL, second.storageURL)
+    try a.discardUninsertedImage(assetID: first.id, authorizedDirectory: scratch)
+    XCTAssertEqual(try Data(contentsOf: second.storageURL), png)
+    try b.discardUninsertedImage(assetID: second.id, authorizedDirectory: scratch)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: second.storageURL.path))
+    XCTAssertTrue(a.assets.isEmpty)
+    XCTAssertTrue(b.assets.isEmpty)
+  }
+
   func testRejectsUnsupportedOrMismatchedBytesWithoutCreatingAnAsset() throws {
     let scratch = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }

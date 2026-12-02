@@ -342,13 +342,8 @@ final class InkoraDocument: NSDocument {
   ) throws -> LocalImageSavePlan? {
     let ownership = try snapshot.requireAcceptedImageOwnership()
     let session = try localImages()
-    guard
-      session.assets.contains(where: {
-        ($0.state == .draft || $0.state == .awaitingMarkdown)
-          && $0.insertion == .accepted
-          && ownership.imageURIs.contains($0.markdownURI)
-      })
-    else { return nil }
+    guard ownership.imageURIs.contains(where: LocalImageAsset.isDraftURI) else { return nil }
+    try session.requireConfirmedDraftImages(in: ownership.imageURIs)
     let accessed = authorizedDirectory.startAccessingSecurityScopedResource()
     defer { if accessed { authorizedDirectory.stopAccessingSecurityScopedResource() } }
     let destinations: Set<URL>
@@ -829,6 +824,11 @@ final class InkoraDocument: NSDocument {
   }
 
   private func persist(_ snapshot: BridgeSnapshot, for save: PendingSave) {
+    guard snapshot.imageOwnership?.imageURIs.contains(where: LocalImageAsset.isDraftURI) != true
+    else {
+      finishCurrentSave(LocalImageError.unresolvedMarkdownOwner)
+      return
+    }
     guard save.operation != .saveOperation || save.url == fileURL else {
       finishCurrentSave(DocumentFileState.moved)
       return
