@@ -78,6 +78,12 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
 
+源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。源码 ⌘K 在发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
+
+打开链接面板只转移焦点，面板内鼠标操作保留表单焦点。确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
+
+新建源码链接沿用 Markdown 的协议过滤。显式带 authority 的地址交由标准 URL 解析器校验，其中 HTTP(S)、FTP、WebSocket 和协议相对地址还须有有效主机。校验保留目标原有写法。
+
 「Mermaid 图表」使用 `insertMermaid` 和可选的 `queryState(verifyMermaid: true)`，沿用可视块插入的写权限、焦点、修订和有向 UTF-16 选区校验。焦点在已有代码块或受保护块时拒绝。验证落点后一次提交带 `mermaid` 语言标记的闭合围栏和流程图示例，光标进入新代码块。现有本地渲染器在代码下方显示预览或错误提示，渲染状态独立于文档修订和历史。撤销恢复原文与有向选区。
 
 `queryState` 的可选 `verifyTables` 由表格子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。Web 执行时再核对焦点、组合输入和端点。
@@ -162,7 +168,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 }
 ```
 
-`requestID` 只在响应 `loadDocument`、`queryState` 或 command 时提供；主动状态变化可省略。`queryState` 同 turn 采样当前原文 directed selection，但不增加 revision、dirty 或 history。旧 v1 发送方可省略 selection；图片导入意图必须取得一对完整 selection 后才可持久化。原生层按 `(documentID, revision)` 丢弃错误文档或旧状态。
+`requestID` 只在响应 `loadDocument`、`queryState` 或 command 时提供；主动状态变化可省略。`queryState` 同 turn 采样当前原文或活动源码草稿的有向选区，但不增加 revision、dirty 或 history。原文偏移无法映射时同时省略两个端点。旧 v1 发送方可省略 selection；图片导入意图必须取得一对完整 selection 后才可持久化。原生层按 `(documentID, revision)` 丢弃错误文档或旧状态。
 
 `availableCommands` 是当前模式、组合输入和焦点下可执行的动作。`readingWidth` 为 760 或 900，独立于 `viewMode`。`viewMode` 从编辑器实际状态派生，值为 `visual`、`source` 或 `split`，只读视图省略此字段。原生菜单展开时通过 `queryState` 刷新，执行动作前再次查询并绑定同一 Native 加载代际，Web 执行时再校验。模式、阅读宽度和焦点变化保留正文 revision。
 

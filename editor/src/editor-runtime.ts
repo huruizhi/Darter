@@ -36,6 +36,7 @@ import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
+import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
 import type { Node as PMNode } from "prosemirror-model";
@@ -92,10 +93,16 @@ export interface EditorRuntimeStatus {
 export type EditorMode = "visual" | "source" | "read_only";
 export type RuntimeChangeKind = "document" | "status";
 type SourceDraftSnapshot = { raw: string; selection: RawSelection };
+type TextareaSelection = readonly [start: number, end: number, direction: HTMLTextAreaElement["selectionDirection"]];
 type SourceDraftCommandTarget = SourceDraftSnapshot & {
   draftVersion: number;
   viewMode: "source" | "split";
 };
+
+function sameDraftTarget(left: SourceDraftCommandTarget | undefined, right: SourceDraftCommandTarget): boolean {
+  return left?.draftVersion === right.draftVersion && left.raw === right.raw && left.viewMode === right.viewMode &&
+    left.selection.anchor === right.selection.anchor && left.selection.head === right.selection.head;
+}
 
 export interface LinkEditBinding {
   readonly raw: string;
@@ -111,10 +118,13 @@ export interface LinkEditBinding {
   readonly target: SourceLinkOwner | null;
 }
 
+type SourceLinkConfirmation = (attrs: LinkAttrs) => SourceNavigationResult<{ readonly changed: boolean }>;
+
 export interface EditorRuntimeOptions {
   readonly allowsBlockMathEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding) => void;
+  readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation) => void;
   readonly searchIdentity?: {
     readonly documentID: string;
     readonly epoch: number;
@@ -137,6 +147,7 @@ export interface EditorRuntime {
   analyzeDocument(revision: number): DocumentAnalysis;
   readonly status: EditorRuntimeStatus;
   readonly directedSelection: { selectionAnchor: number; selectionHead: number };
+  queryDirectedSelection?(): { selectionAnchor: number | undefined; selectionHead: number | undefined };
   readonly mode: EditorMode;
   readonly sourceNavigation: boolean;
   readonly sourceReplacement: boolean;
@@ -158,6 +169,9 @@ export interface EditorRuntime {
   toggleSourcePreview(): boolean;
   sourceHorizontalRuleTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   applySourceHorizontalRule?(): boolean;
+  sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
+  sourceLinkBindingVersion?(): number | undefined;
+  requestSourceLink?(): boolean;
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
@@ -207,10 +221,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly sourceDraftPast: SourceDraftSnapshot[] = [];
   private readonly sourceDraftFuture: SourceDraftSnapshot[] = [];
   private sourceDraftVersion = 0;
+  private sourceTextareaSelection?: TextareaSelection;
+  private sourceSelectionRead?: { raw: string; value: string; result: ReturnType<typeof readRawSelection> };
   private sourceRuleProof?: {
     target: SourceDraftCommandTarget;
     plan: ReturnType<typeof planDraftHorizontalRule>;
   };
+  private draftLinkContext?: { raw: string; context: ReturnType<typeof sourceDraftLinkContext> };
+  private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
+  private openingSourceLink = false;
   private textArea: HTMLTextAreaElement | undefined;
   private sourceKernel: TextAreaEditorKernel | undefined;
   private compositionQuietTimer: number | undefined;
@@ -288,18 +307,54 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private invalidateSourceCommandTarget(): void {
     this.sourceDraftVersion += 1;
+    this.sourceSelectionRead = undefined;
     this.sourceRuleProof = undefined;
+    this.sourceLinkProof = undefined;
   }
 
-  private focusedSourceDraft(): SourceDraftCommandTarget | undefined {
+  private editableSourceDraft(requireFocus: boolean) {
     const area = this.textArea;
     const draft = this.session.draft;
     if (!draft || !area || area.readOnly || area.disabled ||
-        area.ownerDocument.activeElement !== area || this.sourceKernel?.composingOrSettling ||
+        (requireFocus && area.ownerDocument.activeElement !== area) || this.sourceKernel?.composingOrSettling ||
         this.composing || this.auxiliaryInputFocused) return;
-    const selection = readRawSelection(
-      draft.raw, area.value, area.selectionStart, area.selectionEnd, area.selectionDirection,
-    );
+    return { area, draft };
+  }
+
+  private observeTextareaSelection(area: HTMLTextAreaElement): TextareaSelection {
+    const selection = [area.selectionStart, area.selectionEnd, area.selectionDirection] as const;
+    const before = this.sourceTextareaSelection;
+    if (!before || selection.some((value, index) => value !== before[index])) {
+      this.sourceTextareaSelection = selection;
+      this.invalidateSourceCommandTarget();
+    }
+    return selection;
+  }
+
+  sourceLinkBindingVersion(): number | undefined {
+    if (!this.options.onSourceLinkRequest || this.options.allowsBlockMathEditing?.() === false) return;
+    const source = this.editableSourceDraft(true);
+    if (!source) return;
+    this.observeTextareaSelection(source.area);
+    return this.sourceDraftVersion;
+  }
+
+  private readSourceTextareaSelection(raw: string, area: HTMLTextAreaElement): ReturnType<typeof readRawSelection> {
+    const selection = this.observeTextareaSelection(area);
+    const value = area.value;
+    const cached = this.sourceSelectionRead;
+    if (cached?.raw === raw && cached.value === value) return cached.result;
+    const result = readRawSelection(raw, value, ...selection);
+    if (!result.ok && (this.sourceRuleProof || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
+    this.sourceSelectionRead = { raw, value, result };
+    return result;
+  }
+
+  private sourceDraftTarget(requireFocus = true): SourceDraftCommandTarget | undefined {
+    const source = this.editableSourceDraft(requireFocus);
+    if (!source) return;
+    const { area, draft } = source;
+    const selection = this.readSourceTextareaSelection(draft.raw, area);
     if (!selection.ok) return;
     return {
       raw: draft.raw,
@@ -311,22 +366,82 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   sourceHorizontalRuleTarget(verify: boolean): SourceDraftCommandTarget | undefined {
     if (this.options.allowsBlockMathEditing?.() === false || (!verify && !this.sourceRuleProof)) return;
-    const target = this.focusedSourceDraft();
+    if (!verify) {
+      const source = this.editableSourceDraft(true);
+      if (!source) return;
+      this.observeTextareaSelection(source.area);
+      return this.sourceRuleProof?.plan ? this.sourceRuleProof.target : undefined;
+    }
+    const target = this.sourceDraftTarget();
     if (!target) return;
-    const cached = this.sourceRuleProof;
-    const matches = cached?.target.draftVersion === target.draftVersion && cached.target.raw === target.raw &&
-      cached.target.selection.anchor === target.selection.anchor &&
-      cached.target.selection.head === target.selection.head;
-    if (!matches && verify) {
+    const matches = sameDraftTarget(this.sourceRuleProof?.target, target);
+    if (!matches) {
       this.sourceRuleProof = { target, plan: planDraftHorizontalRule(target.raw, target.selection) };
     }
-    if ((matches || verify) && this.sourceRuleProof?.plan) return target;
+    if (this.sourceRuleProof?.plan) return target;
   }
 
   applySourceHorizontalRule(): boolean {
-    const target = this.sourceHorizontalRuleTarget(false);
+    const proved = this.sourceHorizontalRuleTarget(false);
     const plan = this.sourceRuleProof?.plan;
-    if (!target || !plan || !this.sourceKernel || !this.textArea) return false;
+    const current = proved && this.sourceDraftTarget();
+    return !!current && !!plan && sameDraftTarget(proved, current) && this.applySourceDraftInsertion(current, plan);
+  }
+
+  sourceLinkTarget(verify: boolean): SourceDraftCommandTarget | undefined {
+    if (!verify && !this.sourceLinkProof) return;
+    const version = this.sourceLinkBindingVersion();
+    if (version === undefined) return;
+    const cached = this.sourceLinkProof;
+    if (cached?.target.draftVersion === version && !verify) return cached.plan ? cached.target : undefined;
+    if (!verify) return;
+    const target = this.sourceDraftTarget();
+    if (!target) return;
+    if (!sameDraftTarget(this.sourceLinkProof?.target, target)) {
+      if (this.draftLinkContext?.raw !== target.raw) {
+        this.draftLinkContext = { raw: target.raw, context: sourceDraftLinkContext(target.raw) };
+      }
+      const plan = sourceDraftLinkPlan(this.draftLinkContext.context, target.selection);
+      this.sourceLinkProof = { target, plan: plan?.({ href: "./link" }) ? plan : undefined };
+    }
+    return this.sourceLinkProof?.plan ? target : undefined;
+  }
+
+  requestSourceLink(): boolean {
+    const proof = this.sourceLinkProof;
+    const request = this.options.onSourceLinkRequest;
+    if (!proof?.plan || !request || this.options.allowsBlockMathEditing?.() === false) return false;
+    const { plan } = proof;
+    const target = this.sourceDraftTarget();
+    if (!target || !sameDraftTarget(proof.target, target)) return false;
+    this.openingSourceLink = true;
+    try {
+      request(attrs => {
+        if (this.options.allowsBlockMathEditing?.() === false ||
+            !sameDraftTarget(this.sourceDraftTarget(false), target)) {
+          return { ok: false, message: "链接编辑请求已过期，请重新执行 ⌘K" };
+        }
+        try {
+          normalizedLinkAttrs(attrs);
+          const insertion = plan(attrs);
+          if (insertion && this.applySourceDraftInsertion(target, insertion)) {
+            return { ok: true, value: { changed: true } };
+          }
+          return { ok: false, message: "链接地址或标题无法安全写入当前源码" };
+        } catch (error) {
+          return { ok: false, message: error instanceof Error ? error.message : "链接属性无效" };
+        }
+      });
+    } finally {
+      this.openingSourceLink = false;
+    }
+    return true;
+  }
+
+  private applySourceDraftInsertion(
+    target: SourceDraftCommandTarget, plan: { raw: string; caret: number },
+  ): boolean {
+    if (!this.sourceKernel || !this.textArea) return false;
     const selection = { anchor: plan.caret, head: plan.caret, affinity: "right" as const };
     if (!this.session.updateDraft(plan.raw, selection)) return false;
     this.sourceDraftPast.push({ raw: target.raw, selection: target.selection });
@@ -368,6 +483,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   get directedSelection(): { selectionAnchor: number; selectionHead: number } {
     const selection = this.session.draft?.selection ?? this.session.rawSelection;
     return { selectionAnchor: selection.anchor, selectionHead: selection.head };
+  }
+
+  queryDirectedSelection(): { selectionAnchor: number | undefined; selectionHead: number | undefined } {
+    if (!this.textArea || !this.session.draft) return this.directedSelection;
+    const selection = this.readSourceTextareaSelection(this.session.draft.raw, this.textArea);
+    return {
+      selectionAnchor: selection.ok ? selection.value.anchor : undefined,
+      selectionHead: selection.ok ? selection.value.head : undefined,
+    };
   }
 
   analyzeDocument(revision: number): DocumentAnalysis {
@@ -1585,17 +1709,24 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.parent.append(area);
     const kernel = new TextAreaEditorKernel(area);
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
-    area.addEventListener("blur", () => this.invalidateSourceCommandTarget());
-    const selectionAt = (raw: string) => readRawSelection(raw, area.value,
-      area.selectionStart, area.selectionEnd, area.selectionDirection);
+    area.addEventListener("blur", () => {
+      // The panel takes focus from the bound textarea during this exact handoff.
+      if (this.openingSourceLink) this.sourceRuleProof = undefined;
+      else this.invalidateSourceCommandTarget();
+    });
+    const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);
     const syncSelection = () => {
       const draft = this.session.draft;
       if (!draft) return;
       const selection = selectionAt(draft.raw);
-      if (selection.ok) this.session.updateDraft(draft.raw, { ...selection.value, affinity: "right" });
+      if (!selection.ok) return;
+      this.session.updateDraft(draft.raw, { ...selection.value, affinity: "right" });
     };
-    for (const event of ["keydown", "beforeinput", "compositionstart", "select"]) {
+    for (const event of ["keydown", "beforeinput", "compositionstart"]) {
       area.addEventListener(event, syncSelection);
+    }
+    for (const event of ["select", "selectionchange"]) {
+      area.addEventListener(event, () => this.observeTextareaSelection(area));
     }
     area.addEventListener("keydown", event => {
       if (kernel.composingOrSettling || event.isComposing || event.keyCode === 229 ||
@@ -1626,7 +1757,18 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       syncSelection();
       this.onChange(this.status, "status");
     });
-    this.sourceCompositionUnsubscribe = kernel.onCompositionChange(composing => {
+    let settlingTimer: number | undefined;
+    const publishAfterSettling = () => {
+      if (this.sourceKernel !== kernel || kernel.composing) return;
+      const remaining = kernel.compositionSettlingMilliseconds;
+      if (remaining > 0) {
+        settlingTimer = this.ownerWindow.setTimeout(publishAfterSettling, Math.ceil(remaining));
+        return;
+      }
+      this.onChange(this.status, "status");
+    };
+    const unsubscribeComposition = kernel.onCompositionChange(composing => {
+      this.ownerWindow.clearTimeout(settlingTimer);
       if (composing) {
         this.invalidateSourceCommandTarget();
         this.sourcePreview?.pause();
@@ -1634,8 +1776,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       else {
         this.sourcePreview?.update(kernel.getText(), true);
         this.resolveStabilityWaiters(true);
+        publishAfterSettling();
       }
     });
+    this.sourceCompositionUnsubscribe = () => {
+      unsubscribeComposition();
+      this.ownerWindow.clearTimeout(settlingTimer);
+    };
     this.textArea = area;
     this.sourceKernel = kernel;
     const selection = this.session.draft?.selection ?? this.session.rawSelection;
@@ -1652,9 +1799,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const current = this.session.draft;
     const draft = from.at(-1);
     if (!current || !draft || !this.sourceKernel) return false;
+    const selection = this.sourceDraftTarget(false)?.selection ?? current.selection;
     if (!this.session.updateDraft(draft.raw, draft.selection)) return false;
     from.pop();
-    to.push(current);
+    to.push({ raw: current.raw, selection });
     this.invalidateSourceCommandTarget();
     this.sourceKernel.setText(draft.raw);
     this.applySourceSelection(draft.raw, draft.selection);
@@ -1679,6 +1827,8 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private destroySurface(): void {
+    this.sourceTextareaSelection = undefined;
+    this.draftLinkContext = undefined;
     this.resetSourceDraftHistory();
     this.sourcePreview?.destroy();
     this.sourcePreview = undefined;

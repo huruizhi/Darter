@@ -25,6 +25,26 @@ installInlineProvenance(tokenizer);
 installImageDestinationCapture(tokenizer);
 installGfmAutolinks(tokenizer);
 configureProjectionTokens(tokenizer);
+
+export function normalizeMarkdownLink(href: string): string | undefined {
+  const normalized = tokenizer.normalizeLink(href);
+  if (!tokenizer.validateLink(normalized)) return;
+  // Check the authority supplied in the link editor, including any port.
+  const address = href.startsWith("//") ? `https:${href}` : href;
+  const requiresHost = /^(?:https?|ftp|wss?):/i.test(address);
+  if (requiresHost || /^[a-z][a-z\d+.-]*:\/\//i.test(address)) {
+    // URL would repair some missing authorities by treating a path segment as the host.
+    if (requiresHost && !/^[a-z]+:\/\/[^/?#\\]+(?:[/?#]|$)/i.test(address)) return;
+    try {
+      const parsed = new URL(address);
+      if (requiresHost && !parsed.hostname) return;
+    } catch {
+      return;
+    }
+  }
+  return normalized;
+}
+
 export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences,
   imageHistoryTargets?: ReadonlySet<string>) {
   const starts = [0];

@@ -9,6 +9,7 @@ import {
 } from "prosemirror-markdown";
 import { inkoraSchema } from "./schema";
 import { installGfmAutolinks } from "./gfm-autolinks";
+import { installMarkdownLinkNormalization } from "./markdown-link-normalization";
 
 function listIsTight(tokens: readonly Token[], index: number): boolean {
   const listLevel = tokens[index].level;
@@ -105,6 +106,7 @@ const tokenizer = new MarkdownIt("commonmark", {
 installGfmAutolinks(tokenizer);
 
 export function configureProjectionTokens(markdown: MarkdownIt): void {
+  installMarkdownLinkNormalization(markdown);
   markdown.core.ruler.after("block", "inkora_fence_closure", annotateFenceClosure);
   markdown.core.ruler.after("inline", "inkora_soft_breaks", preserveSoftBreaks);
   markdown.core.ruler.after("inkora_soft_breaks", "inkora_task_items", annotateTaskListItems);

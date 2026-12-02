@@ -5,6 +5,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { parse as parseCanonicalSource, type Range, type CanonicalTokenEvidence } from "./source-document";
 import { referenceDefinitions, type EffectiveReferences, type ReferenceLineRange } from "./reference-context";
 import { gfmAutolinks, installGfmAutolinks } from "./gfm-autolinks";
+import { installMarkdownLinkNormalization } from "./markdown-link-normalization";
 import { lineTable, prefixCursor, containerLine, mapInlineToken, tableCellsForLine, tableCellInlineInput, type InlineInput, type AcceptedOpaqueInline, type AcceptedDelimiter } from "./source-token-provenance";
 
 export type SourceRole =
@@ -142,6 +143,7 @@ const markdown = new MarkdownIt('commonmark', {
   linkify: false,
 }).enable(['table', 'strikethrough']);
 installGfmAutolinks(markdown);
+installMarkdownLinkNormalization(markdown);
 
 
 const ESCAPABLE = new Set('\\!"#$%&\'()*+,./:;<=>?@[]^_`{|}~-'.split(''));

@@ -35,6 +35,38 @@ final class BridgeProtocolTests: XCTestCase {
     )
   }
 
+  func testSourceLinkQueryAndSelectionGenerationRoundTrip() throws {
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let ordinary = BridgeNativeCommand.queryState(requestID: "ordinary")
+    let verify = BridgeNativeCommand.queryState(requestID: "verify-link", verifySourceLink: true)
+    XCTAssertNil(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(ordinary)).verifySourceLink)
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(verify)).verifySourceLink,
+      true)
+    func stateEvent(mode: BridgeEditorViewMode, version: Int) -> BridgeEditorEvent {
+      let state = BridgeEditorState(
+        documentID: "document", revision: 10, dirty: false, canUndo: false, canRedo: false,
+        viewMode: mode,
+        sourceLinkBinding: .init(
+          loadRequestID: "source-load", draftVersion: version, viewMode: .source))
+      return BridgeEditorEvent(
+        protocolVersion: 1, type: .commandsChanged, requestID: nil, documentID: "document",
+        revision: 10,
+        state: state, text: nil, code: nil, action: nil, message: nil, availableCommands: [],
+        readingWidth: 900,
+        viewMode: mode)
+    }
+    let active = stateEvent(mode: .source, version: 3)
+    let decoded = try decoder.decode(BridgeEditorEvent.self, from: encoder.encode(active))
+    try decoded.validate()
+    XCTAssertEqual(decoded, active)
+    XCTAssertNil(decoded.state?.selectionAnchor)
+    XCTAssertThrowsError(try stateEvent(mode: .split, version: 3).validate())
+    XCTAssertThrowsError(try stateEvent(mode: .source, version: -1).validate())
+  }
+
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",

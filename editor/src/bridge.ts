@@ -59,6 +59,7 @@ export interface EditorState {
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
   sourceDraftBinding?: SourceDraftCommandBinding;
+  sourceLinkBinding?: SourceDraftCommandBinding;
 }
 
 export interface SourceDraftCommandBinding {
@@ -177,6 +178,7 @@ export type NativeCommand = PresentationCommand
       verifyTables?: boolean;
       verifyMathBlock?: boolean;
       verifyHorizontalRule?: boolean;
+      verifySourceLink?: boolean;
       verifyMermaid?: boolean;
     }
   | {
@@ -219,7 +221,7 @@ export type EditorMessage =
   | { protocolVersion: 1; type: "presentationApplied"; requestID: string;
       documentID: string; revision: number; loadRequestID: string; outcome: "applied" | "sourceChoice" }
   | { protocolVersion: 1; type: "commandsChanged"; documentID: string; revision: number;
-      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode }
+      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode; state?: EditorState }
   | { protocolVersion: 1; type: "ready" }
   | {
       protocolVersion: 1;
@@ -401,6 +403,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyHorizontalRule !== undefined && typeof value.verifyHorizontalRule !== "boolean") {
         throw new Error("Invalid verifyHorizontalRule");
       }
+      if (value.verifySourceLink !== undefined && typeof value.verifySourceLink !== "boolean") {
+        throw new Error("Invalid verifySourceLink");
+      }
       if (value.verifyMermaid !== undefined && typeof value.verifyMermaid !== "boolean") {
         throw new Error("Invalid verifyMermaid");
       }
@@ -413,6 +418,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
         ...(value.verifyMathBlock !== undefined ? { verifyMathBlock: value.verifyMathBlock } : {}),
         ...(value.verifyHorizontalRule !== undefined ? { verifyHorizontalRule: value.verifyHorizontalRule } : {}),
+        ...(value.verifySourceLink !== undefined ? { verifySourceLink: value.verifySourceLink } : {}),
         ...(value.verifyMermaid !== undefined ? { verifyMermaid: value.verifyMermaid } : {}),
       };
     case "applyImageImport":
