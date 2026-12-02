@@ -78,7 +78,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
 
-源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码、保护范围和无法确认的边界拒绝动作。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
+源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码内部、保护范围和无法确认的边界拒绝动作。解析器确认闭合的顶层围栏允许在闭合行右端的折叠光标处向后插入，包括文件没有末尾换行的情况。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
 
 源码 `insertLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码 ⌘K 和 ⌥⌘C 提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 

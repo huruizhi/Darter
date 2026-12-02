@@ -22,8 +22,17 @@ export function planDraftCodeBlock(
     const { tokens, references } = before.tokenEvidence;
     const lines = lineTable(raw);
     // Parser line ranges also cover code nested in a list or quote.
-    if (tokens.some(token => (token.type === "fence" || token.type === "code_block") &&
-        token.map && touches(lines[token.map[0]].start, lines[token.map[1] - 1].contentEnd)) ||
+    const touchesCode = tokens.some(token => {
+      if ((token.type !== "fence" && token.type !== "code_block") || !token.map) return false;
+      const [startLine, nextLine] = token.map;
+      const end = lines[nextLine - 1].contentEnd;
+      // A top-level fence needs a distinct, parser-confirmed closing line.
+      // A lone opening marker can also match the closing line's spelling.
+      const outsideClosedFence = empty && from === end && token.type === "fence" &&
+        token.level === 0 && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
+      return !outsideClosedFence && touches(lines[startLine].start, end);
+    });
+    if (touchesCode ||
         references.some(ref => touches(lines[ref.startLine].start, lines[ref.endLine - 1].contentEnd))) return;
     if (tokens.some(token => token.children?.some(child => child.type === "code_inline"))) {
       const built = buildSourceLedger(raw, before.doc, before.ranges, before.tokenEvidence);
