@@ -94,7 +94,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 `queryState` 的可选 `verifyTables` 由表格子菜单、整表对齐子菜单展开和表格操作派发时使用。Web 核对实时 DOM、ProseMirror 与有向 UTF-16 原文选区，要求两个端点都在同一张表的单元格内。命令的可用性以正文工具栏共用事务能否提交原文为准。普通查询和状态广播可沿用同一编辑状态已有的验证结果。Native 发起操作时保存菜单已验证的文档、修订及选区，查询返回后须逐项匹配。表格操作在查询返回和队列派发时核对原窗口与失焦代次。Web 执行时再核对焦点、组合输入和端点。
 
-`tableAlignAllLeft`、`tableAlignAllCenter` 和 `tableAlignAllRight` 还携带查询返回的 `tableCommandBinding`。该值绑定加载代次和当前表格选区证明。Native 发起动作后查询须返回同一个绑定，Web 执行时检查绑定仍有效。选区移走再移回会重新证明。窗口失去 key 时，Native 通过既有 `setBlockMathEditingAllowed` 消息重发当前文档的写权限并让 Web 使表格绑定失效。写权限变更也使绑定失效。
+`tableAlignAllLeft`、`tableAlignAllCenter` 和 `tableAlignAllRight` 还携带查询返回的 `tableCommandBinding`。该值绑定加载代次和当前表格选区证明。Native 发起动作后查询须返回同一个绑定，选区移走再移回会重新证明。窗口失去 key 或写权限变化时，Native 通过既有 `setBlockMathEditingAllowed` 消息使 Web 的表格绑定失效。
+
+Web 首先在隔离会话生成整表原文候选，再通过主框架的 `darterTableAlignment` 请求当前动作的单次提交授权。Native 按请求 ID 核对在途动作、加载、文档、修订、窗口代次和写权限。授权请求先于 Web 的写入，即使 `executeCommand` 在失效消息之前到达也需通过这一检查。Web 收到授权后重验实时有向选区和表格绑定，随后提交已证明的候选。
 
 整表对齐在一次表格事务中统一各列对齐，仅增删所需的分隔行冒号。单元格投影只更新对齐属性，保留保护片段。全部列已匹配时没有可提交事务。整表对齐保留有向可视选区，撤销和重做恢复相应的原文和选区。
 

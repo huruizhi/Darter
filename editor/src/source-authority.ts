@@ -84,7 +84,7 @@ type ProjectionContext = {
   parsedDoc: PMNode;
 };
 
-type BlockInsertionProof = {
+type SourceEditProof = {
   readonly state: EditorState;
   readonly version: number;
   readonly selection: RawSelection;
@@ -953,7 +953,7 @@ export class SourceAuthoritySession {
     }
   }
 
-  captureHorizontalRuleInsertion(): BlockInsertionProof | undefined {
+  captureHorizontalRuleInsertion(): SourceEditProof | undefined {
     if (this.draft || !this.saveEligible) return;
     const insertion = this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
       this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
@@ -964,8 +964,8 @@ export class SourceAuthoritySession {
   }
 
   private captureAfterAnchoredParagraph(
-    plan: (raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner: Range) => BlockInsertionProof | undefined,
-  ): BlockInsertionProof | undefined {
+    plan: (raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner: Range) => SourceEditProof | undefined,
+  ): SourceEditProof | undefined {
     // The parser has no block for a projected empty paragraph. Its published
     // source anchor can prove the gap after the preceding real block.
     const { selection } = this.state;
@@ -987,7 +987,7 @@ export class SourceAuthoritySession {
 
   private planHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     const { state } = this;
     const rule = schema.nodes.horizontal_rule.create();
     const transaction = state.tr.replaceWith(from, to, rule);
@@ -1008,7 +1008,7 @@ export class SourceAuthoritySession {
 
   private proveHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, transaction: Transaction, needsParagraph: boolean, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     const { state } = this;
     const canonicalPos = owner ? owner.pos + owner.size : 0;
     const target = state.apply(transaction);
@@ -1063,7 +1063,7 @@ export class SourceAuthoritySession {
     });
   }
 
-  captureMermaidInsertion(): BlockInsertionProof | undefined {
+  captureMermaidInsertion(): SourceEditProof | undefined {
     if (this.draft || !this.saveEligible) return;
     const { selection } = this.state;
     if (selection.$head.parent.type.spec.code || (selection instanceof NodeSelection &&
@@ -1076,7 +1076,7 @@ export class SourceAuthoritySession {
 
   private planMermaid(
     raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     if (owner?.kind === 'protected_block') return;
     const at = owner ? topLevelBlockContentEnd(raw, owner) : raw.startsWith('\uFEFF') ? 1 : 0;
     const rest = raw.slice(at);
@@ -1120,7 +1120,11 @@ export class SourceAuthoritySession {
     }
   }
 
-  applyBlockInsertion(plan: BlockInsertionProof): boolean {
+  applyBlockInsertion(plan: SourceEditProof): boolean {
+    return this.applyProvenEdit(plan);
+  }
+
+  private applyProvenEdit(plan: SourceEditProof): boolean {
     if (plan.state !== this.state || plan.version !== this.version || plan.selection !== this.rawSelection ||
         this.draft || !this.saveEligible) return false;
     this.past.push(this.snapshot());
@@ -2021,6 +2025,13 @@ export class SourceAuthoritySession {
     this.parsedSourceCache = proof.parsedSourceCache;
     this.baseLedgerCache = proof.baseLedgerCache;
     return true;
+  }
+
+  captureTableAlignment(transaction: Transaction): (() => boolean) | undefined {
+    const trial = this.provenDocumentChange(transaction);
+    if (!trial) return;
+    const plan = { state: this.state, version: this.version, selection: this.rawSelection, trial };
+    return () => !this.composing && this.applyProvenEdit(plan);
   }
 
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {

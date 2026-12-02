@@ -58,6 +58,7 @@ declare global {
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
+        darterTableAlignment?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
     };
@@ -422,6 +423,54 @@ function visualTableBinding(): string | undefined {
   const proof = runtime?.visualTableProofVersion;
   if (documentEditingAllowed && acceptedLoadRequestID && proof !== undefined) {
     return `${acceptedLoadRequestID}:${proof}`;
+  }
+}
+
+type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
+const pendingTableAuthorizations = new Set<string>();
+
+function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
+  executingCommand = true;
+  try {
+    const before = runtime?.getText();
+    postToNative(session.executeCommand(command, apply,
+      () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
+      () => runtime?.getText() !== before));
+  } finally {
+    executingCommand = false;
+    updateModeControls();
+    publishCommandAvailability();
+  }
+}
+
+function matchesWholeTableTarget(command: EditorCommandRequest): boolean {
+  if (!runtime || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)) return false;
+  const selection = runtime?.directedSelection;
+  return !!command.tableCommandBinding && command.tableCommandBinding === visualTableBinding() &&
+    command.selectionAnchor === selection?.selectionAnchor && command.selectionHead === selection?.selectionHead;
+}
+
+async function receiveWholeTableCommand(command: EditorCommandRequest): Promise<void> {
+  const { requestID } = command;
+  if (pendingTableAuthorizations.has(requestID)) return;
+  pendingTableAuthorizations.add(requestID);
+  try {
+    const native = window.webkit?.messageHandlers?.darterTableAlignment;
+    const apply = native && command.documentID === activeDocumentID && command.revision === activeRevision &&
+      !session.hasUsedRequestID(requestID) && matchesWholeTableTarget(command) &&
+      isTableEditorCommand(command.command) ? runtime?.captureVisualTableAlignment?.(command.command) : undefined;
+    let authorized = false;
+    if (native && apply) {
+      // A revocation enqueued after executeCommand may still be waiting in WK.
+      // Check the active Native request before applying any source transaction.
+      try { authorized = await native.postMessage(requestID) === true; }
+      catch { authorized = false; }
+    }
+    commitEditorCommand(command, () => authorized && matchesWholeTableTarget(command) && !!apply?.());
+  } catch (error) {
+    reportBridgeError(requestID, error);
+  } finally {
+    pendingTableAuthorizations.delete(requestID);
   }
 }
 
@@ -1155,47 +1204,40 @@ window.darter = {
           receiveSavedCopy(command);
           break;
         case "executeCommand":
-          executingCommand = true;
-          try {
-            const before = runtime?.getText();
-            const historyCommand = command.command === "undo" || command.command === "redo";
-            const documentCommandBlocked = runtime && (
-              runtime.sourceTableDialogOpen || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)
-            );
-            postToNative(session.executeCommand(command, () => {
-              if (!historyCommand) {
-                if (isSourceDraftInsertion(command.command) &&
-                    (runtime?.mode === "source" || command.sourceDraftBinding)) {
-                  const binding = command.sourceDraftBinding;
-                  const target = sourceCommandTarget(command.command);
-                  if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
-                      binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
-                      command.selectionAnchor !== target.selection.anchor ||
-                      command.selectionHead !== target.selection.head) return false;
-                  if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
-                  if (command.command === "insertTable") {
-                    const native = window.webkit?.messageHandlers?.darterSourceTable;
-                    return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
-                  }
-                  return runtime?.applySourceDraftBlock?.(command.command) ?? false;
-                }
-                if (commandBindsSelection(command.command) && (
-                  command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
-                  command.selectionHead !== runtime?.directedSelection.selectionHead
-                )) return false;
-                if (alignsWholeTable(command.command) &&
-                    (!command.tableCommandBinding || command.tableCommandBinding !== visualTableBinding())) return false;
-                return performEditorAction(command.command);
-              }
-              return !documentCommandBlocked && (command.command === "undo"
-                ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
-            }, () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-            () => runtime?.getText() !== before));
-          } finally {
-            executingCommand = false;
-            updateModeControls();
-            publishCommandAvailability();
+          if (alignsWholeTable(command.command)) {
+            void receiveWholeTableCommand(command);
+            break;
           }
+          commitEditorCommand(command, () => {
+            const historyCommand = command.command === "undo" || command.command === "redo";
+            if (historyCommand) {
+              const blocked = runtime && (
+                runtime.sourceTableDialogOpen || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)
+              );
+              return !blocked && (command.command === "undo"
+                ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
+            }
+            if (isSourceDraftInsertion(command.command) &&
+                (runtime?.mode === "source" || command.sourceDraftBinding)) {
+              const binding = command.sourceDraftBinding;
+              const target = sourceCommandTarget(command.command);
+              if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
+                  binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
+                  command.selectionAnchor !== target.selection.anchor ||
+                  command.selectionHead !== target.selection.head) return false;
+              if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
+              if (command.command === "insertTable") {
+                const native = window.webkit?.messageHandlers?.darterSourceTable;
+                return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
+              }
+              return runtime?.applySourceDraftBlock?.(command.command) ?? false;
+            }
+            if (commandBindsSelection(command.command) && (
+              command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
+              command.selectionHead !== runtime?.directedSelection.selectionHead
+            )) return false;
+            return performEditorAction(command.command);
+          });
           break;
         case "queryState":
           if (command.observeCommands) {
@@ -1287,21 +1329,20 @@ window.darter = {
           break;
       }
     } catch (error) {
-      const code =
-        error instanceof Error && error.message.includes("protocol version")
-          ? "unsupported_version"
-          : "invalid_message";
-      postToNative({
-        protocolVersion: BRIDGE_PROTOCOL_VERSION,
-        type: "editorError",
-        requestID,
-        code,
-        action: recoveryActionFor(code),
-        message: error instanceof Error ? error.message : "Unknown error",
-      });
+      reportBridgeError(requestID, error);
     }
   },
 };
+
+function reportBridgeError(requestID: string | undefined, error: unknown): void {
+  const code = error instanceof Error && error.message.includes("protocol version")
+    ? "unsupported_version" : "invalid_message";
+  postToNative({
+    protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError", requestID, code,
+    action: recoveryActionFor(code),
+    message: error instanceof Error ? error.message : "Unknown error",
+  });
+}
 
 const pendingCopyAuthorizations = new Set<string>();
 

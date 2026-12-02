@@ -226,6 +226,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private struct ActiveEditorCommand {
     let requestID: String
     let request: EditorCommandRequest
+    var tableAuthorizationConsumed = false
   }
 
   weak var delegate: EditorBridgeDelegate?
@@ -247,6 +248,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var acceptedLoadRequestID: String?
   private var blockMathEditingAllowed: Bool?
   private var sentBlockMathEditingAllowed: Bool?
+  private(set) var tableCommandPermissionGeneration = 0
   private var presentationRequests: [String: PresentationRequest] = [:]
   private var stateRequests: [String: (Result<BridgeEditorState, Error>) -> Void] = [:]
   private var pendingFormulaSaveConfirmationID: String?
@@ -487,6 +489,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   var canPresentDocument: Bool { lifecycle == .ready && acceptedLoadRequestID != nil }
 
   func updateDocumentEditingAllowed(_ allowed: Bool, invalidatingTableCommands: Bool = false) {
+    if blockMathEditingAllowed != allowed {
+      tableCommandPermissionGeneration += 1
+    }
     blockMathEditingAllowed = allowed
     guard canPresentDocument, let documentID = revisionTracker.documentID,
       let loadRequestID = acceptedLoadRequestID,
@@ -735,6 +740,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       replyHandler(confirmation.isCurrent(), nil)
       return
     }
+    if message.name == "darterTableAlignment" {
+      replyHandler(authorizeTableAlignment(requestID), nil)
+      return
+    }
     guard message.name == "darterFormulaCopy", requestID == pendingFormulaSaveConfirmationID,
       let authorize = authorizeFormulaCopy
     else {
@@ -743,6 +752,20 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     }
     authorizeFormulaCopy = nil
     replyHandler(authorize(), nil)
+  }
+
+  private func authorizeTableAlignment(_ requestID: String) -> Bool {
+    guard var active = activeEditorCommand, active.requestID == requestID,
+      !active.tableAuthorizationConsumed,
+      case .selectionCommand(let command, _, _, _, _?, let isCurrent) = active.request.payload,
+      command.alignsWholeTable, let binding = active.request.binding
+    else { return false }
+    active.tableAuthorizationConsumed = true
+    activeEditorCommand = active
+    return canPresentDocument && acceptedLoadRequestID == pendingLoadRequestID
+      && revisionTracker.documentID == binding.documentID
+      && revisionTracker.latestRevision == binding.revision
+      && isCurrent()
   }
 
   func userContentController(

@@ -117,6 +117,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge, contentWorld: .page, name: "darterSourceLink")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceTable")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterTableAlignment")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
         guard let document = self?.document else { return nil }
@@ -568,6 +570,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let shortcutOrigin = sourceShortcut ? editorState : nil
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
+    let tablePermissionGeneration = bridge?.tableCommandPermissionGeneration
     let guardsWindow = command.isTableOperation || sourceInsertion
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
@@ -609,7 +612,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
-        if command.alignsWholeTable, state.tableCommandBinding != origin.tableCommandBinding {
+        if command.alignsWholeTable,
+          state.tableCommandBinding != origin.tableCommandBinding
+            || self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+        {
           return
         }
         if command == .insertHorizontalRule || sourceInsertion {
@@ -647,6 +653,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
+            if command.alignsWholeTable,
+              self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+            {
+              return false
+            }
             if command.requiresWritableBlockInsertion || command.isTableOperation
               || sourceInsertion,
               !self.hasWritableDocument
