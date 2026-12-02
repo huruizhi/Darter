@@ -1639,6 +1639,103 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSourceMermaidMenuPreservesSelectionAcrossClosedFence() async throws {
+    let type = "net.daringfireball.markdown"
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let mermaid = try XCTUnwrap(insert.item(withTitle: "Mermaid 图表"))
+    let math = try XCTUnwrap(insert.item(withTitle: "数学公式块…"))
+    let fixtures = [
+      ("source", "文段\n\n~~~js\nconst x = 1;\n~~~\n\n尾段", "\n", Data()),
+      (
+        "split", "文段  \r\n\r\n~~~js custom \nconst x = 1;  \r\n~~~\r\n\r\n尾段", "\r\n",
+        Data([0xEF, 0xBB, 0xBF])
+      ),
+    ]
+    for (mode, raw, eol, bom) in fixtures {
+      let original = bom + Data(raw.utf8)
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+      try original.write(to: url)
+      defer { try? FileManager.default.removeItem(at: url) }
+      let (document, controller, web) = try await loadedEditor(
+        initialText: (bom.isEmpty ? "" : "\u{FEFF}") + raw, expectedSnapshotText: raw)
+      document.fileURL = url
+      document.attachSidebarEditor(controller)
+      defer { document.close() }
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('.editor-mode-\(mode)').click();
+        const area = document.querySelector('textarea#editor');
+        area.focus();
+        area.setSelectionRange(1, area.value.indexOf('尾段') + 1, 'backward');
+        """)
+      let selection = "[area.selectionStart, area.selectionEnd, area.selectionDirection]"
+      let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+      let directed: NSArray = [1, normalized.utf16.count - 1, "backward"]
+      let before = try await web.evaluateJavaScript(selection)
+      XCTAssertEqual(before as? NSArray, directed)
+
+      func checkDraft(_ expected: String) async throws {
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == expected.replacingOccurrences(of: "\r\n", with: "\n")
+        }
+        XCTAssertEqual(document.bridgeRevision, 0)
+        XCTAssertFalse(document.isDocumentEdited)
+        XCTAssertEqual(try document.data(ofType: type), original)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+      }
+      func send(_ item: NSMenuItem) throws {
+        XCTAssertTrue(
+          NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+      }
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(math))
+      try send(math)
+      try await checkDraft([raw, "", "$$", "", "$$"].joined(separator: eol))
+      controller.inkoraUndo(nil)
+      try await checkDraft(raw)
+      let afterMathUndo = try await web.evaluateJavaScript(selection)
+      XCTAssertEqual(afterMathUndo as? NSArray, directed)
+
+      await refreshMenu(insert, using: menus, in: controller)
+      guard controller.validateUserInterfaceItem(mermaid) else {
+        XCTFail("\(mode) 反选完整闭合顶层围栏后应允许插入 Mermaid")
+        continue
+      }
+      let body = [raw, "", "```mermaid", "flowchart TD", "A --> B"].joined(separator: eol)
+      let inserted = body + eol + "```"
+      try send(mermaid)
+      try await checkDraft(inserted)
+      controller.inkoraUndo(nil)
+      try await checkDraft(raw)
+      let restored = try await web.evaluateJavaScript(selection)
+      XCTAssertEqual(restored as? NSArray, directed)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      controller.inkoraRedo(nil)
+      try await checkDraft(inserted)
+      let continued = try await web.evaluateJavaScript(
+        "document.execCommand('insertText', false, '[续写]')")
+      XCTAssertEqual(continued as? Bool, true)
+      let expected = body + "[续写]" + eol + "```"
+      try await checkDraft(expected)
+      try await applySourceDraft(in: web)
+      let committed = try await requestSnapshot(from: controller)
+      XCTAssertEqual(committed.revision, 1)
+      XCTAssertEqual(Data(committed.text.utf8), Data(expected.utf8))
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        document.save(to: url, ofType: type, for: .saveOperation) { error in
+          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+      }
+      XCTAssertEqual(try Data(contentsOf: url), bom + Data(expected.utf8))
+    }
+  }
+
+  @MainActor
   func testNativeSourceMermaidMenuProvesTopLevelBoundaries() async throws {
     let type = "net.daringfireball.markdown"
     let mainMenu = NSMenu()
@@ -1650,21 +1747,28 @@ final class EditorWebViewTests: XCTestCase {
     let diagram = "```mermaid\nflowchart TD\nA --> B\n```"
     let code = "~~~~swift custom \n原代码  \n~~~~"
     let nested = "> ```js\n> 原代码\n> ```"
+    let unclosed = "正文\n\n```swift\n未闭合"
+    let indented = "正文\n\n    原代码\n\n尾段"
     let cases: [(raw: String, from: Int, to: Int, expected: String?)] = [
       ("", 0, 0, diagram),
       ("\u{FEFF}", 0, 0, diagram),
       ("前段  \n\n后段", 1, 1, "前段  \n\n" + diagram + "\n\n后段"),
       ("文末", 2, 2, "文末\n\n" + diagram),
       (code, code.utf16.count, code.utf16.count, code + "\n\n" + diagram),
+      (code, 0, code.utf16.count, code + "\n\n" + diagram),
       (
         code + "\n\n尾段", code.utf16.count + 1, code.utf16.count + 1,
         code + "\n\n" + diagram + "\n\n尾段"
       ),
       (code, code.utf16.count - 1, code.utf16.count - 1, nil),
       (code, 1, code.utf16.count, nil),
+      (code, 0, code.utf16.count - 1, nil),
       (code, 20, 20, nil),
       (nested, nested.utf16.count, nested.utf16.count, nil),
-      ("正文\n\n```swift\n未闭合", 15, 15, nil),
+      (nested, 0, nested.utf16.count, nil),
+      (unclosed, 15, 15, nil),
+      (unclosed, 1, unclosed.utf16.count, nil),
+      (indented, 1, indented.utf16.count, nil),
       ("正文\n\n$$\n未闭合", 1, 1, nil),
       ("正文 [[保护]]", 6, 6, nil),
       ("正文\n\n[ref]: /地址", 14, 14, nil),

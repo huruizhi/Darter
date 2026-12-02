@@ -9,9 +9,15 @@ import { lineTable } from "./source-token-provenance";
 import { DEFAULT_TABLE_SIZE, validTableSize, type TableSize } from "./table-commands";
 
 type DraftBlock = { text: string; caret: number; matches: (node: PMNode) => boolean };
+const draftBlockTypes = {
+  code_block: "code_block",
+  table: "table",
+  math: "protected_block",
+  mermaid: "code_block",
+};
 
 function planDraftBlock(
-  raw: string, selection: DirectedSelection, kind: "code_block" | "table" | "math", create: (eol: string) => DraftBlock,
+  raw: string, selection: DirectedSelection, kind: keyof typeof draftBlockTypes, create: (eol: string) => DraftBlock,
 ): { raw: string; caret: number } | undefined {
   if (!isWellFormed(raw) || /\r(?!\n)/.test(raw)) return;
   try {
@@ -52,7 +58,8 @@ function planDraftBlock(
       const closedFence = token.type === "fence" && nextLine > startLine + 1 && token.meta?.inkoraClosed === true;
       const outsideClosedFence = closedFence && empty && from === end && token.level === 0;
       // A whole-fence selection may stop just after the closing marker.
-      const coversClosedFence = (kind === "table" || (kind === "math" && token.level === 0)) &&
+      const allowsWholeFence = kind === "table" || (token.level === 0 && (kind === "math" || kind === "mermaid"));
+      const coversClosedFence = allowsWholeFence &&
         closedFence && from <= start && end <= to;
       return !outsideClosedFence && !coversClosedFence && touches(start, end);
     });
@@ -97,9 +104,8 @@ function planDraftBlock(
     const insertedIndex = ownerIndex + 1;
     const inserted = after.ranges[insertedIndex];
     const start = at + prefix.length;
-    const blockType = kind === "math" ? "protected_block" : kind;
     if (after.issues.length || after.ranges.length !== before.ranges.length + 1 ||
-        inserted?.kind !== blockType || inserted.start !== start || inserted.end !== start + block.text.length) return;
+        inserted?.kind !== draftBlockTypes[kind] || inserted.start !== start || inserted.end !== start + block.text.length) return;
     // The parser emits one top-level child per range, in the same order.
     // Compare by child index to avoid searching from the start for each range.
     if (!block.matches(after.doc.child(insertedIndex))) return;
@@ -124,7 +130,7 @@ export function planDraftCodeBlock(raw: string, selection: DirectedSelection) {
 }
 
 export function planDraftMermaid(raw: string, selection: DirectedSelection) {
-  return planDraftBlock(raw, selection, "code_block", eol => {
+  return planDraftBlock(raw, selection, "mermaid", eol => {
     const opening = "```mermaid" + eol;
     const body = DEFAULT_MERMAID_SOURCE.replaceAll("\n", eol);
     return {
