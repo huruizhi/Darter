@@ -184,7 +184,8 @@ export interface EditorRuntime {
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
   applyVisualTableCommand(command: TableMenuCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
-  insertImage(value: ManagedImageInsertion): boolean;
+  clipboardImageTarget?(verify: boolean): object | undefined;
+  insertImage(value: ManagedImageInsertion, requireClipboardProof?: boolean): boolean;
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
   captureImageOwnership(): CanonicalImageOwnership;
   enterSourceMode(): boolean;
@@ -587,8 +588,24 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.imageResources.replace(values);
   }
 
-  insertImage(value: ManagedImageInsertion): boolean {
-    if (this.blockSourceOpen || this.mode !== "visual" || !this.session.insertImage(value)) return false;
+  private clipboardImageProof?: { view: EditorView; state: EditorState; selection: RawSelection; valid: boolean };
+
+  clipboardImageTarget(verify: boolean): object | undefined {
+    const view = this.focusedVisualView;
+    if (!view || this.tableDialog || this.options.allowsBlockMathEditing?.() === false) return;
+    const { state } = view;
+    const { rawSelection: selection } = this.session;
+    let proof = this.clipboardImageProof;
+    if (proof?.view !== view || proof.state !== state || proof.selection !== selection) {
+      proof = { view, state, selection, valid: this.session.hasClipboardImagePosition() };
+      this.clipboardImageProof = proof;
+    }
+    return proof.valid && (!verify || this.session.canInsertClipboardImage()) ? proof : undefined;
+  }
+
+  insertImage(value: ManagedImageInsertion, requireClipboardProof = false): boolean {
+    if (this.blockSourceOpen || this.mode !== "visual" ||
+        !this.session.insertImage(value, requireClipboardProof)) return false;
     this.view?.updateState(this.session.state);
     return true;
   }

@@ -36,6 +36,43 @@ final class DocumentOpenUITests: AcceptanceTestCase {
   }
 
   @MainActor
+  func testClipboardImageMenuIsIndependentAndVisualOnly() throws {
+    let directory = try makeTemporaryDirectory()
+    let file = directory.appendingPathComponent("Clipboard Image Menu.md")
+    try Data("正文\n".utf8).write(to: file)
+    let app = try openWithLaunchServices(file)
+    defer {
+      app.terminate()
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let editor = webEditor(in: app, windowTitle: file.lastPathComponent)
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    editor.click()
+    openMenu("插入", in: app)
+    let picker = app.menuItems["图片…"]
+    let clipboard = app.menuItems["从剪贴板插入图片…"]
+    XCTAssertTrue(picker.exists)
+    XCTAssertTrue(picker.isEnabled)
+    XCTAssertTrue(clipboard.exists)
+    XCTAssertTrue(clipboard.isEnabled)
+    app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+
+    openMenu("显示", in: app)
+    app.menuItems["源码模式"].click()
+    openMenu("插入", in: app)
+    XCTAssertTrue(clipboard.exists)
+    XCTAssertFalse(clipboard.isEnabled)
+    app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+
+    openMenu("显示", in: app)
+    app.menuItems["切换源码分栏预览"].click()
+    openMenu("插入", in: app)
+    XCTAssertTrue(clipboard.exists)
+    XCTAssertFalse(clipboard.isEnabled)
+    app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+  }
+
+  @MainActor
   func testLaunchServicesOpenUsesTheMarkdownFilenameAsWindowTitle() throws {
     let temporaryDirectory = try makeTemporaryDirectory()
     let fileURL = temporaryDirectory.appendingPathComponent("Finder Open 中文.md")

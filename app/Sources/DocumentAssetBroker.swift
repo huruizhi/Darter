@@ -193,6 +193,12 @@ final class DocumentAssetBroker: @unchecked Sendable {
     }
   }
 
+  func discardCapability(token: UUID) {
+    lock.withLock {
+      if entries.removeValue(forKey: token) != nil { staleTokens.insert(token) }
+    }
+  }
+
   var capabilityCounts: (live: Int, provisional: Int) {
     lock.withLock {
       (entries.values.filter(\.isLive).count, entries.values.filter { !$0.isLive }.count)

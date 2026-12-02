@@ -100,6 +100,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 `insertImage`仅在能力列表中表示可打开Native文件选择器；Native重新queryState验证同一加载代际后复用既有图片流程，不向Web发送`executeCommand(insertImage)`。实际图片插入仍走`applyImageImport`，不另造DOM点击入口。
 
+`insertClipboardImage` 也是仅供原生处理的能力。可视编辑器提供有向选区和实时位置依据，原生在授权前捕获单次绑定。`applyImageImport` 的可选 `clipboardImageToken` 标记该入口。Web 核对绑定，透过 `darterClipboardImage` 请求原生确认同一窗口、权限和加载代次，再核对实时位置并提交一次图片事务。常规文件选择、拖入和粘贴沿用现有消息。
+
 新动作固定请求时document/revision，不使用历史命令的过期重试重放策略。Native重新加载文档时取消旧排队/在途命令；Web仍校验版本与实时资格。菜单快捷键通过当前窗口响应者链调用，未提交源码草稿不会被可视模式命令无提示丢弃。
 
 用户明确另存到不同文件时，Native 可为 `createSnapshot` 提供 `saveAsLoadRequestID`。Web 返回已验证的公式草稿候选和 `blockMathSaveAsReceipt`，保留当前原文、草稿和历史。Native 在完成保存准备后重新核对同一候选。若含待落盘图片，Native 依照 `acceptedImageOwnership` 验证已接受原文中的图片归属，并用计划的 `rewrites` 请求最终候选。配套 `imageOwnership` 描述最终候选。Native 先写出副本，`markSaved` 携带回执和对应的图片重写。Web 核对文档、加载代际、内容修订和草稿版本。Native 采用副本后，Web 一次提交公式及图片路径并确认保存点，Native 收到该修订确认后按最终归属刷新图片描述符。过期或拒绝的回执保留原会话路径与草稿。普通保存、恢复和关闭快照继续拒绝未提交草稿。

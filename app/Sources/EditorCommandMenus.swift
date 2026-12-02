@@ -22,6 +22,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     installTableMenu(in: insertMenu)
     insertMenu.addItem(.separator())
     addEditorAction("图片…", .insertImage, to: insertMenu, key: "I", modifiers: [.command, .shift])
+    addEditorAction("从剪贴板插入图片…", .insertClipboardImage, to: insertMenu, modifiers: [])
     addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
     insertMenu.addItem(.separator())
     addEditorAction(

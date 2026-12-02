@@ -167,7 +167,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       isCurrent: () -> Bool)
     case imageImport(
       documentEpoch: String, assetID: String, uri: String, alt: String,
-      title: String?, displayURL: String, selectionAnchor: Int, selectionHead: Int)
+      title: String?, displayURL: String, selectionAnchor: Int, selectionHead: Int,
+      clipboardImage: (token: String, didApprove: () -> Void)?)
     case imageDescriptors(
       documentEpoch: String, ownership: BridgeImageOwnershipProof,
       descriptors: [BridgeImageDescriptor])
@@ -187,6 +188,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       return false
     }
 
+    var clipboardImageApproval: (() -> Void)? {
+      if case .imageImport(_, _, _, _, _, _, _, _, let target) = self { return target?.didApprove }
+      return nil
+    }
+
     func command(
       requestID: String,
       documentID: String,
@@ -204,12 +210,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
           sourceDraftBinding: sourceDraftBinding)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
-        let selectionAnchor, let selectionHead):
+        let selectionAnchor, let selectionHead, let clipboardImage):
         .applyImageImport(
           requestID: requestID, documentID: documentID, revision: revision,
           documentEpoch: documentEpoch, assetID: assetID, uri: uri, alt: alt,
           title: title, displayURL: displayURL,
-          selectionAnchor: selectionAnchor, selectionHead: selectionHead)
+          selectionAnchor: selectionAnchor, selectionHead: selectionHead,
+          clipboardImageToken: clipboardImage?.token)
       case .imageDescriptors(let documentEpoch, let ownership, let descriptors):
         .setImageDescriptors(
           requestID: requestID, documentID: documentID, revision: revision,
@@ -253,6 +260,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
   private var sourceTableConfirmation: (requestID: String, isCurrent: () -> Bool)?
+  private var approvedClipboardImageRequestID: String?
   private let maximumSnapshotAttempts = 3
   private let maximumEditorCommandAttempts = 3
 
@@ -604,6 +612,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     displayURL: URL,
     selectionAnchor: Int,
     selectionHead: Int,
+    clipboardTarget: (
+      token: String, state: BridgeEditorState, isCurrent: () -> Bool, didApprove: () -> Void
+    )? = nil,
     completion: @escaping (Error?) -> Void
   ) {
     enqueueMutation(
@@ -611,7 +622,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         documentEpoch: documentEpoch.uuidString.lowercased(),
         assetID: assetID.uuidString.lowercased(), uri: uri, alt: alt,
         title: title, displayURL: displayURL.absoluteString,
-        selectionAnchor: selectionAnchor, selectionHead: selectionHead),
+        selectionAnchor: selectionAnchor, selectionHead: selectionHead,
+        clipboardImage: clipboardTarget.map { ($0.token, $0.didApprove) }),
+      requiredBinding: clipboardTarget.map { ($0.state.documentID, $0.state.revision) },
+      isCurrent: clipboardTarget?.isCurrent,
       completion: completion)
   }
 
@@ -730,6 +744,24 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       }
       sourceTableConfirmation = nil
       replyHandler(confirmation.isCurrent(), nil)
+      return
+    }
+    if message.name == "darterClipboardImage" {
+      guard let activeEditorCommand, activeEditorCommand.requestID == requestID,
+        let didApprove = activeEditorCommand.request.payload.clipboardImageApproval,
+        approvedClipboardImageRequestID != requestID,
+        let binding = activeEditorCommand.request.binding,
+        lifecycle == .ready, pendingLoadRequestID == acceptedLoadRequestID,
+        revisionTracker.documentID == binding.documentID,
+        revisionTracker.latestRevision == binding.revision,
+        activeEditorCommand.request.isCurrent?() == true
+      else {
+        replyHandler(false, nil)
+        return
+      }
+      approvedClipboardImageRequestID = requestID
+      didApprove()
+      replyHandler(true, nil)
       return
     }
     guard message.name == "darterFormulaCopy", requestID == pendingFormulaSaveConfirmationID,
@@ -865,6 +897,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         revisionTracker.documentID == binding.documentID
         && revisionTracker.latestRevision == binding.revision
         && state.documentID == binding.documentID && state.revision == binding.revision
+    } else if let activeEditorCommand,
+      activeEditorCommand.request.payload.clipboardImageApproval != nil,
+      let binding = activeEditorCommand.request.binding
+    {
+      exactBindingWasCurrent =
+        approvedClipboardImageRequestID == event.requestID
+        && state.documentID == binding.documentID && state.revision == binding.revision + 1
     } else {
       exactBindingWasCurrent = true
     }
@@ -881,6 +920,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       activeEditorCommand.requestID == requestID
     else { return }
     self.activeEditorCommand = nil
+    if approvedClipboardImageRequestID == requestID {
+      approvedClipboardImageRequestID = nil
+    }
     guard exactBindingWasCurrent else {
       activeEditorCommand.request.completion(EditorBridgeError.staleRevision)
       processNextEditorCommand()
@@ -1015,7 +1057,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         )
       } else {
         activeEditorCommand.request.completion(error)
-        delegate?.editorBridge(self, didReceiveRecoverableError: error)
+        if activeEditorCommand.request.payload.clipboardImageApproval == nil {
+          delegate?.editorBridge(self, didReceiveRecoverableError: error)
+        }
       }
       processNextEditorCommand()
       return
@@ -1129,6 +1173,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   private func failEditorCommands(_ error: Error) {
     sourceTableConfirmation = nil
+    approvedClipboardImageRequestID = nil
     let queued = editorCommandQueue
     editorCommandQueue.removeAll()
     let active = activeEditorCommand

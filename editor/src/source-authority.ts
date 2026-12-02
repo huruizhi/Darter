@@ -44,6 +44,21 @@ export type ManagedImageInsertion = {
   alt: string;
   title: string | null;
 };
+
+function canonicalImageURIs(doc: PMNode): string[] {
+  const imageURIs: string[] = [];
+  doc.descendants(node => {
+    if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
+      imageURIs.push(node.attrs.href);
+    }
+  });
+  return imageURIs;
+}
+
+export function confirmedSavedImageOwners(raw: string): string[] | undefined {
+  const parsed = parse(raw);
+  return parsed.issues.length ? undefined : canonicalImageURIs(parsed.doc);
+}
 export type ManagedImageRewrite = { assetID: string; from: string; to: string };
 export type CanonicalImageOwnership = {
   readonly raw: string;
@@ -887,17 +902,7 @@ export class SourceAuthoritySession {
   }
 
   captureImageOwnership(): CanonicalImageOwnership {
-    return { raw: this.currentRaw, imageURIs: this.imageURIsIn(this.state.doc) };
-  }
-
-  private imageURIsIn(doc: PMNode): string[] {
-    const imageURIs: string[] = [];
-    doc.descendants(node => {
-      if (node.type.name === 'image' && typeof node.attrs.href === 'string' && node.attrs.href) {
-        imageURIs.push(node.attrs.href);
-      }
-    });
-    return imageURIs;
+    return { raw: this.currentRaw, imageURIs: canonicalImageURIs(this.state.doc) };
   }
 
   captureBlockMathInsertion(): BlockMathSource | undefined {
@@ -2416,7 +2421,39 @@ export class SourceAuthoritySession {
     return true;
   }
 
-  insertImage(value: ManagedImageInsertion): boolean {
+  hasClipboardImagePosition(): boolean {
+    const { selection } = this.state;
+    return this.saveEligible && !this.draft && selection instanceof TextSelection &&
+      selection.$from.sameParent(selection.$to) &&
+      selection.$from.parent.type.contentMatch.matchType(schema.nodes.image) !== null;
+  }
+
+  canInsertClipboardImage(): boolean {
+    const probe = { uri: 'darter-draft://asset/clipboard-image', alt: '', title: null };
+    try {
+      const { from, to } = this.rawImageReplacement();
+      const raw = this.currentRaw.slice(0, from) + markdownImage(probe) + this.currentRaw.slice(to);
+      return this.provesClipboardImage(probe, this.parseSource(raw));
+    } catch { return false; }
+  }
+
+  private rawImageReplacement() {
+    const { anchor, head } = this.rawSelection;
+    return { from: Math.min(anchor, head), to: Math.max(anchor, head) };
+  }
+
+  private provesClipboardImage(value: ManagedImageInsertion, parsed: ReturnType<typeof parse>): boolean {
+    const { selection } = this.state;
+    if (parsed.issues.length || !this.hasClipboardImagePosition() || !this.hasExactVisualSelection()) return false;
+    const node = schema.nodes.image.create({ href: value.uri, alt: value.alt, title: value.title });
+    const parsedImage = parsed.doc.nodeAt(selection.from);
+    if (parsedImage?.type !== schema.nodes.image) return false;
+    // Source delimiters decide whether the image inherits a mark. Compare
+    // the whole projection against replacing just the selected inline span.
+    return parsed.doc.eq(this.state.tr.replaceSelectionWith(node.mark(parsedImage.marks), false).doc);
+  }
+
+  insertImage(value: ManagedImageInsertion, requireClipboardProof = false): boolean {
     if (this.composing) return this.guard('image_import');
     if (this.draftDirty || this.issues.length || this.unresolvedIntent) {
       this.diagnostic = '源码草稿、含混原文或未解决输入存在；图片已由原生保留但不能应用到当前原文';
@@ -2426,11 +2463,11 @@ export class SourceAuthoritySession {
     const before = this.snapshot();
     try {
       const image = markdownImage(value);
-      const from = Math.min(this.rawSelection.anchor, this.rawSelection.head);
-      const to = Math.max(this.rawSelection.anchor, this.rawSelection.head);
+      const { from, to } = this.rawImageReplacement();
       const raw = this.currentRaw.slice(0, from) + image + this.currentRaw.slice(to);
       const parsed = this.parseSource(raw);
       if (parsed.issues.length) throw Error(parsed.issues[0].message);
+      if (requireClipboardProof && !this.provesClipboardImage(value, parsed)) return false;
       this.currentRaw = raw;
       this.state = createInkoraProjectionState(parsed.doc, this.options);
       this.issues = [];
@@ -2508,7 +2545,7 @@ export class SourceAuthoritySession {
       const raw = applyNativePatches(candidate, mapped);
       const parsed = parse(raw);
       if (parsed.issues.length) return;
-      return { raw, parsed, formulaShift, imageURIs: this.imageURIsIn(parsed.doc) };
+      return { raw, parsed, formulaShift, imageURIs: canonicalImageURIs(parsed.doc) };
     } catch { return; }
   }
 
