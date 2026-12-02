@@ -818,11 +818,14 @@ struct BridgeEditorEvent: Codable, Equatable {
       else { throw BridgeProtocolValidationError.missingField("commands") }
       try Self.validateRevision(revision)
       if let state {
+        let hasClipboardSelection =
+          viewMode == .visual && state.selectionAnchor != nil
+          && state.selectionHead != nil
+          && (availableCommands?.contains(.insertClipboardImage) == true
+            || availableCommands?.contains(.insertClipboardLink) == true)
         guard state.documentID == documentID, state.revision == revision,
           state.viewMode == viewMode,
-          state.sourceDraftBinding != nil || state.sourceLinkBinding != nil
-            || (viewMode == .visual && availableCommands?.contains(.insertClipboardImage) == true
-              && state.selectionAnchor != nil && state.selectionHead != nil)
+          state.sourceDraftBinding != nil || state.sourceLinkBinding != nil || hasClipboardSelection
         else { throw BridgeProtocolValidationError.missingField("state.sourceBinding") }
         try Self.validateSelectionBindings(state)
       }
