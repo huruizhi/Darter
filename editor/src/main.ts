@@ -20,6 +20,7 @@ import {
   type RuntimeChangeKind,
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
+import { alignsWholeTable } from "./table-commands";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
 import { sameSearchResult } from "./visual-search";
@@ -152,7 +153,7 @@ let activeDocumentID: string | undefined;
 let activeRevision: number | undefined;
 let loadEpoch = 0;
 let acceptedLoadRequestID: string | undefined;
-let blockMathEditingAllowed = true;
+let documentEditingAllowed = true;
 let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
@@ -412,9 +413,16 @@ function availableEditorCommands({
   if (status.canRedo) commands.push("redo");
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
-    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid),
-    ...current.availableVisualTableCommands(verifyTables));
+    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid));
+  if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
   return commands;
+}
+
+function visualTableBinding(): string | undefined {
+  const proof = runtime?.visualTableProofVersion;
+  if (documentEditingAllowed && acceptedLoadRequestID && proof !== undefined) {
+    return `${acceptedLoadRequestID}:${proof}`;
+  }
 }
 
 function editorCommandState(verification?: CommandVerification) {
@@ -485,7 +493,7 @@ document.addEventListener("selectionchange", () => queueMicrotask(publishCommand
 function performEditorAction(command: EditorCommand): boolean {
   if (isTableEditorCommand(command)) {
     const current = runtime;
-    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+    return !!current && documentEditingAllowed && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualTableCommand(command);
   }
   if (isVisualFormatCommand(command)) {
@@ -934,7 +942,8 @@ function postToNative(
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
     const { commands, sourceSelection } = editorCommandState(verification);
-    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection } };
+    const tableCommandBinding = commands.availableCommands.some(alignsWholeTable) ? visualTableBinding() : undefined;
+    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection]);
   }
   const serialized = encodeEditorMessage(message);
@@ -1000,7 +1009,8 @@ window.darter = {
           break;
         case "setBlockMathEditingAllowed":
           if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
-            blockMathEditingAllowed = command.blockMathEditingAllowed;
+            documentEditingAllowed = command.blockMathEditingAllowed;
+            runtime?.invalidateVisualTableProof?.();
             publishCommandAvailability();
           }
           break;
@@ -1020,7 +1030,7 @@ window.darter = {
               searchPanel.resetForNewDocument();
               loadEpoch += 1;
               acceptedLoadRequestID = command.requestID;
-              blockMathEditingAllowed = command.blockMathEditingAllowed !== false;
+              documentEditingAllowed = command.blockMathEditingAllowed !== false;
               linkEditorHost.querySelector(".sidebar-source-location")?.remove();
               linkEditorHost.querySelector(".sidebar-navigation-review")?.remove();
               closeLinkEditor();
@@ -1029,7 +1039,7 @@ window.darter = {
               const runtimeEpoch = loadEpoch;
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
-                allowsBlockMathEditing: () => blockMathEditingAllowed,
+                allowsBlockMathEditing: () => documentEditingAllowed,
                 onLinkRequest: (binding) => {
                   const owner = runtime;
                   if (owner) openLinkEditor(owner, binding.attrs, attrs => owner.applyLinkEdit(binding, attrs));
@@ -1173,6 +1183,8 @@ window.darter = {
                   command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
                   command.selectionHead !== runtime?.directedSelection.selectionHead
                 )) return false;
+                if (alignsWholeTable(command.command) &&
+                    (!command.tableCommandBinding || command.tableCommandBinding !== visualTableBinding())) return false;
                 return performEditorAction(command.command);
               }
               return !documentCommandBlocked && (command.command === "undo"

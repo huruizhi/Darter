@@ -1,4 +1,4 @@
-import { TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
+import { alignsWholeTable, TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
 export const TABLE_EDITOR_COMMANDS = Object.keys(TABLE_MENU_COMMANDS) as TableMenuCommand[];
@@ -60,6 +60,7 @@ export interface EditorState {
   viewMode?: EditorViewMode;
   sourceDraftBinding?: SourceDraftCommandBinding;
   sourceLinkBinding?: SourceDraftCommandBinding;
+  tableCommandBinding?: string;
 }
 
 export interface SourceDraftCommandBinding {
@@ -168,6 +169,7 @@ export type NativeCommand = PresentationCommand
       selectionAnchor?: number;
       selectionHead?: number;
       sourceDraftBinding?: SourceDraftCommandBinding;
+      tableCommandBinding?: string;
     }
   | {
       protocolVersion: 1;
@@ -386,6 +388,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         } : {}),
         ...(value.sourceDraftBinding !== undefined ? {
           sourceDraftBinding: requireSourceDraftBinding(value.sourceDraftBinding),
+        } : {}),
+        ...(alignsWholeTable(command) && value.tableCommandBinding !== undefined ? {
+          tableCommandBinding: requireString(value, "tableCommandBinding"),
         } : {}),
       };
     }

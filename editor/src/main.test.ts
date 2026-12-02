@@ -19,6 +19,7 @@ interface SentMessage {
     selectionAnchor?: number;
     selectionHead?: number;
     sourceDraftBinding?: unknown;
+    tableCommandBinding?: string;
     availableCommands?: string[];
   };
   [key: string]: unknown;
@@ -1811,7 +1812,8 @@ it.each(["tableAlignRight", "tableAlignAllRight"])("%s 只在明确查询时验�
     const query = (verifyTables = true) => receive("queryState", { verifyTables, observeCommands: true })!.state!;
     const action = (target: SentMessage["state"], overrides: Record<string, unknown> = {}) =>
       receive("executeCommand", { command,
-        selectionAnchor: target!.selectionAnchor, selectionHead: target!.selectionHead, ...overrides });
+        selectionAnchor: target!.selectionAnchor, selectionHead: target!.selectionHead,
+        tableCommandBinding: target!.tableCommandBinding, ...overrides });
     const refused = (message: SentMessage | undefined, code = "command_rejected") =>
       expect(message).toMatchObject({ type: "editorError", code });
     const assertUnavailable = (state: ReturnType<typeof query>) =>
@@ -1840,6 +1842,15 @@ it.each(["tableAlignRight", "tableAlignAllRight"])("%s 只在明确查询时验�
     refused(action(current, { documentID: "different" }), "stale_revision");
     refused(action(current, { revision: 1 }), "stale_revision");
     refused(action(current, { selectionAnchor: current.selectionHead, selectionHead: current.selectionAnchor }));
+    if (command === "tableAlignAllRight") {
+      refused(action(current, { tableCommandBinding: undefined }));
+      select(2, 2);
+      select(0, 0);
+      const returned = query();
+      expect(returned).toMatchObject({ selectionAnchor: current.selectionAnchor, selectionHead: current.selectionHead });
+      expect(returned.tableCommandBinding).not.toBe(current.tableCommandBinding);
+      refused(action(current));
+    }
 
     h.searchButton().click();
     expect(h.dom.window.document.activeElement).toBe(h.searchQuery());
@@ -1891,7 +1902,7 @@ it.each([
   const target = h.sent.find(message => message.requestID === "menu-unpiped")!.state!;
   expect(target.availableCommands).toContain(command);
   h.receive({ type: "executeCommand", requestID: "edit-unpiped", command, documentID, revision: 0,
-    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead });
+    selectionAnchor: target.selectionAnchor, selectionHead: target.selectionHead, tableCommandBinding: target.tableCommandBinding });
   expect(h.sent.find(message => message.requestID === "edit-unpiped")).toMatchObject({
     type: "stateChanged", state: { revision: 1, canUndo: true },
   });

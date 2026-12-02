@@ -18,6 +18,10 @@ export const TABLE_MENU_COMMANDS = {
 export type TableMenuCommand = keyof typeof TABLE_MENU_COMMANDS;
 export type TableCommandType = typeof TABLE_MENU_COMMANDS[TableMenuCommand] | "move_row" | "move_column" | "resize";
 
+export function alignsWholeTable(command: string): boolean {
+  return command === "tableAlignAllLeft" || command === "tableAlignAllCenter" || command === "tableAlignAllRight";
+}
+
 export function tableCommandAlignment(type: TableCommandType): { alignment: TableAlignment; allColumns: boolean } | undefined {
   if (!type.startsWith("align_")) return;
   const allColumns = type.startsWith("align_all_");

@@ -293,7 +293,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let document, editorState?.documentID == document.bridgeDocumentID,
       bridge?.canPresentDocument == true
     else { return }
-    bridge?.updateBlockMathEditingAllowed(hasWritableDocument)
+    bridge?.updateDocumentEditingAllowed(hasWritableDocument)
     bridge?.presentDocument(title: document.displayName)
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil
@@ -459,6 +459,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
+    if command.alignsWholeTable, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
     if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
@@ -608,6 +609,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
+        if command.alignsWholeTable, state.tableCommandBinding != origin.tableCommandBinding {
+          return
+        }
         if command == .insertHorizontalRule || sourceInsertion {
           guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             state.viewMode == origin.viewMode,
@@ -720,7 +724,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
       sourceDraftBinding: sourceState?.sourceDraftBinding,
-      sourceLinkBinding: sourceState?.sourceLinkBinding)
+      sourceLinkBinding: sourceState?.sourceLinkBinding,
+      tableCommandBinding: state.tableCommandBinding)
     NSApplication.shared.mainMenu?.update()
   }
 
@@ -733,6 +738,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   @objc private func editorWindowDidResignKey(_ notification: Notification) {
     if let window = notification.object as? NSWindow, window === webView?.window {
       editorCommandWindowGeneration += 1
+      bridge?.updateDocumentEditingAllowed(hasWritableDocument, invalidatingTableCommands: true)
     }
   }
 

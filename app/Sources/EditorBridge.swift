@@ -163,7 +163,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     case editorCommand(BridgeEditorCommand)
     case selectionCommand(
       BridgeEditorCommand, anchor: Int, head: Int,
-      sourceDraftBinding: BridgeSourceDraftCommandBinding?,
+      sourceDraftBinding: BridgeSourceDraftCommandBinding?, tableCommandBinding: String?,
       isCurrent: () -> Bool)
     case imageImport(
       documentEpoch: String, assetID: String, uri: String, alt: String,
@@ -197,11 +197,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command)
-      case .selectionCommand(let command, let anchor, let head, let sourceDraftBinding, _):
+      case .selectionCommand(
+        let command, let anchor, let head, let sourceDraftBinding, let tableCommandBinding, _):
         .execute(
           requestID: requestID, documentID: documentID, revision: revision,
           command: command, selectionAnchor: anchor, selectionHead: head,
-          sourceDraftBinding: sourceDraftBinding)
+          sourceDraftBinding: sourceDraftBinding, tableCommandBinding: tableCommandBinding)
       case .imageImport(
         let documentEpoch, let assetID, let uri, let alt, let title, let displayURL,
         let selectionAnchor, let selectionHead):
@@ -485,13 +486,14 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   var canPresentDocument: Bool { lifecycle == .ready && acceptedLoadRequestID != nil }
 
-  func updateBlockMathEditingAllowed(_ allowed: Bool) {
+  func updateDocumentEditingAllowed(_ allowed: Bool, invalidatingTableCommands: Bool = false) {
     blockMathEditingAllowed = allowed
     guard canPresentDocument, let documentID = revisionTracker.documentID,
-      let loadRequestID = acceptedLoadRequestID, sentBlockMathEditingAllowed != allowed
+      let loadRequestID = acceptedLoadRequestID,
+      invalidatingTableCommands || sentBlockMathEditingAllowed != allowed
     else { return }
-    // A file permission change belongs to the accepted load, even when a
-    // Web content revision is already in flight.
+    // The accepted load owns writability and the window's table proof.
+    // Republish on key loss to invalidate requests already delivered to WebKit.
     sentBlockMathEditingAllowed = allowed
     sendImmediately(
       BridgeNativeCommand(
@@ -591,6 +593,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     enqueueMutation(
       .selectionCommand(
         command, anchor: anchor, head: head, sourceDraftBinding: state.sourceDraftBinding,
+        tableCommandBinding: command.alignsWholeTable ? state.tableCommandBinding : nil,
         isCurrent: isCurrent),
       requiredBinding: (state.documentID, state.revision), completion: completion)
   }
@@ -886,7 +889,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       processNextEditorCommand()
       return
     }
-    if case .selectionCommand(.insertTable, _, _, let sourceDraftBinding?, let isCurrent) =
+    if case .selectionCommand(.insertTable, _, _, let sourceDraftBinding?, _, let isCurrent) =
       activeEditorCommand.request.payload
     {
       sourceTableConfirmation = (
@@ -1081,7 +1084,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       processNextEditorCommand()
       return
     }
-    if case .selectionCommand(_, _, _, _, let isCurrent) = request.payload,
+    if case .selectionCommand(_, _, _, _, _, let isCurrent) = request.payload,
       request.binding?.documentID != documentID || request.binding?.revision != revision
         || !isCurrent()
     {

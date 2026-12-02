@@ -859,8 +859,9 @@ function tableCommandSourceRange(
   });
   const tableIndex = tables.indexOf(tablePos);
   if (tableIndex < 0) return null;
-  const lines = sourceLines(source, 0, source.length);
-  const tokens = tableTokenizer.parse(source.replace(/^\uFEFF/, ' '), {});
+  const start = emptySourceAnchor(source);
+  const lines = sourceLines(source, start, source.length);
+  const tokens = tableTokenizer.parse(source.slice(start), {});
   const candidates = tokens.filter(token => token.type === 'table_open' && token.map &&
     lines[token.map[0]]?.start >= owner.start && lines[token.map[0]]!.start < owner.end);
   const token = candidates[tableIndex];
@@ -1251,6 +1252,10 @@ export function planNativeTransaction(
     const listLift = listJoinPlan(source, state, tr, position);
     if (listLift) return listLift;
   }
+  // Table alignment can update several cell attributes in one atomic edit.
+  const table = tableCommandPlan(source, state, tr, ranges, fallbackEol, parseCandidate);
+  if (table) return table;
+
   const supplemental = tr.steps.slice(1).map(step => step.toJSON() as Record<string, any>);
   if (supplemental.some(step => step.stepType !== 'addMark' && step.stepType !== 'removeMark' && !(step.stepType === 'replace' && step.structure))) {
     // A real wrapping input rule can delete its prefix and wrap the remaining
@@ -1302,8 +1307,6 @@ export function planNativeTransaction(
   const insertedTable = insertTablePlan(source, state, tr, ranges, fallbackEol);
   if (insertedTable) return insertedTable;
 
-  const table = tableCommandPlan(source, state, tr, ranges, fallbackEol, parseCandidate);
-  if (table) return table;
   const imageAttributes = imageAttributePlan(source, state, step, position);
   if (imageAttributes) return imageAttributes;
 

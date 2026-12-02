@@ -298,9 +298,10 @@ final class BridgeProtocolTests: XCTestCase {
       .formatBold, .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight,
     ]
     for action in actions {
+      let binding = action.alignsWholeTable ? "load:1" : nil
       let reverse = BridgeNativeCommand.execute(
         requestID: "selection-1", documentID: "doc-1", revision: 8, command: action,
-        selectionAnchor: 6, selectionHead: 2)
+        selectionAnchor: 6, selectionHead: 2, tableCommandBinding: binding)
       try reverse.validate()
       let decoded = try JSONDecoder().decode(
         BridgeNativeCommand.self, from: JSONEncoder().encode(reverse))
@@ -311,9 +312,18 @@ final class BridgeProtocolTests: XCTestCase {
       ] {
         let invalid = BridgeNativeCommand.execute(
           requestID: "selection-invalid", documentID: "doc-1", revision: 8, command: action,
-          selectionAnchor: anchor, selectionHead: head)
+          selectionAnchor: anchor, selectionHead: head, tableCommandBinding: binding)
         XCTAssertThrowsError(try invalid.validate()) { error in
           XCTAssertEqual(error as? BridgeProtocolValidationError, .missingField("selection"))
+        }
+      }
+      if action.alignsWholeTable {
+        let missingBinding = BridgeNativeCommand.execute(
+          requestID: "binding-missing", documentID: "doc-1", revision: 8, command: action,
+          selectionAnchor: 6, selectionHead: 2)
+        XCTAssertThrowsError(try missingBinding.validate()) { error in
+          XCTAssertEqual(
+            error as? BridgeProtocolValidationError, .missingField("tableCommandBinding"))
         }
       }
     }

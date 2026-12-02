@@ -70,10 +70,7 @@ function contextFor(state: EditorState, tablePos: number): TableContext | null {
   return { table, tablePos, rows, rowIndex, columnIndex };
 }
 
-function rebuildTable(
-  context: TableContext, command: TableCommandType, details: Partial<TableCommandMeta>,
-  alignmentCommand: ReturnType<typeof tableCommandAlignment>,
-): PMNode | null {
+function rebuildTable(context: TableContext, command: TableCommandType, details: Partial<TableCommandMeta>): PMNode | null {
   const { table, rows, rowIndex, columnIndex } = context;
   const schema = table.type.schema;
   const head = rows[0];
@@ -144,17 +141,6 @@ function rebuildTable(
       resize(bodyRows[index], false) : schema.nodes.table_row.createChecked(null,
         Array.from({ length: size.columns }, (_unused, column) =>
           schema.nodes.table_cell.create({ alignment: nextHead.child(column).attrs.alignment }))));
-  } else if (alignmentCommand) {
-    const { alignment, allColumns } = alignmentCommand;
-    const align = (row: PMNode): PMNode => {
-      const cells: PMNode[] = [];
-      row.forEach((cell, _offset, index) => cells.push((allColumns || index === columnIndex) && cell.attrs.alignment !== alignment
-        ? cell.type.create({ ...cell.attrs, alignment }, cell.content, cell.marks)
-        : cell));
-      return schema.nodes.table_row.createChecked(null, cells);
-    };
-    nextHead = align(nextHead);
-    nextBody = nextBody.map(align);
   }
   const headSection = schema.nodes.table_head.createChecked(null, nextHead);
   const sections = [headSection];
@@ -200,15 +186,26 @@ export function tableCommandTransaction(
   if (type === "delete_table") {
     return deleteTable(state, tablePos, tablePos + context.table.nodeSize).setMeta("inkoraTableCommand", meta);
   }
-  const alignment = tableCommandAlignment(type);
-  const next = rebuildTable(context, type, details, alignment);
-  if (!next || next.eq(context.table)) return null;
-  const tr = state.tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
-  if (alignment?.allColumns) {
-    // Alignment changes only cell attributes, so both visual endpoints still have the same positions.
-    const { anchor, head } = state.selection;
-    return tr.setSelection(TextSelection.create(tr.doc, anchor, head)).setMeta("inkoraTableCommand", meta);
+  const tr = state.tr.setMeta("inkoraTableCommand", meta);
+  const alignmentCommand = tableCommandAlignment(type);
+  if (alignmentCommand) {
+    const { alignment, allColumns } = alignmentCommand;
+    context.table.descendants((cell, offset, _parent, column) => {
+      if (cell.type.name !== "table_cell" && cell.type.name !== "table_header") return;
+      if ((allColumns || column === context.columnIndex) && cell.attrs.alignment !== alignment) {
+        tr.setNodeAttribute(tablePos + offset + 1, "alignment", alignment);
+      }
+      // Attribute steps preserve the descendants, including protected inline atoms.
+      return false;
+    });
+    if (!tr.docChanged) return null;
+    if (allColumns) return tr;
+  } else {
+    const rebuilt = rebuildTable(context, type, details);
+    if (!rebuilt || rebuilt.eq(context.table)) return null;
+    tr.replaceWith(tablePos, tablePos + context.table.nodeSize, rebuilt);
   }
+  const next = tr.doc.nodeAt(tablePos)!;
   const targetRow = Math.min(type === "move_row" ? details.targetIndex! : context.rowIndex, tableRows(next).length - 1);
   const targetColumn = Math.min(type === "move_column" ? details.targetIndex! : context.columnIndex, tableRows(next)[0].childCount - 1);
   const positions: number[][] = [];
@@ -217,7 +214,7 @@ export function tableCommandTransaction(
     if (["table_cell", "table_header"].includes(child.type.name)) positions.at(-1)!.push(tablePos + offset + 2);
   });
   const caret = positions[targetRow][targetColumn];
-  return tr.setSelection(TextSelection.create(tr.doc, caret)).setMeta("inkoraTableCommand", meta);
+  return tr.setSelection(TextSelection.create(tr.doc, caret));
 }
 
 export function applyTableCommand(

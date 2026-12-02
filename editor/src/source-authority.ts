@@ -17,7 +17,7 @@ import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
-import type { TableCommandMeta } from "./table-commands";
+import { tableCommandAlignment, type TableCommandMeta } from "./table-commands";
 import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
 import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
@@ -1978,14 +1978,27 @@ export class SourceAuthoritySession {
       const anchor = transaction.selection.anchor - tablePos;
       const head = transaction.selection.head - tablePos;
       if (!meta || meta.tablePos !== tablePos || meta.type === 'delete_table' ||
-          this.state !== state || transaction.before !== state.doc || transaction.steps.length !== 1 ||
+          this.state !== state || transaction.before !== state.doc ||
           replacement?.type !== before.type || Math.min(anchor, head) < 1 ||
           Math.max(anchor, head) >= replacement.nodeSize) return full(transaction);
-      const step = transaction.steps[0].toJSON();
-      if (step.stepType !== 'replace' || step.from !== tablePos || step.to !== tablePos + before.nodeSize) {
-        return full(transaction);
+      const candidate = local.state.tr;
+      const alignment = tableCommandAlignment(meta.type);
+      if (alignment) {
+        for (const step of transaction.steps) {
+          const change = step.toJSON();
+          const position = change.pos - tablePos;
+          if (change.stepType !== 'attr' || change.attr !== 'alignment' || change.value !== alignment.alignment ||
+              !Number.isInteger(position) || position <= 0 || position >= before.nodeSize) return full(transaction);
+          const cell = candidate.doc.nodeAt(position);
+          if (cell?.type.name !== 'table_cell' && cell?.type.name !== 'table_header') return full(transaction);
+          candidate.setNodeAttribute(position, 'alignment', alignment.alignment);
+        }
+      } else {
+        const step = transaction.steps[0]?.toJSON();
+        if (transaction.steps.length !== 1 || step?.stepType !== 'replace' ||
+            step.from !== tablePos || step.to !== tablePos + before.nodeSize) return full(transaction);
+        candidate.replaceWith(0, isolated.nodeSize, replacement);
       }
-      const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
       candidate.setSelection(TextSelection.create(candidate.doc, anchor, head))
         .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
       const proved = local.provenDocumentChange(candidate);
