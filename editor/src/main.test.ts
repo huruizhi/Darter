@@ -1330,7 +1330,13 @@ it.each([
   ["//example.test:443/路径(a)", "//example.test:443/%E8%B7%AF%E5%BE%84(a)"],
   ["http://localhost:8080/a", "http://localhost:8080/a"],
   ["mailto:author@example.test", "mailto:author@example.test"],
+  ["xmpp:author@example.test", "xmpp:author@example.test"],
   ["ftp://example.test/file", "ftp://example.test/file"],
+  ["ftp://[::1]:2121/file", "ftp://%5B::1%5D:2121/file"],
+  ["ftp://例子.test/路径(a)", "ftp://%E4%BE%8B%E5%AD%90.test/%E8%B7%AF%E5%BE%84(a)"],
+  ["wss://example.test:8443/channel", "wss://example.test:8443/channel"],
+  ["obsidian://open?vault=notes", "obsidian://open?vault=notes"],
+  ["gopher://example.test:70/file", "gopher://example.test:70/file"],
 ])("源码链接保留可解析的地址 %s", async (href, expected) => {
   const h = await bootMain();
   const documentID = "supported-source-link";
@@ -1349,7 +1355,11 @@ it.each([
   expect(h.editorHost().querySelector("a")?.getAttribute("href")).toBe(expected);
 });
 
-it.each(["//example.com:invalid", "//[broken", "///missing-host", "https://"])(
+it.each([
+  "//example.com:invalid", "//[broken", "///missing-host", "https://",
+  "ftp://", "ftp://example.com:invalid", "ftp://example.test:70000/file", "ftp://[broken",
+  "ws://", "wss://example.test:invalid", "gopher://example.test:invalid",
+])(
   "源码链接拒绝无效的服务器地址 %s", async href => {
     const h = await bootMain();
     const documentID = "invalid-source-link";
@@ -1366,10 +1376,12 @@ it.each(["//example.com:invalid", "//[broken", "///missing-host", "https://"])(
     form.querySelector<HTMLInputElement>(".link-editor-href")!.value = href;
     form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
     expect(area.value).toBe("甲段正文\n");
+    expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([0, 2, "backward"]);
     expect(h.linkEditor()?.querySelector(".link-editor-status")?.textContent).toBeTruthy();
     form.querySelector<HTMLButtonElement>(".link-editor-cancel")!.click();
     h.receive({ type: "queryState", requestID: "invalid-link-state" });
-    expect(h.sent.at(-1)?.state).toMatchObject({ canUndo: false, revision: 0, dirty: false });
+    expect(h.sent.at(-1)?.state).toMatchObject({ canUndo: false, canRedo: false, revision: 0, dirty: false,
+      selectionAnchor: 2, selectionHead: 0 });
     h.receive({ type: "createSnapshot", requestID: "invalid-link-snapshot", documentID, revision: 0 });
     expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
   },

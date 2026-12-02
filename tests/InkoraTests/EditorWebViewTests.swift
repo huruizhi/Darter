@@ -1853,6 +1853,98 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSourceLinkRejectsMalformedFTPAndCommitsValidFTP() async throws {
+    let raw = "甲段正文"
+    let type = "net.daringfireball.markdown"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    try await enterSourceMode(in: web)
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(menu.item(withTitle: "插入")?.submenu)
+    let link = try XCTUnwrap(insert.item(withTitle: "链接…"))
+    let action = try XCTUnwrap(link.action)
+    let selectionScript = """
+      (() => {
+        const area = document.querySelector('textarea#editor');
+        return [area.selectionStart, area.selectionEnd, area.selectionDirection];
+      })()
+      """
+
+    func confirm(_ address: String) async throws {
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('textarea').focus(); document.querySelector('textarea').setSelectionRange(0, 2, 'backward')"
+      )
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(link))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: link))
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.activeElement?.matches('.link-editor-href')"
+      ) {
+        $0 as? Bool == true
+      }
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('.link-editor-href').value = '\(address)';
+        document.querySelector('.link-editor-save').click();
+        """)
+    }
+
+    for invalid in ["ftp://", "ftp://example.com:invalid"] {
+      try await confirm(invalid)
+      _ = try await waitForJavaScriptValue(
+        in: web,
+        script:
+          "document.querySelector('.link-editor-status')?.textContent || document.querySelector('textarea').value"
+      ) { ($0 as? String)?.isEmpty == false && $0 as? String != raw }
+      let draftText = try await web.evaluateJavaScript(editorTextScript) as? String
+      XCTAssertEqual(draftText, raw, invalid)
+      let selection = try await web.evaluateJavaScript(selectionScript)
+      XCTAssertEqual(selection as? NSArray, [0, 2, "backward"] as NSArray, invalid)
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('.link-editor-cancel')?.click(); true;")
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo), invalid)
+      XCTAssertFalse(controller.canPerformEditorCommand(.redo), invalid)
+      XCTAssertEqual(document.bridgeRevision, 0, invalid)
+      XCTAssertEqual(try document.data(ofType: type), Data(raw.utf8), invalid)
+      if draftText != raw {
+        controller.inkoraUndo(nil)
+        _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+          $0 as? String == raw
+        }
+      } else {
+        let snapshot = try await requestSnapshot(from: controller)
+        XCTAssertEqual(snapshot.text, raw)
+        XCTAssertEqual(snapshot.revision, 0)
+      }
+    }
+
+    let linked = "[甲段](ftp://example.test/file)正文"
+    try await confirm("ftp://example.test/file")
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == linked
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(try document.data(ofType: type), Data(raw.utf8))
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) { $0 as? String == raw }
+    let restored = try await web.evaluateJavaScript(selectionScript)
+    XCTAssertEqual(restored as? NSArray, [0, 2, "backward"] as NSArray)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    controller.inkoraRedo(nil)
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String == linked
+    }
+    try await applySourceDraft(in: web)
+    let committed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(committed.text, linked)
+    XCTAssertEqual(committed.revision, 1)
+  }
+
+  @MainActor
   func testNativeSourceLinkRejectsHostlessHTTPAndPreservesTablePipes() async throws {
     let raw = "甲段正文\r\n\r\n| a | b |\r\n| --- | --- |\r\n| name | next |\r\n"
     let (document, controller, web) = try await loadedEditor(initialText: raw)
