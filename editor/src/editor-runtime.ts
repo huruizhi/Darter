@@ -182,6 +182,9 @@ export interface EditorRuntime {
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean): VisualInsertionCommand[];
   applyVisualInsertion(command: VisualInsertionCommand): boolean;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
+  readonly visualTableProofVersion?: number;
+  invalidateVisualTableProof?(): void;
+  captureVisualTableAlignment?(command: TableMenuCommand): (() => boolean) | undefined;
   applyVisualTableCommand(command: TableMenuCommand): boolean;
   applyImageDescriptors(values: readonly ImageResourceDescriptor[]): void;
   clipboardImageTarget?(verify: boolean): object | undefined;
@@ -1072,7 +1075,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return insertCodeBlock(before, view.dispatch, view) && view.state !== before;
   }
 
-  private provenTableCommands?: { state: EditorState; commands: TableMenuCommand[] };
+  private tableProofVersion = 0;
+  private provenTableCommands?: { state: EditorState; commands: TableMenuCommand[]; version: number };
+
+  get visualTableProofVersion(): number | undefined {
+    const proof = this.provenTableCommands;
+    return proof && proof.state === this.view?.state ? proof.version : undefined;
+  }
+
+  invalidateVisualTableProof(): void { this.provenTableCommands = undefined; }
 
   private visualTableTarget(view: EditorView) {
     const cell = selectedTableCell(view.state);
@@ -1095,7 +1106,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         if (transaction && prove(transaction)) commands.push(command);
       }
     }
-    this.provenTableCommands = { state: view.state, commands };
+    this.provenTableCommands = { state: view.state, commands, version: ++this.tableProofVersion };
     return commands;
   }
 
@@ -1106,6 +1117,22 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { tablePos, rowIndex, columnIndex } = cell;
     return applyTableCommand(view, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex },
       transaction => this.session.prepareTableCommand(transaction));
+  }
+
+  captureVisualTableAlignment(command: TableMenuCommand): (() => boolean) | undefined {
+    const view = this.focusedVisualView;
+    const cell = view && this.visualTableTarget(view);
+    if (!view || !cell) return;
+    const { tablePos, rowIndex, columnIndex } = cell;
+    const transaction = tableCommandTransaction(view.state, tablePos, TABLE_MENU_COMMANDS[command], { rowIndex, columnIndex });
+    const apply = transaction && this.session.captureTableAlignment(transaction);
+    if (!apply) return;
+    return () => {
+      if (this.focusedVisualView !== view || !apply()) return false;
+      view.updateState(this.session.state);
+      this.notifyChange("document");
+      return true;
+    };
   }
 
   private tableDialog?: () => void;
@@ -1896,6 +1923,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.sourceCompositionUnsubscribe?.();
     this.sourceCompositionUnsubscribe = undefined;
     if (this.view) {
+      this.invalidateVisualTableProof();
       this.view.dom.removeEventListener("compositionstart", this.handleCompositionStart);
       this.view.dom.removeEventListener("compositionend", this.handleCompositionEnd);
       this.view.destroy();

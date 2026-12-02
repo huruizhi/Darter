@@ -6,6 +6,7 @@ final class EditorViewMenu: NSMenu {}
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
   private weak var formatMenu: NSMenu?
   private weak var tableMenu: NSMenu?
+  private weak var tableAlignmentMenu: NSMenu?
   private weak var insertMenu: NSMenu?
   private weak var insertMenuEditor: EditorViewController?
   private weak var insertMenuResponder: NSView?
@@ -80,12 +81,22 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
         ("左对齐", .tableAlignLeft), ("居中", .tableAlignCenter), ("右对齐", .tableAlignRight),
         ("取消对齐", .tableAlignNone),
       ],
-      [("删除表格", .tableDelete)],
     ]
     for group in groups {
       menu.addItem(.separator())
       for (title, command) in group { addEditorAction(title, command, to: menu) }
     }
+    let alignment = NSMenu(title: "整表对齐")
+    addEditorAction("左对齐", .tableAlignAllLeft, to: alignment)
+    addEditorAction("居中", .tableAlignAllCenter, to: alignment)
+    addEditorAction("右对齐", .tableAlignAllRight, to: alignment)
+    let alignmentItem = NSMenuItem(title: "整表对齐", action: nil, keyEquivalent: "")
+    alignmentItem.submenu = alignment
+    menu.addItem(alignmentItem)
+    alignment.delegate = self
+    tableAlignmentMenu = alignment
+    menu.addItem(.separator())
+    addEditorAction("删除表格", .tableDelete, to: menu)
     let item = NSMenuItem(title: "表格", action: nil, keyEquivalent: "")
     item.submenu = menu
     menu.delegate = self
@@ -178,7 +189,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     in menu: NSMenu, using controller: EditorViewController, completion: @escaping () -> Void = {}
   ) {
     controller.refreshEditorCommands(
-      verifyFormats: menu === formatMenu, verifyTables: menu === tableMenu,
+      verifyFormats: menu === formatMenu,
+      verifyTables: menu === tableMenu || menu === tableAlignmentMenu,
       verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu,
       verifySourceLink: menu === insertMenu, verifySourceCodeBlock: menu === insertMenu,
       verifySourceTable: menu === tableMenu,

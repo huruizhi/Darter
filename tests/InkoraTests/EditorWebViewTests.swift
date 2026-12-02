@@ -416,8 +416,14 @@ final class EditorWebViewTests: XCTestCase {
       [
         "", "在上方插入行", "在下方插入行", "删除当前行",
         "", "在左侧插入列", "在右侧插入列", "删除当前列",
-        "", "左对齐", "居中", "右对齐", "取消对齐", "", "删除表格",
+        "", "左对齐", "居中", "右对齐", "取消对齐", "整表对齐", "", "删除表格",
       ])
+    let alignment = try XCTUnwrap(table.item(withTitle: "整表对齐")?.submenu)
+    XCTAssertEqual(alignment.items.map(\.title), ["左对齐", "居中", "右对齐"])
+    XCTAssertEqual(
+      alignment.items.compactMap { $0.representedObject as? String },
+      ["tableAlignAllLeft", "tableAlignAllCenter", "tableAlignAllRight"])
+    XCTAssertTrue(alignment.items.allSatisfy { $0.keyEquivalent.isEmpty })
     XCTAssertEqual(
       insert.items.map { $0.isSeparatorItem ? "" : $0.title },
       ["表格", "", "图片…", "从剪贴板插入图片…", "链接…", "", "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表"])
@@ -431,7 +437,8 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(insert.item(withTitle: "Mermaid 图表")?.keyEquivalent, "")
     XCTAssertEqual(
       insert.item(withTitle: "Mermaid 图表")?.representedObject as? String, "insertMermaid")
-    for item in (Array(insert.items.dropFirst()) + table.items).filter({ !$0.isSeparatorItem }) {
+    for item in (Array(insert.items.dropFirst()) + table.items + alignment.items)
+    where !item.isSeparatorItem && item.submenu == nil {
       XCTAssertNil(item.target)
       XCTAssertEqual(item.action, #selector(EditorViewController.inkoraEditorAction(_:)))
       item.target = recorder
@@ -451,9 +458,19 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeTableMenuChangesOnlyTheSelectedTableAndRestoresDirectedSelection() async throws {
+    try await exerciseNativeTableAlignment(wholeTable: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableAlignmentPreservesBytesAndRestoresDirectedSelection() async throws {
+    try await exerciseNativeTableAlignment(wholeTable: true)
+  }
+
+  @MainActor
+  private func exerciseNativeTableAlignment(wholeTable: Bool) async throws {
     let type = "net.daringfireball.markdown"
     let prefix = "__保留__  \r\n\r\n| 别处 |\r\n| --- |\r\n| 一 |\r\n\r\n"
-    let table = "| 甲 | 乙 |\r\n| ---- | --- |\r\n| 一 | 😀中\\|文 |"
+    let table = "| 甲 | 乙 |\r\n|\t----: | :---  |\n| 一 | 😀中\\|文 | extra |"
     let suffix = "\r\n\r\n# 相邻\n"
     let raw = prefix + table + suffix
     let bom = Data([0xEF, 0xBB, 0xBF])
@@ -478,8 +495,10 @@ final class EditorWebViewTests: XCTestCase {
     menus.install(in: mainMenu, editMenu: NSMenu())
     let submenu = try XCTUnwrap(
       mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
-    let align = try XCTUnwrap(submenu.item(withTitle: "居中"))
-    await refreshMenu(submenu, using: menus, in: controller)
+    let alignmentMenu =
+      wholeTable ? try XCTUnwrap(submenu.item(withTitle: "整表对齐")?.submenu) : submenu
+    let align = try XCTUnwrap(alignmentMenu.item(withTitle: "居中"))
+    await refreshMenu(alignmentMenu, using: menus, in: controller)
     XCTAssertFalse(controller.validateUserInterfaceItem(align))
     _ = try await web.evaluateJavaScript(
       """
@@ -488,7 +507,7 @@ final class EditorWebViewTests: XCTestCase {
       getSelection().setBaseAndExtent(text, 5, text, 2);
       document.dispatchEvent(new Event('selectionchange'));
       """)
-    await refreshMenu(submenu, using: menus, in: controller)
+    await refreshMenu(alignmentMenu, using: menus, in: controller)
     XCTAssertTrue(controller.validateUserInterfaceItem(align))
     let dispatch = NSApplication.shared.sendAction(
       try XCTUnwrap(align.action), to: controller, from: align)
@@ -499,9 +518,9 @@ final class EditorWebViewTests: XCTestCase {
         "document.querySelectorAll('#editor table')[1].querySelector('td:last-child').style.textAlign"
     ) { $0 as? String == "center" }
     let committed = try await requestSnapshot(from: controller)
-    XCTAssertEqual(
-      Data(committed.text.utf8),
-      Data((prefix + "| 甲 | 乙 |\r\n| ---- | :---: |\r\n| 一 | 😀中\\|文 |" + suffix).utf8))
+    let marker = wholeTable ? "|\t:----: | :---:  |" : "|\t----: | :---:  |"
+    let expected = prefix + "| 甲 | 乙 |\r\n" + marker + "\n| 一 | 😀中\\|文 | extra |" + suffix
+    XCTAssertEqual(Data(committed.text.utf8), Data(expected.utf8))
     XCTAssertEqual(committed.revision, original.revision + 1)
 
     try await waitForEditorCommand(.undo, enabled: true, in: controller)
@@ -529,6 +548,16 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(Data(redone.text.utf8), Data(committed.text.utf8))
     XCTAssertEqual(redone.revision, undone.revision + 1)
 
+    await refreshMenu(alignmentMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(align))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(align.action), to: controller, from: align))
+    let noOp = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(noOp.text.utf8), Data(redone.text.utf8))
+    XCTAssertEqual(noOp.revision, redone.revision)
+    XCTAssertTrue(controller.canPerformEditorCommand(.undo))
+    XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       document.save(to: url, ofType: type, for: .saveOperation) { error in
         if let error { continuation.resume(throwing: error) } else { continuation.resume() }
@@ -541,6 +570,635 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), saved)
     reopened.close()
+  }
+
+  @MainActor
+  func testNativeWholeTableAlignmentInNestedSingleColumnTable() async throws {
+    let prefix = "> 引用\r\n>\r\n> | 甲 |\r\n> | --- |\r\n> | 一 |\r\n>\r\n> | 乙 |\n"
+    let suffix = "\r\n> | 二 |\n\n尾部  "
+    let raw = prefix + "> |\t:----- \t|  " + suffix
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let alignment = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('#editor').focus();
+      const quoteCells = document.querySelectorAll('#editor blockquote td');
+      getSelection().collapse(quoteCells[1].firstChild, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    for (title, expected, style) in [
+      ("右对齐", prefix + "> |\t-----: \t|  " + suffix, "right"),
+      ("左对齐", raw, "left"),
+    ] {
+      let item = try XCTUnwrap(alignment.item(withTitle: title))
+      await refreshMenu(alignment, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      let revision = document.bridgeRevision
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelectorAll('#editor blockquote td')[1].style.textAlign"
+      ) { $0 as? String == style }
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(expected.utf8))
+      XCTAssertEqual(snapshot.revision, revision + 1)
+      await refreshMenu(alignment, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    }
+  }
+
+  @MainActor
+  func testNativeTableAlignmentMatrixPreservesDirectedMultiCellSelection() async throws {
+    let before = "| 前 |\r\n| :---: |\r\n| 表 |\r\n\r\n"
+    let start = "甲 | 乙 | 丙\n"
+    let initialMarker = "---: |\t:----- | --  "
+    let after = "\r\n一 | 二 | 三\n\n| 后 |\r\n| ---: |\r\n| 表 |\n"
+    let raw = before + start + initialMarker + after
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let table = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
+    let whole = try XCTUnwrap(table.item(withTitle: "整表对齐")?.submenu)
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      const cells = editor.querySelectorAll('table')[1].querySelectorAll('td');
+      window.selectAlignmentCell = (crossCell) => {
+        editor.focus();
+        if (crossCell) getSelection().setBaseAndExtent(cells[2].firstChild, 1, cells[0].firstChild, 0);
+        else getSelection().collapse(editor.querySelectorAll('table')[1].querySelectorAll('td')[1].firstChild, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+        return true;
+      };
+      selectAlignmentCell(true);
+      """)
+    for (menu, title, expectedMarker) in [
+      (whole, "左对齐", ":--- |\t:----- | :--  "),
+      (whole, "右对齐", "---: |\t-----: | --:  "),
+      (whole, "居中", ":---: |\t:-----: | :--:  "),
+      (table, "左对齐", ":---: |\t:----- | :--:  "),
+      (table, "右对齐", ":---: |\t-----: | :--:  "),
+      (table, "居中", ":---: |\t:-----: | :--:  "),
+      (table, "取消对齐", ":---: |\t----- | :--:  "),
+    ] {
+      if menu === table { _ = try await web.evaluateJavaScript("selectAlignmentCell(false)") }
+      await refreshMenu(menu, using: menus, in: controller)
+      let item = try XCTUnwrap(menu.item(withTitle: title))
+      XCTAssertTrue(controller.validateUserInterfaceItem(item), "\(menu.title) / \(title)")
+      let oldRevision = document.bridgeRevision
+      let action = try XCTUnwrap(item.action)
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      let expected = before + start + expectedMarker + after
+      for _ in 0..<40 {
+        if document.bridgeRevision > oldRevision { break }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(expected.utf8), "\(menu.title) / \(title)")
+      XCTAssertEqual(snapshot.revision, oldRevision + 1)
+      if menu === whole {
+        let selection =
+          try await web.evaluateJavaScript(
+            "[getSelection().anchorNode.textContent, getSelection().anchorOffset, getSelection().focusNode.textContent, getSelection().focusOffset]"
+          ) as? [Any]
+        XCTAssertEqual(selection?[0] as? String, "三")
+        XCTAssertEqual(selection?[1] as? Int, 1)
+        XCTAssertEqual(selection?[2] as? String, "一")
+        XCTAssertEqual(selection?[3] as? Int, 0)
+      }
+      await refreshMenu(menu, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    }
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsEarlierQueryAfterReturningToSameCaret() async throws {
+    let raw = "| A | B |\n| --- | --- |\n| 一 | 二 |\n\n| C | D |\n| --- | --- |\n| 三 | 四 |\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { withExtendedLifetime(document) {} }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let align = try XCTUnwrap(menu.item(withTitle: "右对齐"))
+    _ = try await web.evaluateJavaScript(
+      """
+      window.selectAlignmentCell = (index) => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        getSelection().collapse(editor.querySelectorAll('td')[index].firstChild, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+        return getSelection().anchorNode.textContent;
+      };
+      const receive = window.darter.receive;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (window.holdAlignmentQuery && message.type === 'queryState' && message.verifyTables) {
+          window.holdAlignmentQuery = false;
+          window.heldAlignmentQuery = serialized;
+        } else {
+          if (message.command === 'tableAlignAllRight') window.alignmentWasDispatched = true;
+          receive(serialized);
+        }
+      };
+      window.releaseAlignmentRequest = () => { receive(window.heldAlignmentQuery); return true; };
+      selectAlignmentCell(0);
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(align))
+    _ = try await web.evaluateJavaScript("window.holdAlignmentQuery = true")
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(align.action), to: controller, from: align))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "typeof window.heldAlignmentQuery === 'string'"
+    ) {
+      $0 as? Bool == true
+    }
+    let second = try await web.evaluateJavaScript("selectAlignmentCell(2)") as? String
+    XCTAssertEqual(second, "三")
+    await refreshMenu(menu, using: menus, in: controller)
+    let first = try await web.evaluateJavaScript("selectAlignmentCell(0)") as? String
+    XCTAssertEqual(first, "一")
+    await refreshMenu(menu, using: menus, in: controller)
+    _ = try await web.evaluateJavaScript("releaseAlignmentRequest()")
+    await refreshMenu(menu, using: menus, in: controller)
+    let snapshot = try await requestSnapshot(from: controller)
+    let dispatched =
+      try await web.evaluateJavaScript("window.alignmentWasDispatched === true") as? Bool
+    XCTAssertEqual(dispatched, false)
+    XCTAssertEqual(Data(snapshot.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+    let selection =
+      try await web.evaluateJavaScript(
+        "[getSelection().anchorNode.textContent, getSelection().anchorOffset, getSelection().isCollapsed]"
+      ) as? [Any]
+    XCTAssertEqual(selection?[0] as? String, "一")
+    XCTAssertEqual(selection?[1] as? Int, 1)
+    XCTAssertEqual(selection?[2] as? Bool, true)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsDispatchedActionAfterWindowLosesKey() async throws {
+    try await exerciseDispatchedWholeTableAction(becomesReadOnly: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsDispatchedActionAfterFileBecomesReadOnly() async throws {
+    try await exerciseDispatchedWholeTableAction(becomesReadOnly: true)
+  }
+
+  @MainActor
+  private func exerciseDispatchedWholeTableAction(becomesReadOnly: Bool) async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "| A | B |\n| --- | --- |\n| 一 | 二 |\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    document.attachSidebarEditor(controller)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "alignment-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(raw.utf8).write(to: url)
+    document.fileURL = url
+    document.refreshFileState()
+    let window = DocumentWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    XCTAssertTrue(window.makeFirstResponder(web))
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "右对齐"))
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      getSelection().collapse(editor.querySelector('td').firstChild, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      const receive = window.darter.receive;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (message.command === 'tableAlignAllRight' && !window.heldAlignmentAction) window.heldAlignmentAction = serialized;
+        else {
+          if (message.type === 'setBlockMathEditingAllowed') window.lastDocumentWritability = message.blockMathEditingAllowed;
+          receive(serialized);
+        }
+      };
+      window.releaseAlignmentRequest = () => {
+        window.darter.receive = receive;
+        receive(window.heldAlignmentAction);
+        return true;
+      };
+      true;
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "typeof window.heldAlignmentAction === 'string'"
+    ) {
+      $0 as? Bool == true
+    }
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .readOnly)
+      await refreshMenu(menu, using: menus, in: controller)
+      let writeFlag =
+        try await web.evaluateJavaScript("window.lastDocumentWritability === false") as? Bool
+      XCTAssertEqual(writeFlag, true)
+    } else {
+      window.editorIsKey = false
+      NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript("releaseAlignmentRequest()")
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(snapshot.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+    XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .current)
+    } else {
+      window.editorIsKey = true
+      XCTAssertTrue(window.makeFirstResponder(web))
+    }
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let applied = try await requestSnapshot(from: controller)
+    XCTAssertEqual(applied.revision, 1)
+    XCTAssertEqual(applied.text, "| A | B |\n| ---: | ---: |\n| 一 | 二 |\n")
+  }
+
+  @MainActor
+  func testNativeWholeTableAlignsFirstQuotedTableWithDiskBOM() async throws {
+    let raw = "> | 甲 |\r\n> | --- |\n> | 一 |\r\n"
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "alignment-bom-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try (bom + Data(raw.utf8)).write(to: url)
+    let document = InkoraDocument()
+    try document.read(from: url, ofType: "net.daringfireball.markdown")
+    document.fileURL = url
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    let initial = try await waitForSnapshot(from: controller)
+    XCTAssertEqual(initial.text, raw)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "居中"))
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      getSelection().collapse(editor.querySelector('blockquote td').firstChild, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      true;
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    for _ in 0..<20 {
+      if document.bridgeRevision > 0 { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, "> | 甲 |\r\n> | :---: |\n> | 一 |\r\n")
+    XCTAssertEqual(snapshot.revision, 1)
+  }
+
+  @MainActor
+  func testNativeWholeTableAlignmentPreservesProtectedInlineThroughSave() async throws {
+    let raw = "| Before [[a\\|b]] | Tail |\r\n| --- | --- |\r\n"
+    let expected = "| Before [[a\\|b]] | Tail |\r\n| :---: | :---: |\r\n"
+    let type = "net.daringfireball.markdown"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "protected-table-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(raw.utf8).write(to: url)
+    let document = InkoraDocument()
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "居中"))
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      const text = editor.querySelector('th:last-child').firstChild;
+      getSelection().setBaseAndExtent(text, 4, text, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      true;
+      """)
+    let atomScript = """
+      (() => {
+        const atom = document.querySelector('#editor th:first-child .protected-inline');
+        return [atom.dataset.inkoraRaw, atom.dataset.inkoraKind, atom.getAttribute('contenteditable')];
+      })()
+      """
+    let originalAtom = try await web.evaluateJavaScript(atomScript)
+    let atom = try XCTUnwrap(originalAtom as? [String])
+    XCTAssertEqual(atom[2], "false")
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(snapshot.text.utf8), Data(expected.utf8))
+    XCTAssertEqual(snapshot.revision, 1)
+    let alignedAtom = try await web.evaluateJavaScript(atomScript)
+    XCTAssertEqual(alignedAtom as? [String], atom)
+
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(undone.revision, 2)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    let selection =
+      try await web.evaluateJavaScript(
+        """
+        (() => {
+          const selection = getSelection();
+          return [selection.anchorOffset, selection.focusOffset,
+            selection.getRangeAt(0).cloneContents().textContent];
+        })()
+        """)
+      as? [Any]
+    XCTAssertEqual(selection?[0] as? Int, 4)
+    XCTAssertEqual(selection?[1] as? Int, 1)
+    XCTAssertEqual(selection?[2] as? String, "ail")
+    controller.inkoraRedo(nil)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let redone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(redone.text.utf8), Data(expected.utf8))
+    XCTAssertEqual(redone.revision, 3)
+    try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { completion.resume(throwing: error) } else { completion.resume() }
+      }
+    }
+    let saved = try Data(contentsOf: url)
+    XCTAssertEqual(saved, Data(expected.utf8))
+    document.close()
+    let reopened = InkoraDocument()
+    defer { reopened.close() }
+    try reopened.read(from: url, ofType: type)
+    XCTAssertEqual(try reopened.data(ofType: type), saved)
+  }
+
+  @MainActor
+  func testNativeWholeTableAlignsFirstQuotedTableAfterSourceCommitWithBOM() async throws {
+    let lines = "> | 甲 |\n> | --- |\n> | 一 |\n"
+    let raw = "\u{FEFF}" + lines
+    let (document, controller, web) = try await loadedEditor(initialText: lines)
+    try await enterSourceMode(in: web)
+    try await replaceSourceDraft(in: web, with: raw)
+    _ = try await web.evaluateJavaScript(
+      "const area = document.querySelector('textarea#editor'); area.setSelectionRange(area.value.indexOf('一')+1,area.value.indexOf('一')+1); true;"
+    )
+    try await applySourceDraft(in: web)
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.editor-mode-visual').click(); true;")
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor blockquote td') !== null"
+    ) { $0 as? Bool == true }
+    let initial = try await requestSnapshot(from: controller)
+    XCTAssertEqual(initial.text, raw)
+    XCTAssertEqual(initial.revision, 1)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "居中"))
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      getSelection().collapse(editor.querySelector('blockquote td').firstChild, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      true;
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    for _ in 0..<20 {
+      if document.bridgeRevision > 1 { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, "\u{FEFF}> | 甲 |\n> | :---: |\n> | 一 |\n")
+    XCTAssertEqual(snapshot.revision, 2)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsQueuedActionBeforeWindowRevocationMessage() async throws {
+    try await exerciseQueuedWholeTableRevocation(becomesReadOnly: false, busyWebKit: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsQueuedActionBeforeWriteRevocationMessage() async throws {
+    try await exerciseQueuedWholeTableRevocation(becomesReadOnly: true, busyWebKit: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsActionQueuedInBusyWebKitAfterWindowLosesKey() async throws {
+    try await exerciseQueuedWholeTableRevocation(becomesReadOnly: false, busyWebKit: true)
+  }
+
+  @MainActor
+  func testNativeWholeTableRejectsActionQueuedInBusyWebKitAfterFileBecomesReadOnly() async throws {
+    try await exerciseQueuedWholeTableRevocation(becomesReadOnly: true, busyWebKit: true)
+  }
+
+  @MainActor
+  private func exerciseQueuedWholeTableRevocation(
+    becomesReadOnly: Bool, busyWebKit: Bool
+  ) async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "| A | B |\n| --- | --- |\n| 一 | 二 |\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    document.attachSidebarEditor(controller)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "alignment-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(raw.utf8).write(to: url)
+    document.fileURL = url
+    document.refreshFileState()
+    let window = DocumentWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    XCTAssertTrue(window.makeFirstResponder(web))
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(
+      mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu?
+        .item(withTitle: "整表对齐")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "右对齐"))
+    let action = try XCTUnwrap(item.action)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      const cells = editor.querySelectorAll('td');
+      editor.focus();
+      getSelection().setBaseAndExtent(cells[1].firstChild, 1, cells[0].firstChild, 0);
+      document.dispatchEvent(new Event('selectionchange'));
+      const receive = window.darter.receive;
+      const alignmentMessages = [];
+      const busyWebKit = \(busyWebKit);
+      let armAlignmentQuery = false;
+      let heldAlignmentAction, heldRevocation;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (busyWebKit && armAlignmentQuery && message.type === 'queryState' && message.verifyTables) {
+          armAlignmentQuery = false;
+          receive(serialized);
+          const deadline = performance.now() + 1250;
+          while (performance.now() < deadline) {}
+        } else if (message.command === 'tableAlignAllRight') {
+          alignmentMessages.push('execute');
+          if (busyWebKit) receive(serialized);
+          else heldAlignmentAction = serialized;
+        } else if (message.type === 'setBlockMathEditingAllowed') {
+          alignmentMessages.push('revoke');
+          if (busyWebKit) receive(serialized);
+          else heldRevocation = serialized;
+        } else receive(serialized);
+      };
+      window.releaseAlignmentRequest = () => {
+        window.darter.receive = receive;
+        receive(heldAlignmentAction);
+        receive(heldAlignmentAction);
+        receive(heldRevocation);
+        return true;
+      };
+      true;
+      """)
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript("armAlignmentQuery = true")
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    if busyWebKit {
+      try await Task.sleep(for: .milliseconds(250))
+    } else {
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "typeof heldAlignmentAction === 'string'"
+      ) {
+        $0 as? Bool == true
+      }
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .readOnly)
+    } else {
+      window.editorIsKey = false
+      NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    XCTAssertEqual(document.bridgeRevision, 0)
+    if !busyWebKit {
+      _ = try await waitForJavaScriptValue(in: web, script: "typeof heldRevocation === 'string'") {
+        $0 as? Bool == true
+      }
+    }
+    let messages = try await web.evaluateJavaScript("alignmentMessages") as? [String]
+    XCTAssertEqual(messages, ["execute", "revoke"])
+    if !busyWebKit {
+      let writable = try await web.evaluateJavaScript(
+        "JSON.parse(heldRevocation).blockMathEditingAllowed")
+      XCTAssertEqual(writable as? Bool, !becomesReadOnly)
+      _ = try await web.evaluateJavaScript("releaseAlignmentRequest()")
+    }
+    let rejected = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(rejected.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(rejected.revision, 0)
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertFalse(document.isDocumentEdited)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    XCTAssertFalse(controller.canPerformEditorCommand(.redo))
+    XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+    let selectionScript = """
+      [getSelection().anchorNode.textContent, getSelection().anchorOffset,
+        getSelection().focusNode.textContent, getSelection().focusOffset]
+      """
+    let selection = try await web.evaluateJavaScript(selectionScript) as? [Any]
+    XCTAssertEqual(selection?[0] as? String, "二")
+    XCTAssertEqual(selection?[1] as? Int, 1)
+    XCTAssertEqual(selection?[2] as? String, "一")
+    XCTAssertEqual(selection?[3] as? Int, 0)
+
+    if becomesReadOnly {
+      try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+      document.refreshFileState()
+      XCTAssertEqual(document.fileState, .current)
+    } else {
+      window.editorIsKey = true
+      XCTAssertTrue(window.makeFirstResponder(web))
+    }
+    await refreshMenu(menu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let applied = try await requestSnapshot(from: controller)
+    XCTAssertEqual(applied.revision, 1)
+    XCTAssertEqual(applied.text, "| A | B |\n| ---: | ---: |\n| 一 | 二 |\n")
   }
 
   @MainActor
@@ -649,14 +1307,33 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeTableActionDoesNotRetargetDuringItsStateQuery() async throws {
+    try await exerciseNativeTableActionDuringStateQuery(wholeTable: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableActionDoesNotRetargetDuringItsStateQuery() async throws {
+    try await exerciseNativeTableActionDuringStateQuery(wholeTable: true)
+  }
+
+  @MainActor
+  private func exerciseNativeTableActionDuringStateQuery(wholeTable: Bool) async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
     let raw = "| A | B |\n| --- | --- |\n| 一 | 二 |\n\n| C | D |\n| --- | --- |\n| 三 | 四 |\n"
     let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let window = DocumentWindow(contentViewController: controller)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    XCTAssertTrue(window.makeFirstResponder(web))
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
     menus.install(in: mainMenu, editMenu: NSMenu())
     let table = try XCTUnwrap(
       mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
-    let align = try XCTUnwrap(table.item(withTitle: "右对齐"))
+    let alignmentMenu = wholeTable ? try XCTUnwrap(table.item(withTitle: "整表对齐")?.submenu) : table
+    let align = try XCTUnwrap(alignmentMenu.item(withTitle: "右对齐"))
     let action = try XCTUnwrap(align.action)
 
     _ = try await web.evaluateJavaScript(
@@ -683,18 +1360,24 @@ final class EditorWebViewTests: XCTestCase {
       true;
       """)
 
-    for (cell, anchor, head) in [(2, 1, 0), (1, 1, 0), (0, 0, 1)] {
+    for (cell, anchor, head) in [(2, 1, 0), (1, 1, 0), (0, 0, 1), (0, 1, 0)] {
       _ = try await web.evaluateJavaScript("selectTableRange(0, 1, 0)")
-      await refreshMenu(table, using: menus, in: controller)
+      await refreshMenu(alignmentMenu, using: menus, in: controller)
       XCTAssertTrue(controller.validateUserInterfaceItem(align))
       _ = try await web.evaluateJavaScript("window.holdNextTableQuery = true")
       XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: align))
       _ = try await waitForJavaScriptValue(
         in: web, script: "typeof window.heldTableQuery === 'string'"
       ) { $0 as? Bool == true }
+      if cell == 0 && anchor == 1 {
+        window.editorIsKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertFalse(controller.validateUserInterfaceItem(align))
+        window.editorIsKey = true
+      }
       _ = try await web.evaluateJavaScript(
         "selectTableRange(\(cell), \(anchor), \(head)); releaseTableQuery()")
-      await refreshMenu(table, using: menus, in: controller)
+      await refreshMenu(alignmentMenu, using: menus, in: controller)
       let snapshot = try await requestSnapshot(from: controller)
       XCTAssertEqual(snapshot.text, raw, "目标单元格 \(cell)，选区 \(anchor)…\(head)")
       XCTAssertEqual(snapshot.revision, 0)
@@ -896,7 +1579,17 @@ final class EditorWebViewTests: XCTestCase {
 
   @MainActor
   func testNativeTableMenuRejectsDelayedActionAfterSelectionAndFocusChange() async throws {
-    let raw = "| 甲 | 乙 |\r\n| --- | --- |\r\n| 一 | 二 |\r\n"
+    try await exerciseNativeDelayedTableAction(wholeTable: false)
+  }
+
+  @MainActor
+  func testNativeWholeTableMenuRejectsDelayedActionAfterSelectionAndFocusChange() async throws {
+    try await exerciseNativeDelayedTableAction(wholeTable: true)
+  }
+
+  @MainActor
+  private func exerciseNativeDelayedTableAction(wholeTable: Bool) async throws {
+    let raw = "| 甲 | 乙 |\r\n| --- | --- |\r\n| 一 | 二 |\r\n\r\n| 丙 |\n| --- |\n| 三 |"
     let (document, controller, web) = try await loadedEditor(initialText: raw)
     let (readOnly, viewer, _) = try await loadedEditor(
       initialText: raw.replacingOccurrences(of: "\r\n", with: "\r"))
@@ -905,23 +1598,26 @@ final class EditorWebViewTests: XCTestCase {
     menus.install(in: mainMenu, editMenu: NSMenu())
     let submenu = try XCTUnwrap(
       mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
-    let remove = try XCTUnwrap(submenu.item(withTitle: "删除当前行"))
+    let commandMenu =
+      wholeTable ? try XCTUnwrap(submenu.item(withTitle: "整表对齐")?.submenu) : submenu
+    let item = try XCTUnwrap(commandMenu.item(withTitle: wholeTable ? "右对齐" : "删除当前行"))
+    let command = try XCTUnwrap(item.representedObject as? String)
     let insert = try XCTUnwrap(submenu.items.first)
-    await refreshMenu(submenu, using: menus, in: viewer)
-    XCTAssertFalse(viewer.validateUserInterfaceItem(remove))
+    await refreshMenu(commandMenu, using: menus, in: viewer)
+    XCTAssertFalse(viewer.validateUserInterfaceItem(item))
     XCTAssertFalse(viewer.validateUserInterfaceItem(insert))
     XCTAssertTrue(readOnly.isBareCRReadOnly)
 
     _ = try await web.evaluateJavaScript(
       """
-      window.selectTableCell = selector => {
+      window.selectTableCell = (selector, index = 0) => {
         document.querySelector('#editor').focus();
-        getSelection().collapse(document.querySelector('#editor ' + selector).firstChild, 1);
+        getSelection().collapse(document.querySelectorAll('#editor ' + selector)[index].firstChild, 1);
         document.dispatchEvent(new Event('selectionchange'));
       };
       const receiveTableTest = window.darter.receive;
       window.darter.receive = serialized => {
-        if (JSON.parse(serialized).command === 'tableDeleteRow') window.heldTableAction = serialized;
+        if (JSON.parse(serialized).command === '\(command)') window.heldTableAction = serialized;
         else receiveTableTest(serialized);
       };
       window.resumeTableAction = () => {
@@ -931,14 +1627,14 @@ final class EditorWebViewTests: XCTestCase {
       };
       selectTableCell('td:first-child');
       """)
-    await refreshMenu(submenu, using: menus, in: controller)
-    XCTAssertTrue(controller.validateUserInterfaceItem(remove))
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
     XCTAssertTrue(controller.validateUserInterfaceItem(insert))
-    let nativeAction = try XCTUnwrap(remove.action)
+    let nativeAction = try XCTUnwrap(item.action)
     let revision = document.bridgeRevision
 
     func holdAction() async throws {
-      XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: remove))
+      XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: item))
       _ = try await waitForJavaScriptValue(
         in: web, script: "typeof window.heldTableAction === 'string'"
       ) { $0 as? Bool == true }
@@ -954,38 +1650,75 @@ final class EditorWebViewTests: XCTestCase {
     try await holdAction()
     // The first operation occupies the mutation queue while the second action
     // finishes its state query. Both still carry the original cell selection.
-    XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: remove))
-    await refreshMenu(submenu, using: menus, in: controller)
-    _ = try await web.evaluateJavaScript("selectTableCell('td:last-child'); resumeTableAction()")
+    XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: item))
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    _ = try await web.evaluateJavaScript("selectTableCell('td', 2); resumeTableAction()")
     _ = try await waitForJavaScriptValue(
       in: web, script: "typeof window.heldTableAction === 'string'"
     ) { $0 as? Bool == true }
     _ = try await web.evaluateJavaScript("resumeTableAction()")
     try await assertUnchanged()
 
-    await refreshMenu(submenu, using: menus, in: controller)
+    await refreshMenu(commandMenu, using: menus, in: controller)
     try await holdAction()
     _ = try await web.evaluateJavaScript("document.querySelector('.search-toggle').click()")
     _ = try await waitForJavaScriptValue(
       in: web, script: "document.activeElement?.closest('.search-panel') !== null"
     ) { $0 as? Bool == true }
-    await refreshMenu(submenu, using: menus, in: controller)
-    XCTAssertFalse(controller.validateUserInterfaceItem(remove))
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
     _ = try await web.evaluateJavaScript("resumeTableAction()")
     try await assertUnchanged()
 
     _ = try await web.evaluateJavaScript(
       """
       document.querySelector('.search-panel-close').click();
+      const tableEditor = document.querySelector('#editor');
+      const tableCells = tableEditor.querySelectorAll('td');
+      tableEditor.focus();
+      getSelection().setBaseAndExtent(tableCells[2].firstChild, 1, tableCells[0].firstChild, 0);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript("selectTableCell('td:last-child')")
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    try await holdAction()
+    _ = try await web.evaluateJavaScript(
+      "tableEditor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript(
+      """
+      resumeTableAction();
+      tableEditor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      """)
+    try await assertUnchanged()
+
+    for mode in ["source", "split"] {
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-\(mode)').click()")
+      await refreshMenu(commandMenu, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(item), mode)
+      XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: item))
+      if mode == "split" {
+        let draft = try await web.evaluateJavaScript(
+          "document.querySelector('textarea#editor')?.value")
+        XCTAssertEqual(draft as? String, raw.replacingOccurrences(of: "\r\n", with: "\n"))
+      }
+      try await assertUnchanged()
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-visual').click();
       selectTableCell('td:last-child');
       """)
-    await refreshMenu(submenu, using: menus, in: controller)
-    XCTAssertTrue(controller.validateUserInterfaceItem(remove))
+    await refreshMenu(commandMenu, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
     let window = NSWindow(contentViewController: controller)
     defer { window.close() }
     XCTAssertFalse(window.isKeyWindow)
-    XCTAssertFalse(controller.validateUserInterfaceItem(remove))
-    XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: remove))
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(nativeAction, to: controller, from: item))
     let stillHeld = try await web.evaluateJavaScript("typeof window.heldTableAction === 'string'")
     XCTAssertEqual(stillHeld as? Bool, false)
     try await assertUnchanged()
@@ -2712,7 +3445,9 @@ final class EditorWebViewTests: XCTestCase {
     await refreshMenu(tableMenu, using: menus, in: controller)
     let tableEnabled = controller.validateUserInterfaceItem(table)
     XCTAssertTrue(tableEnabled, "闭合围栏的外侧选区应启用插入表格 \(fence) \(fenceEOL.debugDescription)")
-    for command in tableMenu.items.dropFirst() where !command.isSeparatorItem {
+    let alignment = try XCTUnwrap(tableMenu.item(withTitle: "整表对齐")?.submenu)
+    for command in (Array(tableMenu.items.dropFirst()) + alignment.items)
+    where !command.isSeparatorItem && command.submenu == nil {
       XCTAssertFalse(controller.validateUserInterfaceItem(command), command.title)
     }
     if useShortcut {
@@ -6534,10 +7269,14 @@ final class EditorWebViewTests: XCTestCase {
       mainMenu.item(withTitle: "插入")?.submenu?.item(withTitle: "表格")?.submenu)
     let raw = "| A | B |\n| --- | --- |\n| 一 | 二 |\n"
     let cases = [
-      ("删除当前列", "- upper\n\nA |  B\n--- |  ---\n一 |  二\n", false, 0),
-      ("右对齐", "[^bad label]: /target\n\n" + raw, true, 1),
+      ("删除当前列", "- upper\n\nA |  B\n--- |  ---\n一 |  二\n", false, 0, table),
+      ("右对齐", "[^bad label]: /target\n\n" + raw, true, 1, table),
+      (
+        "右对齐", "[^bad label]: /target\n\n" + raw, true, 1,
+        try XCTUnwrap(table.item(withTitle: "整表对齐")?.submenu)
+      ),
     ]
-    for (title, input, sourceCommit, column) in cases {
+    for (title, input, sourceCommit, column, menu) in cases {
       let (document, controller, web) = try await loadedEditor(
         initialText: sourceCommit ? raw : input)
       if sourceCommit {
@@ -6565,11 +7304,11 @@ final class EditorWebViewTests: XCTestCase {
       let before = try await requestSnapshot(from: controller)
       XCTAssertEqual(before.text, input)
       let canUndo = controller.canPerformEditorCommand(.undo)
-      let item = try XCTUnwrap(table.item(withTitle: title))
-      await refreshMenu(table, using: menus, in: controller)
+      let item = try XCTUnwrap(menu.item(withTitle: title))
+      await refreshMenu(menu, using: menus, in: controller)
       XCTAssertFalse(controller.validateUserInterfaceItem(item), title)
       _ = NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item)
-      await refreshMenu(table, using: menus, in: controller)
+      await refreshMenu(menu, using: menus, in: controller)
       let after = try await requestSnapshot(from: controller)
       XCTAssertEqual(after.text, before.text)
       XCTAssertEqual(after.revision, before.revision)
@@ -6761,7 +7500,12 @@ final class EditorWebViewTests: XCTestCase {
           getSelection().collapse(document.querySelector('#editor td:last-child').firstChild, 1);
           document.dispatchEvent(new Event('selectionchange'));
           """)
-        let align = try XCTUnwrap(tableSubmenu.item(withTitle: "右对齐"))
+        let alignment = try XCTUnwrap(tableSubmenu.item(withTitle: "整表对齐")?.submenu)
+        let align = try XCTUnwrap(alignment.item(withTitle: "右对齐"))
+        await timed("ordinary insert menu in a table") {
+          await refreshMenu(insert, using: menus, in: controller)
+          XCTAssertFalse(controller.validateUserInterfaceItem(align))
+        }
         await timed("table submenu") {
           await refreshMenu(tableSubmenu, using: menus, in: controller)
           XCTAssertTrue(controller.validateUserInterfaceItem(align))
@@ -6774,7 +7518,8 @@ final class EditorWebViewTests: XCTestCase {
         }
         let aligned = try await requestSnapshot(from: controller)
         XCTAssertEqual(
-          aligned.text, committed.text.replacingOccurrences(of: "--- | --- |", with: "--- | ---: |")
+          aligned.text,
+          committed.text.replacingOccurrences(of: "--- | --- |", with: "---: | ---: |")
         )
         XCTAssertEqual(aligned.revision, revision + 2)
       }
