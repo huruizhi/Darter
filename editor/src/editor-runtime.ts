@@ -147,6 +147,7 @@ export interface EditorRuntime {
   analyzeDocument(revision: number): DocumentAnalysis;
   readonly status: EditorRuntimeStatus;
   readonly directedSelection: { selectionAnchor: number; selectionHead: number };
+  queryDirectedSelection?(): { selectionAnchor: number | undefined; selectionHead: number | undefined };
   readonly mode: EditorMode;
   readonly sourceNavigation: boolean;
   readonly sourceReplacement: boolean;
@@ -221,6 +222,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private readonly sourceDraftFuture: SourceDraftSnapshot[] = [];
   private sourceDraftVersion = 0;
   private sourceTextareaSelection?: TextareaSelection;
+  private sourceSelectionRead?: { raw: string; value: string; result: ReturnType<typeof readRawSelection> };
   private sourceRuleProof?: {
     target: SourceDraftCommandTarget;
     plan: ReturnType<typeof planDraftHorizontalRule>;
@@ -305,6 +307,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private invalidateSourceCommandTarget(): void {
     this.sourceDraftVersion += 1;
+    this.sourceSelectionRead = undefined;
     this.sourceRuleProof = undefined;
     this.sourceLinkProof = undefined;
   }
@@ -336,11 +339,22 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.sourceDraftVersion;
   }
 
+  private readSourceTextareaSelection(raw: string, area: HTMLTextAreaElement): ReturnType<typeof readRawSelection> {
+    const selection = this.observeTextareaSelection(area);
+    const value = area.value;
+    const cached = this.sourceSelectionRead;
+    if (cached?.raw === raw && cached.value === value) return cached.result;
+    const result = readRawSelection(raw, value, ...selection);
+    if (!result.ok && (this.sourceRuleProof || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
+    this.sourceSelectionRead = { raw, value, result };
+    return result;
+  }
+
   private sourceDraftTarget(requireFocus = true): SourceDraftCommandTarget | undefined {
     const source = this.editableSourceDraft(requireFocus);
     if (!source) return;
     const { area, draft } = source;
-    const selection = readRawSelection(draft.raw, area.value, ...this.observeTextareaSelection(area));
+    const selection = this.readSourceTextareaSelection(draft.raw, area);
     if (!selection.ok) return;
     return {
       raw: draft.raw,
@@ -469,6 +483,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   get directedSelection(): { selectionAnchor: number; selectionHead: number } {
     const selection = this.session.draft?.selection ?? this.session.rawSelection;
     return { selectionAnchor: selection.anchor, selectionHead: selection.head };
+  }
+
+  queryDirectedSelection(): { selectionAnchor: number | undefined; selectionHead: number | undefined } {
+    if (!this.textArea || !this.session.draft) return this.directedSelection;
+    const selection = this.readSourceTextareaSelection(this.session.draft.raw, this.textArea);
+    return {
+      selectionAnchor: selection.ok ? selection.value.anchor : undefined,
+      selectionHead: selection.ok ? selection.value.head : undefined,
+    };
   }
 
   analyzeDocument(revision: number): DocumentAnalysis {
@@ -1691,7 +1714,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       if (this.openingSourceLink) this.sourceRuleProof = undefined;
       else this.invalidateSourceCommandTarget();
     });
-    const selectionAt = (raw: string) => readRawSelection(raw, area.value, ...this.observeTextareaSelection(area));
+    const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);
     const syncSelection = () => {
       const draft = this.session.draft;
       if (!draft) return;
@@ -1734,7 +1757,18 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       syncSelection();
       this.onChange(this.status, "status");
     });
-    this.sourceCompositionUnsubscribe = kernel.onCompositionChange(composing => {
+    let settlingTimer: number | undefined;
+    const publishAfterSettling = () => {
+      if (this.sourceKernel !== kernel || kernel.composing) return;
+      const remaining = kernel.compositionSettlingMilliseconds;
+      if (remaining > 0) {
+        settlingTimer = this.ownerWindow.setTimeout(publishAfterSettling, Math.ceil(remaining));
+        return;
+      }
+      this.onChange(this.status, "status");
+    };
+    const unsubscribeComposition = kernel.onCompositionChange(composing => {
+      this.ownerWindow.clearTimeout(settlingTimer);
       if (composing) {
         this.invalidateSourceCommandTarget();
         this.sourcePreview?.pause();
@@ -1742,8 +1776,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       else {
         this.sourcePreview?.update(kernel.getText(), true);
         this.resolveStabilityWaiters(true);
+        publishAfterSettling();
       }
     });
+    this.sourceCompositionUnsubscribe = () => {
+      unsubscribeComposition();
+      this.ownerWindow.clearTimeout(settlingTimer);
+    };
     this.textArea = area;
     this.sourceKernel = kernel;
     const selection = this.session.draft?.selection ?? this.session.rawSelection;

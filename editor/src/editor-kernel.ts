@@ -60,8 +60,12 @@ export class TextAreaEditorKernel implements EditorKernel {
   }
 
   get composingOrSettling(): boolean {
-    return this.isComposing ||
-      this.textArea.ownerDocument.defaultView!.performance.now() - this.compositionEndedAt < 50;
+    return this.isComposing || this.compositionSettlingMilliseconds > 0;
+  }
+
+  get compositionSettlingMilliseconds(): number {
+    const elapsed = this.textArea.ownerDocument.defaultView!.performance.now() - this.compositionEndedAt;
+    return Math.max(0, 50 - elapsed);
   }
 
   setText(text: string, fallbackLineEnding = "\n"): void {

@@ -1174,7 +1174,7 @@ window.darter = {
           }
           postToNative(session.queryState(
             command,
-            runtime ? { ...runtime.status, ...runtime.directedSelection } : undefined,
+            runtime ? { ...runtime.status, ...(runtime.queryDirectedSelection?.() ?? runtime.directedSelection) } : undefined,
           ), command);
           break;
         case "applyImageImport":

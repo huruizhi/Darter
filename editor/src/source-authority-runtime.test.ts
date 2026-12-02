@@ -12,6 +12,7 @@ import {
 import type { InkoraEditorSession } from "./editor-session";
 import { SourceAuthoritySession } from "./source-authority";
 import { parse as parseSource } from "./source-document";
+import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
 import { buildSourceLedger } from "./source-ledger";
 import { createPasteTransaction } from "./editor-session";
 import {
@@ -37,6 +38,28 @@ import type { EditorView } from "prosemirror-view";
 
 const originalDocument = globalThis.document;
 const originalWindow = globalThis.window;
+
+it("表格内含竖线的链接以可重开的原文提交", () => {
+  const raw = "| key | val |\n| --- | --- |\n| a\\|b | next |\n";
+  const start = raw.indexOf("a\\|b");
+  const plan = sourceDraftLinkPlan(sourceDraftLinkContext(raw), { anchor: start + 4, head: start });
+  const inserted = plan?.({ href: "./x", title: "甲|乙" });
+  const expected = raw.replace(String.raw`a\|b`, String.raw`[a\|b](./x "甲\|乙")`);
+  expect(inserted?.raw).toBe(expected);
+  const session = new SourceAuthoritySession(raw);
+  expect(session.beginSource()).toBe(true);
+  expect(session.updateDraft(inserted!.raw)).toBe(true);
+  expect(session.applySource()).toBe(true);
+  const reopened = new SourceAuthoritySession(session.currentRaw);
+  expect(reopened.saveEligible).toBe(true);
+  expect(reopened.currentRaw).toBe(expected);
+  const table = reopened.state.doc.firstChild!;
+  const row = table.lastChild?.firstChild;
+  expect(row?.childCount).toBe(2);
+  const text = row?.firstChild?.firstChild;
+  expect(text?.text).toBe("a|b");
+  expect(text?.marks[0]?.attrs).toMatchObject({ href: "./x", title: "甲|乙" });
+});
 
 afterEach(() => {
   Object.defineProperty(globalThis, "document", { configurable: true, value: originalDocument });

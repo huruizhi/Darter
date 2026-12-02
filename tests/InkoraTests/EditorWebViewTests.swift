@@ -1581,6 +1581,177 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSourceLinkKeyboardRecoversAfterCompositionSettles() async throws {
+    let raw = "甲段正文"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    try await enterSourceMode(in: web)
+    func refresh() async {
+      await withCheckedContinuation { done in controller.refreshEditorCommands { done.resume() } }
+    }
+    let shortcut = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
+        context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false,
+        keyCode: 40))
+    let running = "!!document.querySelector('.link-editor')"
+    for split in [false, true] {
+      if split {
+        _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
+      }
+      _ = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const area = document.querySelector('textarea#editor');
+          area.focus(); area.setSelectionRange(0, 2, 'backward');
+        })()
+        """)
+      await refresh()
+      XCTAssertTrue(web.performKeyEquivalent(with: shortcut))
+      _ = try await waitForJavaScriptValue(in: web, script: running) { $0 as? Bool == true }
+      _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel').click()")
+      await refresh()
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))"
+      )
+      try await Task.sleep(for: .milliseconds(90))
+      XCTAssertFalse(web.performKeyEquivalent(with: shortcut))
+      let composingForm = try await web.evaluateJavaScript(running)
+      XCTAssertEqual(composingForm as? Bool, false)
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('textarea').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))"
+      )
+      try await Task.sleep(for: .milliseconds(220))
+      XCTAssertTrue(web.performKeyEquivalent(with: shortcut), "组字结算后的 ⌘K，分栏 \(split)")
+      _ = try await waitForJavaScriptValue(in: web, script: running) { $0 as? Bool == true }
+      _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel').click()")
+      let selection = try await web.evaluateJavaScript(
+        "[document.querySelector('textarea').selectionStart, document.querySelector('textarea').selectionEnd, document.querySelector('textarea').selectionDirection]"
+      )
+      XCTAssertEqual(selection as? NSArray, [0, 2, "backward"] as NSArray)
+      let text = try await web.evaluateJavaScript(editorTextScript)
+      XCTAssertEqual(text as? String, raw)
+      XCTAssertEqual(document.bridgeRevision, 0)
+    }
+  }
+
+  @MainActor
+  func testNativeSourceTableLinkWithPipeLabelRemainsEditableAfterReopen() async throws {
+    let type = "net.daringfireball.markdown"
+    let raw = "前文\r\n\r\n| key | val |\r\n| --- | --- |\r\n| a\\|b | next |\r\n\r\n尾段"
+    let expected = raw.replacingOccurrences(of: #"a\|b"#, with: #"[a\|b](./x "ok")"#)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "review-pipe-\(UUID()).md")
+    try Data(raw.utf8).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let document = InkoraDocument()
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    defer { document.close() }
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(menu.item(withTitle: "插入")?.submenu)
+    let link = try XCTUnwrap(insert.item(withTitle: "链接…"))
+    let action = try XCTUnwrap(link.action)
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-split').click();
+      const pipeArea = document.querySelector('textarea#editor');
+      const start = pipeArea.value.indexOf('a\\\\|b');
+      pipeArea.focus(); pipeArea.setSelectionRange(start, start+4, 'backward');
+      """)
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(link))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: link))
+    let form = "!!document.querySelector('.link-editor')"
+    _ = try await waitForJavaScriptValue(in: web, script: form) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.link-editor-href').value = './x';
+      document.querySelector('.link-editor-title').value = 'ok';
+      document.querySelector('.link-editor-save').click();
+      """)
+    let planningOutcome = try await waitForJavaScriptValue(
+      in: web,
+      script: """
+        document.querySelector('.source-split-preview tbody a')?.textContent ||
+          document.querySelector('.link-editor-status')?.textContent
+        """
+    ) { ($0 as? String)?.isEmpty == false }
+    XCTAssertEqual(planningOutcome as? String, "a|b")
+    let cells = try await web.evaluateJavaScript(
+      "Array.from(document.querySelectorAll('.source-split-preview tbody td'), cell => cell.textContent)"
+    )
+    XCTAssertEqual(cells as? [String], ["a|b", "next"])
+    try await applySourceDraft(in: web)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, expected)
+    XCTAssertEqual(snapshot.revision, 1)
+    func save(_ doc: InkoraDocument) async throws {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+      }
+    }
+    try await save(document)
+    XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+    let reopened = InkoraDocument()
+    try reopened.read(from: url, ofType: type)
+    reopened.fileURL = url
+    defer { reopened.close() }
+    let reopenedController = EditorViewController(
+      document: reopened, resourceBundle: Bundle(for: Self.self))
+    reopened.attachSidebarEditor(reopenedController)
+    reopenedController.loadViewIfNeeded()
+    let reopenedWeb = try XCTUnwrap(reopenedController.view as? WKWebView)
+    let reopenedLink = try await waitForJavaScriptValue(
+      in: reopenedWeb, script: "document.querySelector('#editor tbody a')?.title"
+    ) {
+      $0 as? String == "ok"
+    }
+    XCTAssertEqual(reopenedLink as? String, "ok")
+    let originalSnapshot = try await requestSnapshot(from: reopenedController)
+    XCTAssertEqual(originalSnapshot.text, expected)
+    XCTAssertEqual(originalSnapshot.revision, 0)
+    _ = try await reopenedWeb.evaluateJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      const node = editor.querySelector('tbody a').firstChild;
+      getSelection().setBaseAndExtent(node,1,node,1);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    await refreshMenu(insert, using: menus, in: reopenedController)
+    XCTAssertTrue(
+      reopenedController.validateUserInterfaceItem(link), "link command must survive reopen")
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: reopenedController, from: link))
+    _ = try await waitForJavaScriptValue(
+      in: reopenedWeb, script: "document.querySelector('.link-editor-href')?.value"
+    ) {
+      $0 as? String == "./x"
+    }
+    let title = try await reopenedWeb.evaluateJavaScript(
+      "document.querySelector('.link-editor-title')?.value")
+    XCTAssertEqual(title as? String, "ok")
+    _ = try await reopenedWeb.evaluateJavaScript(
+      "document.querySelector('.link-editor-cancel').click()")
+    let reopenedSnapshot = try await requestSnapshot(from: reopenedController)
+    XCTAssertEqual(reopenedSnapshot.text, expected)
+    XCTAssertEqual(reopenedSnapshot.revision, 0)
+    try await save(reopened)
+    XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+  }
+
+  @MainActor
   func testNativeSourceLinkTrustedMouseAndKeyboardConfirmation() async throws {
     let type = "net.daringfireball.markdown"
     let raw = "甲段正文"
@@ -1710,29 +1881,26 @@ final class EditorWebViewTests: XCTestCase {
       }
     }
     let projected = raw.replacingOccurrences(of: "\r\n", with: "\n")
-    try await open("0, 2, 'backward'")
-    _ = try await web.evaluateJavaScript(
-      """
-      document.querySelector('.link-editor-href').value = 'https://';
-      document.querySelector('.link-editor-save').click();
-      """)
-    _ = try await waitForJavaScriptValue(
-      in: web,
-      script: "document.querySelector('.link-editor-status')?.textContent || linkArea.value"
-    ) {
-      ($0 as? String)?.isEmpty == false && $0 as? String != projected
-    }
-    let rejectedDraft = try await web.evaluateJavaScript(editorTextScript)
-    XCTAssertEqual(rejectedDraft as? String, projected)
-    _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel')?.click()")
-    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
-    XCTAssertEqual(document.bridgeRevision, 0)
-    XCTAssertEqual(try document.data(ofType: "net.daringfireball.markdown"), Data(raw.utf8))
-    if rejectedDraft as? String != projected {
-      controller.inkoraUndo(nil)
-      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
-        $0 as? String == projected
+    for invalid in ["https://", "//example.com:invalid", "//[broken"] {
+      try await open("0, 2, 'backward'")
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('.link-editor-href').value = '\(invalid)';
+        document.querySelector('.link-editor-save').click();
+        """)
+      _ = try await waitForJavaScriptValue(
+        in: web,
+        script: "document.querySelector('.link-editor-status')?.textContent || linkArea.value"
+      ) {
+        ($0 as? String)?.isEmpty == false && $0 as? String != projected
       }
+      let rejectedDraft = try await web.evaluateJavaScript(editorTextScript)
+      XCTAssertEqual(rejectedDraft as? String, projected, invalid)
+      _ = try await web.evaluateJavaScript("document.querySelector('.link-editor-cancel')?.click()")
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo), invalid)
+      XCTAssertEqual(document.bridgeRevision, 0, invalid)
+      XCTAssertEqual(
+        try document.data(ofType: "net.daringfireball.markdown"), Data(raw.utf8), invalid)
     }
 
     for (destination, destinationSource) in [("./x", "./x"), ("./路径(a)|b", #"./路径\(a\)\|b"#)] {
@@ -1820,11 +1988,12 @@ final class EditorWebViewTests: XCTestCase {
         "shortcutArea.value = '甲段续写'; shortcutArea.dispatchEvent(new InputEvent('input', { bubbles: true })); shortcutArea.setSelectionRange(0, 2, 'backward')",
         "甲段续写"
       ),
+      ("composition", "甲段已结算"),
       (
         "document.querySelector('.editor-mode-split').click(); document.querySelector('.editor-mode-source').click()",
-        "甲段续写"
+        "甲段已结算"
       ),
-      ("resignKey", "甲段续写"),
+      ("resignKey", "甲段已结算"),
     ] {
       _ = try await web.evaluateJavaScript(
         "shortcutArea.focus(); shortcutArea.setSelectionRange(0, 2, 'backward')")
@@ -1841,6 +2010,15 @@ final class EditorWebViewTests: XCTestCase {
         window.editorIsKey = false
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         window.editorIsKey = true
+      } else if change == "composition" {
+        _ = try await web.evaluateJavaScript(
+          """
+          shortcutArea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          shortcutArea.value = '甲段已结算';
+          shortcutArea.setSelectionRange(2, 5, 'forward');
+          shortcutArea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '已结算' }));
+          """)
+        try await Task.sleep(for: .milliseconds(180))
       } else {
         _ = try await web.evaluateJavaScript(change)
       }

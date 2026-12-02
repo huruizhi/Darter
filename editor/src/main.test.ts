@@ -1327,6 +1327,7 @@ it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为�
 
 it.each([
   ["https://例子.test/路径(a)", "https://xn--fsqu00a.test/%E8%B7%AF%E5%BE%84(a)"],
+  ["//example.test:443/路径(a)", "//example.test:443/%E8%B7%AF%E5%BE%84(a)"],
   ["http://localhost:8080/a", "http://localhost:8080/a"],
   ["mailto:author@example.test", "mailto:author@example.test"],
   ["ftp://example.test/file", "ftp://example.test/file"],
@@ -1348,6 +1349,32 @@ it.each([
   expect(h.editorHost().querySelector("a")?.getAttribute("href")).toBe(expected);
 });
 
+it.each(["//example.com:invalid", "//[broken", "///missing-host", "https://"])(
+  "源码链接拒绝无效的服务器地址 %s", async href => {
+    const h = await bootMain();
+    const documentID = "invalid-source-link";
+    const raw = "甲段正文\r\n";
+    h.receive({ type: "loadDocument", requestID: "invalid-link-load", documentID, revision: 0, text: raw });
+    h.sourceMode().click();
+    const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    area.setSelectionRange(0, 2, "backward");
+    h.receive({ type: "queryState", requestID: "invalid-link-target", verifySourceLink: true });
+    const { selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+    h.receive({ type: "executeCommand", requestID: "invalid-link-open", command: "insertLink", documentID, revision: 0,
+      selectionAnchor, selectionHead, sourceDraftBinding });
+    const form = h.linkEditor()!;
+    form.querySelector<HTMLInputElement>(".link-editor-href")!.value = href;
+    form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
+    expect(area.value).toBe("甲段正文\n");
+    expect(h.linkEditor()?.querySelector(".link-editor-status")?.textContent).toBeTruthy();
+    form.querySelector<HTMLButtonElement>(".link-editor-cancel")!.click();
+    h.receive({ type: "queryState", requestID: "invalid-link-state" });
+    expect(h.sent.at(-1)?.state).toMatchObject({ canUndo: false, revision: 0, dirty: false });
+    h.receive({ type: "createSnapshot", requestID: "invalid-link-snapshot", documentID, revision: 0 });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+  },
+);
+
 it("源码链接只在显式查询时证明落点，普通选区事件无需读取原文偏移", async () => {
   const h = await bootMain();
   const linkDraft = await import("./source-draft-link");
@@ -1367,10 +1394,12 @@ it("源码链接只在显式查询时证明落点，普通选区事件无需读�
       area.dispatchEvent(new h.dom.window.Event(event, { bubbles: true }));
     }
     await Promise.resolve();
+    expect.soft(read).not.toHaveBeenCalled();
     h.receive({ type: "queryState", requestID: "ordinary-source-link-query", observeCommands: true });
     expect.soft(build).not.toHaveBeenCalled();
     expect.soft(plan).not.toHaveBeenCalled();
-    expect.soft(read).not.toHaveBeenCalled();
+    expect.soft(read).toHaveBeenCalledTimes(1);
+    expect.soft(h.sent.at(-1)?.state).toMatchObject({ selectionAnchor: 2, selectionHead: 0 });
     expect.soft(h.sent.at(-1)?.state?.availableCommands).not.toContain("insertLink");
 
     h.receive({ type: "queryState", requestID: "verify-source-link-query", verifySourceLink: true });
@@ -1388,11 +1417,26 @@ it("源码链接只在显式查询时证明落点，普通选区事件无需读�
     h.receive({ type: "queryState", requestID: "changed-source-link-query" });
     expect.soft(h.sent.at(-1)?.state?.availableCommands).not.toContain("insertLink");
     expect.soft(plan).toHaveBeenCalledTimes(1);
-    expect.soft(read).not.toHaveBeenCalled();
+    expect.soft(read).toHaveBeenCalledTimes(1);
+    expect.soft(h.sent.at(-1)?.state).toMatchObject({ selectionAnchor: 0, selectionHead: 2 });
     h.receive({ type: "executeCommand", requestID: "old-source-link-query", command: "insertLink",
       documentID: verified.documentID, revision: verified.revision, selectionAnchor: verified.selectionAnchor,
       selectionHead: verified.selectionHead, sourceDraftBinding: verified.sourceDraftBinding });
     expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+    read.mockClear();
+    const tail = area.value.indexOf("保留");
+    area.setSelectionRange(tail, tail + 2, "forward");
+    area.dispatchEvent(new h.dom.window.Event("selectionchange", { bubbles: true }));
+    await Promise.resolve();
+    expect(read).not.toHaveBeenCalled();
+    h.receive({ type: "queryState", requestID: "crlf-source-link-query" });
+    expect(h.sent.at(-1)?.state).toMatchObject({ selectionAnchor: 8, selectionHead: 10 });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(plan).toHaveBeenCalledTimes(1);
+    area.value = "未结算";
+    h.receive({ type: "queryState", requestID: "unmapped-source-link-query" });
+    expect(h.sent.at(-1)?.state).not.toHaveProperty("selectionAnchor");
+    expect(h.sent.at(-1)?.state).not.toHaveProperty("selectionHead");
   } finally {
     build.mockRestore(); plan.mockRestore(); read.mockRestore();
   }

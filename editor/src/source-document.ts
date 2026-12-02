@@ -29,11 +29,12 @@ configureProjectionTokens(tokenizer);
 export function normalizeMarkdownLink(href: string): string | undefined {
   const normalized = tokenizer.normalizeLink(href);
   if (!tokenizer.validateLink(normalized)) return;
-  if (/^https?:/i.test(normalized)) {
+  const webAddress = normalized.startsWith("//") ? `https:${normalized}` : normalized;
+  if (/^https?:/i.test(webAddress)) {
     // URL would repair some missing authorities by treating a path segment as the host.
-    if (!/^https?:\/\/[^/?#\\]+/i.test(normalized)) return;
+    if (!/^https?:\/\/[^/?#\\]+/i.test(webAddress)) return;
     try {
-      if (!new URL(normalized).hostname) return;
+      if (!new URL(webAddress).hostname) return;
     } catch {
       return;
     }

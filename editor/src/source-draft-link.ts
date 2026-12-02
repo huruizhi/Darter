@@ -57,8 +57,9 @@ export function sourceDraftLinkPlan(
       if (!destination) return;
       const label = collapsed ? href : selectedLabel;
       const titleMarkup = title === null ? "" : ` "${title.replace(/[\\"&]/g, "\\$&")}"`;
-      const markup = `[${escapeEditableText(label)}](${href.replace(/[\\()&]/g, "\\$&")}${titleMarkup})`;
-      // The block parser consumes one escape before each pipe before it parses the inline link.
+      // In a table the block parser owns pipe escaping, including pipes in the label.
+      const labelMarkup = tableCell ? label.split("|").map(escapeEditableText).join("|") : escapeEditableText(label);
+      const markup = `[${labelMarkup}](${href.replace(/[\\()&]/g, "\\$&")}${titleMarkup})`;
       const link = tableCell ? markup.replaceAll("|", "\\|") : markup;
       const candidate = raw.slice(0, from) + link + raw.slice(to);
 
