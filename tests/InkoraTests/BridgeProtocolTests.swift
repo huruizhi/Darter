@@ -70,7 +70,7 @@ final class BridgeProtocolTests: XCTestCase {
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-      "insertTable", "insertImage", "insertClipboardImage",
+      "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink",
       "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
     ] {
       let command = try XCTUnwrap(BridgeEditorCommand(rawValue: name))
@@ -89,6 +89,23 @@ final class BridgeProtocolTests: XCTestCase {
     let decoded = try JSONDecoder().decode(
       BridgeEditorState.self, from: JSONEncoder().encode(state))
     XCTAssertEqual(decoded, state)
+  }
+
+  func testClipboardLinkSelectionCanBePublishedWithoutClipboardImage() throws {
+    func event(anchor: Int?, head: Int?, mode: BridgeEditorViewMode = .visual) -> BridgeEditorEvent
+    {
+      let state = BridgeEditorState(
+        documentID: "doc", revision: 3, dirty: false, canUndo: false, canRedo: false,
+        selectionAnchor: anchor, selectionHead: head, availableCommands: [.insertClipboardLink],
+        readingWidth: 900, viewMode: mode)
+      return BridgeEditorEvent(
+        protocolVersion: 1, type: .commandsChanged, requestID: nil, documentID: "doc", revision: 3,
+        state: state, text: nil, code: nil, action: nil, message: nil,
+        availableCommands: [.insertClipboardLink], readingWidth: 900, viewMode: mode)
+    }
+    try event(anchor: 8, head: 2).validate()
+    XCTAssertThrowsError(try event(anchor: 8, head: nil).validate())
+    XCTAssertThrowsError(try event(anchor: 8, head: 2, mode: .source).validate())
   }
 
   func testCommandChangeDecodesViewModeAndAllowsReadOnlyOmission() throws {

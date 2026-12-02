@@ -15,6 +15,7 @@ import {
 } from "./bridge";
 import {
   createEditorRuntime,
+  type ClipboardLinkPrefill,
   type EditorRuntime,
   type EditorRuntimeStatus,
   type RuntimeChangeKind,
@@ -62,6 +63,7 @@ declare global {
         darter?: { postMessage(serialized: string): void };
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
+        darterClipboardLink?: { postMessage(requestID: string): Promise<string | null | false> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
         darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterFootnoteCommand?: { postMessage(requestID: string): Promise<boolean> };
@@ -166,12 +168,12 @@ let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
 let activeLinkEditor: HTMLFormElement | undefined;
-let invalidateSourceLinkFocus: (() => void) | undefined;
+let invalidateLinkFocus: (() => void) | undefined;
 const composingLinkEditors = new WeakSet<HTMLFormElement>();
 let clipboardImageTarget: { token: string; position: object; documentID: string; revision: number } | undefined;
 let lastClipboardImageCommit: string | undefined;
 const pendingClipboardImageRequests = new Set<string>();
-window.addEventListener("blur", () => invalidateSourceLinkFocus?.());
+window.addEventListener("blur", () => invalidateLinkFocus?.());
 window.addEventListener("blur", () => {
   // Native sheets can blur the editor while the position is being held. Once
   // Web asks Native to commit, any further blur invalidates that position.
@@ -184,7 +186,7 @@ function closeLinkEditor(form = activeLinkEditor): boolean {
   form.remove();
   if (activeLinkEditor === form) {
     activeLinkEditor = undefined;
-    invalidateSourceLinkFocus = undefined;
+    invalidateLinkFocus = undefined;
   }
   return true;
 }
@@ -192,7 +194,7 @@ function closeLinkEditor(form = activeLinkEditor): boolean {
 function openLinkEditor(
   owner: EditorRuntime, attrs: LinkAttrs | null,
   applyEdit: (next: LinkAttrs | null) => ReturnType<EditorRuntime["applyLinkEdit"]>,
-  sourceLoadRequestID?: string,
+  nativeRequestID?: string, clipboard?: ClipboardLinkPrefill,
 ): void {
   if (owner.composing || runtime !== owner || activeDocumentID === undefined ||
       activeRevision === undefined) return;
@@ -212,7 +214,7 @@ function openLinkEditor(
   href.type = "text";
   href.required = true;
   href.autocomplete = "off";
-  href.value = attrs?.href ?? "";
+  href.value = clipboard?.href ?? attrs?.href ?? "";
   hrefLabel.append(href);
 
   const titleLabel = document.createElement("label");
@@ -238,10 +240,10 @@ function openLinkEditor(
   status.className = "link-editor-status";
   status.setAttribute("role", "status");
 
-  let sourceFocusLost = false;
+  let focusLost = false;
   let awaitingNativeFocus = false;
-  if (sourceLoadRequestID) {
-    invalidateSourceLinkFocus = () => { sourceFocusLost = true; };
+  if (nativeRequestID) {
+    invalidateLinkFocus = () => { focusLost = true; };
     // WebKit may blur an input to BODY when a mouse clicks a form button.
     // Keep the panel's input focused through its own mouse gesture; click and submit still run.
     form.addEventListener("mousedown", event => {
@@ -249,13 +251,16 @@ function openLinkEditor(
           !(event.target as Element | null)?.closest("input")) event.preventDefault();
     });
     form.addEventListener("focusout", event => {
-      if (!form.contains(event.relatedTarget as Node | null)) sourceFocusLost = true;
+      if (!form.contains(event.relatedTarget as Node | null)) focusLost = true;
     });
   }
   const isCurrent = (): boolean => runtime === owner && activeDocumentID === documentID &&
-    activeRevision === revision && loadEpoch === epoch && (!sourceLoadRequestID ||
-      !sourceFocusLost && activeLinkEditor === form && form.contains(document.activeElement));
-  const rejectStale = (): void => { status.textContent = "链接编辑请求已过期，请重新执行 Mod-K"; };
+    activeRevision === revision && loadEpoch === epoch && (!clipboard || documentEditingAllowed) &&
+    (!nativeRequestID || !focusLost && activeLinkEditor === form && form.contains(document.activeElement));
+  const rejectStale = (): void => {
+    status.textContent = clipboard ? "链接编辑请求已过期，请重新从剪贴板插入链接" :
+      "链接编辑请求已过期，请重新执行 Mod-K";
+  };
   const finish = (next: LinkAttrs | null): void => {
     if (!isCurrent()) return rejectStale();
     if (composingLinkEditors.has(form) || owner.composing) return;
@@ -271,9 +276,10 @@ function openLinkEditor(
     if (eventIsComposing || composingLinkEditors.has(form) || awaitingNativeFocus) return;
     if (!isCurrent()) return rejectStale();
     const native = window.webkit?.messageHandlers?.darterSourceLink;
-    if (!sourceLoadRequestID || !native) return finish(next);
+    if (!nativeRequestID || (!native && !clipboard)) return finish(next);
+    if (!native) return rejectStale();
     awaitingNativeFocus = true;
-    void native.postMessage(sourceLoadRequestID).then(allowed => {
+    void native.postMessage(nativeRequestID).then(allowed => {
       awaitingNativeFocus = false;
       if (allowed) finish(next); else rejectStale();
     }, () => {
@@ -432,7 +438,7 @@ function availableEditorCommands({
       commands.push("applySource");
     }
   }
-  const sourceLinkOwnsFocus = current.mode === "source" && invalidateSourceLinkFocus &&
+  const sourceLinkOwnsFocus = current.mode === "source" && invalidateLinkFocus &&
     activeLinkEditor?.contains(document.activeElement);
   if (auxiliaryFocus(current) && !sourceLinkOwnsFocus) return commands;
   if (current.mode !== "read_only") commands.push("splitMode");
@@ -444,6 +450,7 @@ function availableEditorCommands({
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote));
+  if (documentEditingAllowed && commands.includes("insertLink")) commands.push("insertClipboardLink");
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
   return commands;
 }
@@ -457,6 +464,7 @@ function visualTableBinding(): string | undefined {
 
 type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
 const pendingSelectionAuthorizations = new Set<string>();
+const pendingClipboardLinkReads = new Set<string>();
 
 function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
   executingCommand = true;
@@ -518,6 +526,50 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
   }
 }
 
+function clipboardHTTPLink(value: string | null): string | undefined {
+  const href = value?.trim();
+  if (!href || !/^https?:\/\/[^/?#]+/i.test(href) ||
+      /[\s\p{Cc}<>"\\`{}|^]|%(?![\da-f]{2})/iu.test(href)) return;
+  try {
+    const { hostname } = new URL(href);
+    if (hostname.startsWith("[") || /^[a-z\d_-]+(?:\.[a-z\d_-]+)*\.?$/i.test(hostname)) return href;
+  } catch { /* Invalid clipboard text falls back to the editable field. */ }
+}
+
+async function receiveClipboardLinkCommand(command: EditorCommandRequest): Promise<void> {
+  const { requestID } = command;
+  if (pendingClipboardLinkReads.has(requestID)) return;
+  pendingClipboardLinkReads.add(requestID);
+  const owner = runtime;
+  const loadRequestID = acceptedLoadRequestID;
+  const matchesTarget = (): boolean => {
+    if (!owner || runtime !== owner || !loadRequestID || acceptedLoadRequestID !== loadRequestID ||
+        command.documentID !== activeDocumentID || command.revision !== activeRevision ||
+        !documentEditingAllowed || editorCommandsBlocked(owner) || auxiliaryFocus(owner)) return false;
+    if (owner.mode === "source" || command.sourceDraftBinding) return matchesSourceInsertion(command, "insertLink");
+    const selection = owner.directedSelection;
+    return selection.selectionAnchor === command.selectionAnchor && selection.selectionHead === command.selectionHead &&
+      availableEditorCommands().includes("insertClipboardLink");
+  };
+  try {
+    const native = window.webkit?.messageHandlers?.darterClipboardLink;
+    let value: string | null | false = false;
+    if (native && !session.hasUsedRequestID(requestID) && matchesTarget()) {
+      try { value = await native.postMessage(requestID); } catch { value = false; }
+    }
+    commitEditorCommand(command, () => {
+      if (value === false || !owner || !matchesTarget()) return false;
+      const clipboard = { requestID, href: clipboardHTTPLink(value) };
+      return owner.mode === "source" ? (owner.requestSourceLink?.(clipboard) ?? false) :
+        owner.applyVisualInsertion("insertLink", clipboard);
+    });
+  } catch (error) {
+    reportBridgeError(requestID, error);
+  } finally {
+    pendingClipboardLinkReads.delete(requestID);
+  }
+}
+
 function editorCommandState(verification?: CommandVerification) {
   const mode = runtime?.mode;
   const viewMode: EditorViewMode | undefined = mode === "source"
@@ -531,7 +583,7 @@ function editorCommandState(verification?: CommandVerification) {
   const sourceMath = sourceCommandTarget("insertMathBlock", verification?.verifyMathBlock);
   const sourceMermaid = sourceCommandTarget("insertMermaid", verification?.verifyMermaid);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
-  if (sourceLink) availableCommands.push("insertLink");
+  if (sourceLink) availableCommands.push("insertLink", "insertClipboardLink");
   if (sourceCode) availableCommands.push("insertCodeBlock");
   if (sourceTable) availableCommands.push("insertTable");
   if (sourceMath) availableCommands.push("insertMathBlock");
@@ -548,7 +600,8 @@ function editorCommandState(verification?: CommandVerification) {
     selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
     sourceLinkBinding,
   } : sourceLinkBinding ? { sourceLinkBinding }
-    : availableCommands.includes("insertClipboardImage") ? runtime?.directedSelection : undefined;
+    : availableCommands.includes("insertClipboardImage") || availableCommands.includes("insertClipboardLink")
+      ? runtime?.directedSelection : undefined;
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
 
@@ -562,6 +615,14 @@ function isSourceDraftInsertion(command: EditorCommand): command is SourceDraftI
 function sourceCommandTarget(command: SourceDraftInsertion, verify = false) {
   if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
   return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceDraftBlockTarget?.(command, verify);
+}
+
+function matchesSourceInsertion(command: EditorCommandRequest, insertion: SourceDraftInsertion): boolean {
+  const binding = command.sourceDraftBinding;
+  const target = sourceCommandTarget(insertion);
+  return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
+    binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
+    command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head;
 }
 
 function publishCommandAvailability(): void {
@@ -621,11 +682,11 @@ function performEditorAction(command: EditorCommand): boolean {
     case "blockSource": return runtime!.openBlockSource();
     case "visualMode":
     case "cancelSource":
-      if (invalidateSourceLinkFocus) closeLinkEditor();
+      if (invalidateLinkFocus) closeLinkEditor();
       applied = runtime!.cancelSourceDraft();
       break;
     case "applySource":
-      if (invalidateSourceLinkFocus) closeLinkEditor();
+      if (invalidateLinkFocus) closeLinkEditor();
       applied = runtime!.applySourceDraft();
       break;
     case "insertTable": return runtime!.requestTableInsertion();
@@ -1159,15 +1220,16 @@ window.darter = {
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
                 allowsBlockMathEditing: () => documentEditingAllowed,
-                onLinkRequest: (binding) => {
+                onLinkRequest: (binding, clipboard) => {
                   const owner = runtime;
-                  if (owner) openLinkEditor(owner, binding.attrs, attrs => owner.applyLinkEdit(binding, attrs));
+                  if (owner) openLinkEditor(owner, binding.attrs,
+                    attrs => owner.applyLinkEdit(binding, attrs, !!clipboard), clipboard?.requestID, clipboard);
                 },
-                onSourceLinkRequest: confirm => {
+                onSourceLinkRequest: (confirm, clipboard) => {
                   const owner = runtime;
                   if (owner && acceptedLoadRequestID) {
                     openLinkEditor(owner, null, attrs => attrs ? confirm(attrs) :
-                      { ok: false, message: "缺少链接地址" }, acceptedLoadRequestID);
+                      { ok: false, message: "缺少链接地址" }, clipboard?.requestID ?? acceptedLoadRequestID, clipboard);
                   }
                 },
                 onImageAccessRequest: href => {
@@ -1274,6 +1336,10 @@ window.darter = {
           receiveSavedCopy(command);
           break;
         case "executeCommand":
+          if (command.command === "insertClipboardLink") {
+            void receiveClipboardLinkCommand(command);
+            break;
+          }
           if (command.command === "insertFootnote" || requiresTableAuthorization(command.command)) {
             void receiveAuthorizedSelectionCommand(command);
             break;
@@ -1289,12 +1355,7 @@ window.darter = {
             }
             if (isSourceDraftInsertion(command.command) &&
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
-              const binding = command.sourceDraftBinding;
-              const target = sourceCommandTarget(command.command);
-              if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
-                  binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
-                  command.selectionAnchor !== target.selection.anchor ||
-                  command.selectionHead !== target.selection.head) return false;
+              if (!matchesSourceInsertion(command, command.command)) return false;
               if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
               if (command.command === "insertTable") {
                 const native = window.webkit?.messageHandlers?.darterSourceTable;

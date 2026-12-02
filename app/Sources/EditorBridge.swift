@@ -7,6 +7,7 @@ protocol EditorBridgeDelegate: AnyObject {
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
     viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?)
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool
+  func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String?
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge)
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error)
@@ -24,6 +25,7 @@ extension EditorBridgeDelegate {
     viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
   ) {}
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool { false }
+  func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? { nil }
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
   func editorBridge(
@@ -236,6 +238,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     let requestID: String
     let request: EditorCommandRequest
     var selectionAuthorizationConsumed = false
+    var clipboardLinkRead = false
   }
 
   weak var delegate: EditorBridgeDelegate?
@@ -265,6 +268,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
   private var sourceTableConfirmation: (requestID: String, isCurrent: () -> Bool)?
+  private var clipboardLinkConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private var approvedClipboardImageRequestID: String?
   private let maximumSnapshotAttempts = 3
   private let maximumEditorCommandAttempts = 3
@@ -741,10 +745,32 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       return
     }
     if message.name == "darterSourceLink" {
+      if let confirmation = clipboardLinkConfirmation, confirmation.requestID == requestID {
+        replyHandler(confirmation.isCurrent(), nil)
+        return
+      }
       replyHandler(
         lifecycle == .ready && requestID == acceptedLoadRequestID
           && acceptedLoadRequestID == pendingLoadRequestID
           && delegate?.editorBridgeAllowsSourceLinkConfirmation(self) == true, nil)
+      return
+    }
+    if message.name == "darterClipboardLink" {
+      guard var active = activeEditorCommand, active.requestID == requestID,
+        !active.clipboardLinkRead,
+        case .selectionCommand(.insertClipboardLink, _, _, _, _, let isCurrent) =
+          active.request.payload,
+        let binding = active.request.binding, canPresentDocument,
+        pendingLoadRequestID == acceptedLoadRequestID,
+        revisionTracker.documentID == binding.documentID,
+        revisionTracker.latestRevision == binding.revision, isCurrent()
+      else {
+        replyHandler(false, nil)
+        return
+      }
+      active.clipboardLinkRead = true
+      activeEditorCommand = active
+      replyHandler(delegate?.editorBridgeReadClipboardLink(self) as Any? ?? NSNull(), nil)
       return
     }
     if message.name == "darterSourceTable" {
@@ -981,6 +1007,21 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         }
       )
     }
+    if activeEditorCommand.clipboardLinkRead, let loadRequestID = acceptedLoadRequestID,
+      case .selectionCommand(.insertClipboardLink, _, _, _, _, let isCurrent) =
+        activeEditorCommand.request.payload
+    {
+      clipboardLinkConfirmation = (
+        requestID,
+        { [weak self] in
+          guard let self else { return false }
+          return self.canPresentDocument && self.acceptedLoadRequestID == loadRequestID
+            && self.pendingLoadRequestID == loadRequestID
+            && self.revisionTracker.documentID == state.documentID
+            && self.revisionTracker.latestRevision == state.revision && isCurrent()
+        }
+      )
+    }
     activeEditorCommand.request.completion(nil)
     processNextEditorCommand()
   }
@@ -1211,6 +1252,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   private func failEditorCommands(_ error: Error) {
     sourceTableConfirmation = nil
+    clipboardLinkConfirmation = nil
     approvedClipboardImageRequestID = nil
     let queued = editorCommandQueue
     editorCommandQueue.removeAll()
