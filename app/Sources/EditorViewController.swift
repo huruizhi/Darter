@@ -65,7 +65,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private var webView: WKWebView?
   private var editorState: BridgeEditorState?
   private weak var sourceLinkOriginWindow: NSWindow?
-  private var sourceShortcutWindowGeneration = 0
+  private var editorCommandWindowGeneration = 0
   private var sourceLinkOriginGeneration: Int?
   private var diagnosticRevision: String?
   private var automaticRecoveryAttempts = 0
@@ -157,6 +157,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge, contentWorld: .page, name: "darterSourceLink")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceTable")
+    configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterTableAlignment")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardImage")
     let sidebarBridge = SidebarWorkspaceBridge(
@@ -359,7 +361,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let document, editorState?.documentID == document.bridgeDocumentID,
       bridge?.canPresentDocument == true
     else { return }
-    bridge?.updateBlockMathEditingAllowed(hasWritableDocument)
+    bridge?.updateDocumentEditingAllowed(hasWritableDocument)
     bridge?.presentDocument(title: document.displayName)
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil
@@ -525,6 +527,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
+    if command.alignsWholeTable, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command == .insertClipboardImage,
       clipboardImageImport != nil || !hasWritableDocument || !ownsEditorCommandFocus
@@ -535,7 +538,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if command.requiresEditorCommandFocus || sourceShortcut, !ownsEditorCommandFocus {
       return false
     }
-    if command.requiresWritableBlockInsertion || sourceShortcut,
+    if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut,
       !hasWritableDocument
     {
       return false
@@ -644,7 +647,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // A stale or missing Web observation can reject a shortcut, never move its target.
     let shortcutOrigin = sourceShortcut ? editorState : nil
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
-    let windowGeneration = sourceShortcutWindowGeneration
+    let windowGeneration = editorCommandWindowGeneration
+    let tablePermissionGeneration = bridge?.tableCommandPermissionGeneration
+    let guardsWindow = command.isTableOperation || sourceInsertion
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
       || (sourceInsertion && !sourceShortcut)
@@ -675,11 +680,22 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
       else { return }
+      if guardsWindow {
+        guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
+          self.editorCommandWindowGeneration == windowGeneration
+        else { return }
+      }
       if let origin = menuOrigin {
         guard state.documentID == origin.documentID, state.revision == origin.revision,
           state.selectionAnchor == origin.selectionAnchor,
           state.selectionHead == origin.selectionHead
         else { return }
+        if command.alignsWholeTable,
+          state.tableCommandBinding != origin.tableCommandBinding
+            || self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+        {
+          return
+        }
         if command.requiresWritableBlockInsertion || sourceInsertion {
           guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             state.viewMode == origin.viewMode,
@@ -699,9 +715,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         self.chooseImage(nil)
       } else if command.bindsSelection {
         if sourceInsertion {
-          guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
-            self.sourceShortcutWindowGeneration == windowGeneration, state.sourceDraftBinding != nil
-          else { return }
+          guard state.sourceDraftBinding != nil else { return }
         }
         if sourceLink {
           self.sourceLinkOriginWindow = menuWindow
@@ -711,15 +725,20 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self, weak menuWindow = menuWindow] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
-            if state.sourceDraftBinding != nil,
+            if guardsWindow || state.sourceDraftBinding != nil,
               hadMenuWindow && menuWindow == nil || self.webView?.window !== menuWindow
             {
               return false
             }
-            if sourceInsertion, self.sourceShortcutWindowGeneration != windowGeneration {
+            if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
+            if command.alignsWholeTable,
+              self.bridge?.tableCommandPermissionGeneration != tablePermissionGeneration
+            {
               return false
             }
-            if command.requiresWritableBlockInsertion || sourceInsertion, !self.hasWritableDocument
+            if command.requiresWritableBlockInsertion || command.isTableOperation
+              || sourceInsertion,
+              !self.hasWritableDocument
             {
               return false
             }
@@ -794,19 +813,21 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
       sourceDraftBinding: sourceState?.sourceDraftBinding,
-      sourceLinkBinding: sourceState?.sourceLinkBinding)
+      sourceLinkBinding: sourceState?.sourceLinkBinding,
+      tableCommandBinding: state.tableCommandBinding)
     NSApplication.shared.mainMenu?.update()
   }
 
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool {
-    sourceLinkOriginGeneration == sourceShortcutWindowGeneration
+    sourceLinkOriginGeneration == editorCommandWindowGeneration
       && sourceLinkOriginWindow === webView?.window
       && hasWritableDocument && ownsEditorCommandFocus
   }
 
   @objc private func editorWindowDidResignKey(_ notification: Notification) {
     if let window = notification.object as? NSWindow, window === webView?.window {
-      sourceShortcutWindowGeneration += 1
+      editorCommandWindowGeneration += 1
+      bridge?.updateDocumentEditingAllowed(hasWritableDocument, invalidatingTableCommands: true)
     }
   }
 

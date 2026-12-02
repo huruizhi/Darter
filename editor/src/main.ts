@@ -20,6 +20,7 @@ import {
   type RuntimeChangeKind,
 } from "./editor-runtime";
 import type { LinkAttrs } from "./inline-formatting";
+import { alignsWholeTable } from "./table-commands";
 import { confirmedSavedImageOwners } from "./source-authority";
 import { DocumentAnalysisPanel } from "./document-analysis-panel";
 import { SidebarConnection } from "./sidebar-connection";
@@ -62,6 +63,7 @@ declare global {
         darterFormulaCopy?: { postMessage(requestID: string): Promise<boolean> };
         darterSourceLink?: { postMessage(loadRequestID: string): Promise<boolean> };
         darterSourceTable?: { postMessage(requestID: string): Promise<boolean> };
+        darterTableAlignment?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
@@ -158,7 +160,7 @@ let activeDocumentID: string | undefined;
 let activeRevision: number | undefined;
 let loadEpoch = 0;
 let acceptedLoadRequestID: string | undefined;
-let blockMathEditingAllowed = true;
+let documentEditingAllowed = true;
 let readingWidth: 760 | 900 = 900;
 let observesCommands = false;
 let commandStateSignature = "";
@@ -439,9 +441,64 @@ function availableEditorCommands({
   if (current.mode === "visual") commands.push("blockSource", "insertTable", "insertImage");
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats),
-    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid),
-    ...current.availableVisualTableCommands(verifyTables));
+    ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid));
+  if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
   return commands;
+}
+
+function visualTableBinding(): string | undefined {
+  const proof = runtime?.visualTableProofVersion;
+  if (documentEditingAllowed && acceptedLoadRequestID && proof !== undefined) {
+    return `${acceptedLoadRequestID}:${proof}`;
+  }
+}
+
+type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
+const pendingTableAuthorizations = new Set<string>();
+
+function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
+  executingCommand = true;
+  try {
+    const before = runtime?.getText();
+    postToNative(session.executeCommand(command, apply,
+      () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
+      () => runtime?.getText() !== before));
+  } finally {
+    executingCommand = false;
+    updateModeControls();
+    publishCommandAvailability();
+  }
+}
+
+function matchesWholeTableTarget(command: EditorCommandRequest): boolean {
+  if (!runtime || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)) return false;
+  const selection = runtime?.directedSelection;
+  return !!command.tableCommandBinding && command.tableCommandBinding === visualTableBinding() &&
+    command.selectionAnchor === selection?.selectionAnchor && command.selectionHead === selection?.selectionHead;
+}
+
+async function receiveWholeTableCommand(command: EditorCommandRequest): Promise<void> {
+  const { requestID } = command;
+  if (pendingTableAuthorizations.has(requestID)) return;
+  pendingTableAuthorizations.add(requestID);
+  try {
+    const native = window.webkit?.messageHandlers?.darterTableAlignment;
+    const apply = native && command.documentID === activeDocumentID && command.revision === activeRevision &&
+      !session.hasUsedRequestID(requestID) && matchesWholeTableTarget(command) &&
+      isTableEditorCommand(command.command) ? runtime?.captureVisualTableAlignment?.(command.command) : undefined;
+    let authorized = false;
+    if (native && apply) {
+      // A revocation enqueued after executeCommand may still be waiting in WK.
+      // Check the active Native request before applying any source transaction.
+      try { authorized = await native.postMessage(requestID) === true; }
+      catch { authorized = false; }
+    }
+    commitEditorCommand(command, () => authorized && matchesWholeTableTarget(command) && !!apply?.());
+  } catch (error) {
+    reportBridgeError(requestID, error);
+  } finally {
+    pendingTableAuthorizations.delete(requestID);
+  }
 }
 
 function editorCommandState(verification?: CommandVerification) {
@@ -523,7 +580,7 @@ document.addEventListener("selectionchange", () => queueMicrotask(publishCommand
 function performEditorAction(command: EditorCommand): boolean {
   if (isTableEditorCommand(command)) {
     const current = runtime;
-    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+    return !!current && documentEditingAllowed && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualTableCommand(command);
   }
   if (isVisualFormatCommand(command)) {
@@ -972,7 +1029,8 @@ function postToNative(
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
     const { commands, sourceSelection } = editorCommandState(verification);
-    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection } };
+    const tableCommandBinding = commands.availableCommands.some(alignsWholeTable) ? visualTableBinding() : undefined;
+    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding } };
     commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection]);
   }
   const serialized = encodeEditorMessage(message);
@@ -1052,7 +1110,8 @@ window.darter = {
           break;
         case "setBlockMathEditingAllowed":
           if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
-            blockMathEditingAllowed = command.blockMathEditingAllowed;
+            documentEditingAllowed = command.blockMathEditingAllowed;
+            runtime?.invalidateVisualTableProof?.();
             publishCommandAvailability();
           }
           break;
@@ -1072,7 +1131,7 @@ window.darter = {
               searchPanel.resetForNewDocument();
               loadEpoch += 1;
               acceptedLoadRequestID = command.requestID;
-              blockMathEditingAllowed = command.blockMathEditingAllowed !== false;
+              documentEditingAllowed = command.blockMathEditingAllowed !== false;
               linkEditorHost.querySelector(".sidebar-source-location")?.remove();
               linkEditorHost.querySelector(".sidebar-navigation-review")?.remove();
               closeLinkEditor();
@@ -1082,7 +1141,7 @@ window.darter = {
               const runtimeEpoch = loadEpoch;
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
-                allowsBlockMathEditing: () => blockMathEditingAllowed,
+                allowsBlockMathEditing: () => documentEditingAllowed,
                 onLinkRequest: (binding) => {
                   const owner = runtime;
                   if (owner) openLinkEditor(owner, binding.attrs, attrs => owner.applyLinkEdit(binding, attrs));
@@ -1198,45 +1257,40 @@ window.darter = {
           receiveSavedCopy(command);
           break;
         case "executeCommand":
-          executingCommand = true;
-          try {
-            const before = runtime?.getText();
-            const historyCommand = command.command === "undo" || command.command === "redo";
-            const documentCommandBlocked = runtime && (
-              runtime.sourceTableDialogOpen || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)
-            );
-            postToNative(session.executeCommand(command, () => {
-              if (!historyCommand) {
-                if (isSourceDraftInsertion(command.command) &&
-                    (runtime?.mode === "source" || command.sourceDraftBinding)) {
-                  const binding = command.sourceDraftBinding;
-                  const target = sourceCommandTarget(command.command);
-                  if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
-                      binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
-                      command.selectionAnchor !== target.selection.anchor ||
-                      command.selectionHead !== target.selection.head) return false;
-                  if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
-                  if (command.command === "insertTable") {
-                    const native = window.webkit?.messageHandlers?.darterSourceTable;
-                    return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
-                  }
-                  return runtime?.applySourceDraftBlock?.(command.command) ?? false;
-                }
-                if (commandBindsSelection(command.command) && (
-                  command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
-                  command.selectionHead !== runtime?.directedSelection.selectionHead
-                )) return false;
-                return performEditorAction(command.command);
-              }
-              return !documentCommandBlocked && (command.command === "undo"
-                ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
-            }, () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-            () => runtime?.getText() !== before));
-          } finally {
-            executingCommand = false;
-            updateModeControls();
-            publishCommandAvailability();
+          if (alignsWholeTable(command.command)) {
+            void receiveWholeTableCommand(command);
+            break;
           }
+          commitEditorCommand(command, () => {
+            const historyCommand = command.command === "undo" || command.command === "redo";
+            if (historyCommand) {
+              const blocked = runtime && (
+                runtime.sourceTableDialogOpen || editorCommandsBlocked(runtime) || auxiliaryFocus(runtime)
+              );
+              return !blocked && (command.command === "undo"
+                ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
+            }
+            if (isSourceDraftInsertion(command.command) &&
+                (runtime?.mode === "source" || command.sourceDraftBinding)) {
+              const binding = command.sourceDraftBinding;
+              const target = sourceCommandTarget(command.command);
+              if (!binding || !target || binding.loadRequestID !== acceptedLoadRequestID ||
+                  binding.draftVersion !== target.draftVersion || binding.viewMode !== target.viewMode ||
+                  command.selectionAnchor !== target.selection.anchor ||
+                  command.selectionHead !== target.selection.head) return false;
+              if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
+              if (command.command === "insertTable") {
+                const native = window.webkit?.messageHandlers?.darterSourceTable;
+                return !!native && (runtime?.requestSourceTable?.(() => native.postMessage(command.requestID)) ?? false);
+              }
+              return runtime?.applySourceDraftBlock?.(command.command) ?? false;
+            }
+            if (commandBindsSelection(command.command) && (
+              command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
+              command.selectionHead !== runtime?.directedSelection.selectionHead
+            )) return false;
+            return performEditorAction(command.command);
+          });
           break;
         case "queryState":
           if (command.observeCommands) {
@@ -1304,21 +1358,20 @@ window.darter = {
           break;
       }
     } catch (error) {
-      const code =
-        error instanceof Error && error.message.includes("protocol version")
-          ? "unsupported_version"
-          : "invalid_message";
-      postToNative({
-        protocolVersion: BRIDGE_PROTOCOL_VERSION,
-        type: "editorError",
-        requestID,
-        code,
-        action: recoveryActionFor(code),
-        message: error instanceof Error ? error.message : "Unknown error",
-      });
+      reportBridgeError(requestID, error);
     }
   },
 };
+
+function reportBridgeError(requestID: string | undefined, error: unknown): void {
+  const code = error instanceof Error && error.message.includes("protocol version")
+    ? "unsupported_version" : "invalid_message";
+  postToNative({
+    protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "editorError", requestID, code,
+    action: recoveryActionFor(code),
+    message: error instanceof Error ? error.message : "Unknown error",
+  });
+}
 
 function receiveImageImport(command: Extract<NativeCommand, { type: "applyImageImport" }>): void {
   const token = command.clipboardImageToken;

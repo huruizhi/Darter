@@ -17,7 +17,7 @@ import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
 import type { VisualTextEdit } from "./visual-search";
 import { escapeEditableText, planVisualReplacementPatch, renderAutolinkLabel } from "./visual-replacement";
-import type { TableCommandMeta } from "./table-commands";
+import { tableCommandAlignment, type TableCommandMeta } from "./table-commands";
 import { referenceDefinitions, type EffectiveReferences } from "./reference-context";
 import { imageDestinationSources } from "./source-token-provenance";
 import { planBlockMathInsertion, type BlockMathSource } from "./block-math-source";
@@ -100,7 +100,7 @@ type ProjectionContext = {
   parsedDoc: PMNode;
 };
 
-type BlockInsertionProof = {
+type SourceEditProof = {
   readonly state: EditorState;
   readonly version: number;
   readonly selection: RawSelection;
@@ -959,7 +959,7 @@ export class SourceAuthoritySession {
     }
   }
 
-  captureHorizontalRuleInsertion(): BlockInsertionProof | undefined {
+  captureHorizontalRuleInsertion(): SourceEditProof | undefined {
     if (this.draft || !this.saveEligible) return;
     const insertion = this.captureTopLevelInsertion((raw, parsed, pos, owner) =>
       this.planHorizontalRule(raw, parsed, pos, owner ? pos : this.state.doc.content.size, owner));
@@ -970,8 +970,8 @@ export class SourceAuthoritySession {
   }
 
   private captureAfterAnchoredParagraph(
-    plan: (raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner: Range) => BlockInsertionProof | undefined,
-  ): BlockInsertionProof | undefined {
+    plan: (raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner: Range) => SourceEditProof | undefined,
+  ): SourceEditProof | undefined {
     // The parser has no block for a projected empty paragraph. Its published
     // source anchor can prove the gap after the preceding real block.
     const { selection } = this.state;
@@ -993,7 +993,7 @@ export class SourceAuthoritySession {
 
   private planHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     const { state } = this;
     const rule = schema.nodes.horizontal_rule.create();
     const transaction = state.tr.replaceWith(from, to, rule);
@@ -1014,7 +1014,7 @@ export class SourceAuthoritySession {
 
   private proveHorizontalRule(
     raw: string, parsed: ReturnType<typeof parse>, transaction: Transaction, needsParagraph: boolean, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     const { state } = this;
     const canonicalPos = owner ? owner.pos + owner.size : 0;
     const target = state.apply(transaction);
@@ -1069,7 +1069,7 @@ export class SourceAuthoritySession {
     });
   }
 
-  captureMermaidInsertion(): BlockInsertionProof | undefined {
+  captureMermaidInsertion(): SourceEditProof | undefined {
     if (this.draft || !this.saveEligible) return;
     const { selection } = this.state;
     if (selection.$head.parent.type.spec.code || (selection instanceof NodeSelection &&
@@ -1082,7 +1082,7 @@ export class SourceAuthoritySession {
 
   private planMermaid(
     raw: string, parsed: ReturnType<typeof parse>, from: number, to: number, owner?: Range,
-  ): BlockInsertionProof | undefined {
+  ): SourceEditProof | undefined {
     if (owner?.kind === 'protected_block') return;
     const at = owner ? topLevelBlockContentEnd(raw, owner) : raw.startsWith('\uFEFF') ? 1 : 0;
     const rest = raw.slice(at);
@@ -1126,7 +1126,11 @@ export class SourceAuthoritySession {
     }
   }
 
-  applyBlockInsertion(plan: BlockInsertionProof): boolean {
+  applyBlockInsertion(plan: SourceEditProof): boolean {
+    return this.applyProvenEdit(plan);
+  }
+
+  private applyProvenEdit(plan: SourceEditProof): boolean {
     if (plan.state !== this.state || plan.version !== this.version || plan.selection !== this.rawSelection ||
         this.draft || !this.saveEligible) return false;
     this.past.push(this.snapshot());
@@ -1981,17 +1985,31 @@ export class SourceAuthoritySession {
     return transaction => {
       const meta = transaction.getMeta('inkoraTableCommand') as TableCommandMeta | undefined;
       const replacement = transaction.doc.nodeAt(tablePos);
-      const caret = transaction.selection.head - tablePos;
+      const anchor = transaction.selection.anchor - tablePos;
+      const head = transaction.selection.head - tablePos;
       if (!meta || meta.tablePos !== tablePos || meta.type === 'delete_table' ||
-          this.state !== state || transaction.before !== state.doc || transaction.steps.length !== 1 ||
-          replacement?.type !== before.type || !transaction.selection.empty ||
-          caret < 1 || caret >= replacement.nodeSize) return full(transaction);
-      const step = transaction.steps[0].toJSON();
-      if (step.stepType !== 'replace' || step.from !== tablePos || step.to !== tablePos + before.nodeSize) {
-        return full(transaction);
+          this.state !== state || transaction.before !== state.doc ||
+          replacement?.type !== before.type || Math.min(anchor, head) < 1 ||
+          Math.max(anchor, head) >= replacement.nodeSize) return full(transaction);
+      const candidate = local.state.tr;
+      const alignment = tableCommandAlignment(meta.type);
+      if (alignment?.allColumns) {
+        for (const step of transaction.steps) {
+          const change = step.toJSON();
+          const position = change.pos - tablePos;
+          if (change.stepType !== 'attr' || change.attr !== 'alignment' || change.value !== alignment.alignment ||
+              !Number.isInteger(position) || position <= 0 || position >= before.nodeSize) return full(transaction);
+          const cell = candidate.doc.nodeAt(position);
+          if (cell?.type.name !== 'table_cell' && cell?.type.name !== 'table_header') return full(transaction);
+          candidate.setNodeAttribute(position, 'alignment', alignment.alignment);
+        }
+      } else {
+        const step = transaction.steps[0]?.toJSON();
+        if (transaction.steps.length !== 1 || step?.stepType !== 'replace' ||
+            step.from !== tablePos || step.to !== tablePos + before.nodeSize) return full(transaction);
+        candidate.replaceWith(0, isolated.nodeSize, replacement);
       }
-      const candidate = local.state.tr.replaceWith(0, isolated.nodeSize, replacement);
-      candidate.setSelection(TextSelection.create(candidate.doc, caret))
+      candidate.setSelection(TextSelection.create(candidate.doc, anchor, head))
         .setMeta('inkoraTableCommand', { ...meta, tablePos: 0 });
       const proved = local.provenDocumentChange(candidate);
       // 前面存在其他块时，缩进表头可能被前面的列表接管。即使
@@ -2013,6 +2031,13 @@ export class SourceAuthoritySession {
     this.parsedSourceCache = proof.parsedSourceCache;
     this.baseLedgerCache = proof.baseLedgerCache;
     return true;
+  }
+
+  captureTableAlignment(transaction: Transaction): (() => boolean) | undefined {
+    const trial = this.provenDocumentChange(transaction);
+    if (!trial) return;
+    const plan = { state: this.state, version: this.version, selection: this.rawSelection, trial };
+    return () => !this.composing && this.applyProvenEdit(plan);
   }
 
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
