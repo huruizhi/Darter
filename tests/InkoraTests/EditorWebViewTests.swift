@@ -9725,12 +9725,19 @@ final class EditorWebViewTests: XCTestCase {
     let replaceItem = try XCTUnwrap(editMenu.item(withTitle: "替换…"))
     let replaceAction = try XCTUnwrap(replaceItem.action)
     XCTAssertNil(replaceItem.target)
-    XCTAssertEqual(replaceItem.keyEquivalent, "")
+    XCTAssertEqual(replaceItem.keyEquivalent, "f")
+    XCTAssertEqual(replaceItem.keyEquivalentModifierMask, [.command, .option])
     editMenu.update()
     XCTAssertFalse(replaceItem.isEnabled)
     XCTAssertTrue(controller.validateUserInterfaceItem(replaceItem))
     let revision = document.bridgeRevision
-    XCTAssertTrue(app.sendAction(replaceAction, to: controller, from: replaceItem))
+    replaceItem.target = controller
+    let optionCommandF = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "ƒ",
+        charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+    XCTAssertTrue(mainMenu.performKeyEquivalent(with: optionCommandF))
     _ = try await waitForJavaScriptValue(in: webView, script: focusedMode) {
       $0 as? String == "replace"
     }
@@ -9796,6 +9803,163 @@ final class EditorWebViewTests: XCTestCase {
     }
     let inactivePanelHidden = try await webView.evaluateJavaScript(panelHidden)
     XCTAssertEqual(inactivePanelHidden as? Bool, true)
+  }
+
+  @MainActor
+  func testEditMenuFindNavigationWrapsWithFocusAndRoutesToTheTargetDocument() async throws {
+    let raw = "hit A hit B hit\r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let (otherDocument, other, otherView) = try await loadedEditor(initialText: "另一个词 词\n")
+    defer {
+      document.close()
+      otherDocument.close()
+    }
+    web.setFrameSize(NSSize(width: 900, height: 650))
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: NSMenu(), editMenu: menu)
+    let find = try XCTUnwrap(menu.item(withTitle: "查找…"))
+    let next = try XCTUnwrap(menu.item(withTitle: "查找下一个"))
+    let previous = try XCTUnwrap(menu.item(withTitle: "查找上一个"))
+    XCTAssertNil(next.target)
+    XCTAssertNil(previous.target)
+    XCTAssertEqual(next.keyEquivalent, "g")
+    XCTAssertEqual(next.keyEquivalentModifierMask, .command)
+    XCTAssertEqual(previous.keyEquivalent, "G")
+    XCTAssertEqual(previous.keyEquivalentModifierMask, [.command, .shift])
+    for item in [next, previous] {
+      XCTAssertFalse(controller.validateUserInterfaceItem(item))
+      XCTAssertFalse(other.validateUserInterfaceItem(item))
+    }
+
+    func send(_ item: NSMenuItem, to target: EditorViewController) throws {
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: target, from: item))
+    }
+    func enterQuery(_ term: String, in view: WKWebView) async throws {
+      _ = try await waitForJavaScriptValue(
+        in: view, script: "document.activeElement.matches('.search-panel-query')"
+      ) { $0 as? Bool == true }
+      _ = try await view.evaluateJavaScript(
+        """
+        document.activeElement.value = '\(term)';
+        document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        """)
+    }
+    func waitForStatus(_ text: String, in view: WKWebView, focus: String) async throws {
+      _ = try await waitForJavaScriptValue(
+        in: view,
+        script: """
+          document.activeElement.matches('\(focus)') &&
+            document.querySelector('.search-panel-status').textContent === '\(text)'
+          """
+      ) { $0 as? Bool == true }
+    }
+    func press(_ item: NSMenuItem, key: String, modifiers: NSEvent.ModifierFlags) throws {
+      item.target = controller
+      defer { item.target = nil }
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+          windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key,
+          isARepeat: false, keyCode: 5))
+      XCTAssertTrue(menu.performKeyEquivalent(with: event))
+    }
+
+    let revision = document.bridgeRevision
+    try send(find, to: controller)
+    try await enterQuery("hit", in: web)
+    try await waitForEditorCommand(.findNext, enabled: true, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(previous))
+    XCTAssertFalse(other.validateUserInterfaceItem(next))
+    try press(previous, key: "G", modifiers: [.command, .shift])
+    try await waitForStatus("当前第 3/3 处（已回绕）", in: web, focus: ".search-panel-query")
+    try press(next, key: "g", modifiers: .command)
+    try await waitForStatus("当前第 1/3 处（已回绕）", in: web, focus: ".search-panel-query")
+    _ = try await web.evaluateJavaScript(
+      """
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, cancelable: true
+      }));
+      """)
+    XCTAssertTrue(controller.validateUserInterfaceItem(next))
+    try send(next, to: controller)
+    try await waitForStatus("当前第 2/3 处", in: web, focus: "#editor")
+    let revealed = try await web.evaluateJavaScript(
+      "!document.querySelector('.search-panel').hidden && getSelection().anchorOffset === 6 && getSelection().focusOffset === 9"
+    )
+    XCTAssertEqual(revealed as? Bool, true)
+
+    try send(find, to: other)
+    try await enterQuery("词", in: otherView)
+    try await waitForEditorCommand(.findNext, enabled: true, in: other)
+    try send(next, to: other)
+    try await waitForStatus("当前第 1/2 处", in: otherView, focus: ".search-panel-query")
+    try await waitForStatus("当前第 2/3 处", in: web, focus: "#editor")
+
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+
+    controller.reloadDocument()
+    try await waitForEditorCommand(.find, enabled: true, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(next))
+    XCTAssertFalse(controller.validateUserInterfaceItem(previous))
+    XCTAssertTrue(other.validateUserInterfaceItem(next))
+    try await enterQuery("", in: otherView)
+    try await waitForEditorCommand(.findNext, enabled: false, in: other)
+    XCTAssertFalse(other.validateUserInterfaceItem(previous))
+  }
+
+  @MainActor
+  func testEditMenuFindNavigationRejectsCompositionInEveryInput() async throws {
+    let (document, controller, web) = try await loadedEditor(initialText: "hit hit\n")
+    defer { document.close() }
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: NSMenu(), editMenu: menu)
+    let next = try XCTUnwrap(menu.item(withTitle: "查找下一个"))
+    let previous = try XCTUnwrap(menu.item(withTitle: "查找上一个"))
+    let action = try XCTUnwrap(next.action)
+    controller.performEditorCommand(.showReplace)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.search-panel-query')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.activeElement.value = 'hit';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    try await waitForEditorCommand(.findNext, enabled: true, in: controller)
+    for selector in [
+      "#editor", ".search-panel-query", ".search-panel-replacement", ".sidebar-outline-query",
+    ] {
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('\(selector)').dispatchEvent(new CompositionEvent('compositionstart', {
+          bubbles: true
+        }));
+        """)
+      try await waitForEditorCommand(.findNext, enabled: false, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(previous), selector)
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: next))
+      let status = try await web.evaluateJavaScript(
+        "document.querySelector('.search-panel-status').textContent")
+      XCTAssertEqual(status as? String, "", selector)
+      _ = try await web.evaluateJavaScript(
+        """
+        document.querySelector('\(selector)').dispatchEvent(new CompositionEvent('compositionend', {
+          bubbles: true
+        }));
+        """)
+      try await waitForEditorCommand(.findNext, enabled: true, in: controller)
+    }
+    let window = NSWindow(contentViewController: controller)
+    defer { window.close() }
+    XCTAssertFalse(window.isVisible)
+    XCTAssertFalse(controller.validateUserInterfaceItem(next))
+    XCTAssertFalse(controller.validateUserInterfaceItem(previous))
   }
 
   @MainActor

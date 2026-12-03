@@ -19,7 +19,8 @@ export const EDITOR_COMMANDS = [
   ...VISUAL_INSERTION_COMMANDS,
   ...TABLE_EDITOR_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
-  "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink", "find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900",
+  "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink", "find", "showReplace", "findNext",
+  "findPrevious", "toggleOutline", "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 export type EditorViewMode = "visual" | "source" | "split";

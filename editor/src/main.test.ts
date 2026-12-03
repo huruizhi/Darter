@@ -2312,6 +2312,48 @@ it("原生模式入口保留未提交草稿，取消后恢复可信正文和futu
   expect(h.sent.at(-1)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false, canUndo: false } });
 });
 
+it("原生查找跳转立即使用最新分栏草稿，收起后重开也保留源码焦点", async () => {
+  const h = await bootMain();
+  const documentID = "draft-navigation";
+  h.receive({ type: "loadDocument", requestID: "draft-load", documentID, revision: 3, text: "原文\r\n" });
+  const execute = (command: string, requestID = command) => h.receive({
+    type: "executeCommand", requestID, documentID, revision: 3, command,
+  });
+  execute("splitMode");
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  execute("showReplace");
+  const replacement = h.replacement();
+  replacement.focus();
+  h.typeSearchQuery("hit");
+  area.value = "前言\nhit 尾 hit\n";
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  area.setSelectionRange(0, 0);
+  execute("findNext");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([3, 6]);
+  expect(h.dom.window.document.activeElement).toBe(replacement);
+  h.searchClose().click();
+  execute("findPrevious");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([9, 12]);
+  expect(h.searchBody().hidden).toBe(false);
+  expect(h.dom.window.document.querySelector<HTMLSelectElement>(".search-panel-mode")?.value).toBe("find");
+  expect(h.dom.window.document.activeElement).toBe(area);
+  execute("findNext", "wrap-forward");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([3, 6]);
+  area.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  area.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+  execute("findNext", "during-source-settlement");
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect([area.selectionStart, area.selectionEnd]).toEqual([3, 6]);
+  await settle();
+  execute("findNext", "after-source-settlement");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([9, 12]);
+  expect(area.value).toBe("前言\nhit 尾 hit\n");
+  expect(h.lastRevision()).toBe(3);
+  execute("cancelSource");
+  h.receive({ type: "createSnapshot", requestID: "original", documentID, revision: 3 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: "原文\r\n", revision: 3 });
+});
+
 it.each([
   { name: "只读文档", raw: "原文\r第二行", draft: undefined },
   { name: "源码草稿", raw: "原文\r\n", draft: "草稿\n" },
@@ -2330,7 +2372,7 @@ it.each([
   expect(h.searchBody().hidden).toBe(false);
   expect(h.dom.window.document.activeElement).toBe(h.searchQuery());
   expect(h.dom.window.document.querySelector<HTMLSelectElement>(".search-panel-mode")?.value).toBe("replace");
-  h.typeSearchQuery("原文");
+  h.typeSearchQuery(draft === undefined ? "原文" : "草稿");
   await settle();
   expect(h.searchMatches()).toHaveLength(1);
   const replacement = h.dom.window.document.querySelector<HTMLInputElement>(".search-panel-replacement")!;

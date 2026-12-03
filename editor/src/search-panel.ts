@@ -535,7 +535,7 @@ export class SearchPanel {
     return activeElement !== null && this.root.contains(activeElement);
   }
 
-  open(mode: SearchPanelMode = "find"): void {
+  open(mode: SearchPanelMode = "find", { focusQuery = true } = {}): void {
     if (this.isInteractionBlocked()) {
       this.showStatus("请先完成中文输入，再使用查找");
       return;
@@ -545,7 +545,7 @@ export class SearchPanel {
     this.panelBody.hidden = false;
     this.findButton.setAttribute("aria-expanded", "true");
     this.hideStatus();
-    this.queryInput.focus();
+    if (focusQuery) this.queryInput.focus();
     if (this.queryValue.length > 0) this.handlers.onSearchRequest();
   }
 
@@ -655,7 +655,11 @@ export class SearchPanel {
     else this.showStatus(`已替换 ${outcome.replacedCount} 处`);
   }
 
-  private navigateRelative(direction: SearchDirection): void {
+  navigateRelative(direction: SearchDirection): void {
+    if (this.isInteractionBlocked()) {
+      this.showStatus("请先完成中文输入，再定位查找结果");
+      return;
+    }
     const state = this.state;
     if (state.kind !== "document" || !state.navigation?.available) {
       this.showStatus(state.kind === "document"
