@@ -34,6 +34,7 @@ enum BridgeEditorCommand: String, Codable {
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
   case findNext, findPrevious
+  case showOutlineView, showFolderView, findInFolder
   case readingWidth760, readingWidth900
   case insertLink, insertClipboardLink, removeLink, insertCodeBlock, insertMathBlock,
     insertHorizontalRule,
@@ -50,6 +51,10 @@ enum BridgeEditorCommand: String, Codable {
 
   var isHistory: Bool { self == .undo || self == .redo }
   var isFindNavigation: Bool { self == .findNext || self == .findPrevious }
+  var isSidebarAction: Bool {
+    self == .toggleOutline || self == .showOutlineView || self == .showFolderView
+      || self == .findInFolder
+  }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
     self == .insertLink || self == .insertClipboardLink || self == .removeLink
@@ -177,6 +182,12 @@ enum BridgeRecoveryAction: String, Codable {
   case stopSaving = "stop_saving"
 }
 
+struct BridgeSidebarState: Codable, Equatable {
+  enum View: String, Codable { case outline, files }
+  let expanded: Bool
+  let view: View
+}
+
 struct BridgeEditorState: Codable, Equatable {
   let documentID: String
   let revision: Int
@@ -189,6 +200,7 @@ struct BridgeEditorState: Codable, Equatable {
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
   let taskListActive: Bool?
+  let sidebar: BridgeSidebarState?
   let sourceDraftBinding: BridgeSourceDraftCommandBinding?
   let sourceLinkBinding: BridgeSourceDraftCommandBinding?
   let tableCommandBinding: String?
@@ -198,6 +210,7 @@ struct BridgeEditorState: Codable, Equatable {
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
     viewMode: BridgeEditorViewMode? = nil, taskListActive: Bool? = nil,
+    sidebar: BridgeSidebarState? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil,
     sourceLinkBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil
   ) {
@@ -212,6 +225,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.readingWidth = readingWidth
     self.viewMode = viewMode
     self.taskListActive = taskListActive
+    self.sidebar = sidebar
     self.sourceDraftBinding = sourceDraftBinding
     self.sourceLinkBinding = sourceLinkBinding
     self.tableCommandBinding = tableCommandBinding
@@ -775,6 +789,7 @@ struct BridgeEditorEvent: Codable, Equatable {
   let availableCommands: [BridgeEditorCommand]?
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
+  let sidebar: BridgeSidebarState?
   let loadRequestID: String?
   let outcome: String?
   let blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt?
@@ -794,7 +809,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     href: String? = nil,
     imageOwnership: BridgeImageOwnershipProof? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
-    viewMode: BridgeEditorViewMode? = nil,
+    viewMode: BridgeEditorViewMode? = nil, sidebar: BridgeSidebarState? = nil,
     loadRequestID: String? = nil, outcome: String? = nil,
     blockMathSaveAsReceipt: BridgeBlockMathSaveAsReceipt? = nil,
     acceptedImageOwnership: BridgeImageOwnershipProof? = nil
@@ -814,6 +829,7 @@ struct BridgeEditorEvent: Codable, Equatable {
     self.availableCommands = availableCommands
     self.readingWidth = readingWidth
     self.viewMode = viewMode
+    self.sidebar = sidebar
     self.loadRequestID = loadRequestID
     self.outcome = outcome
     self.blockMathSaveAsReceipt = blockMathSaveAsReceipt

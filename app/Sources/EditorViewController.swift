@@ -49,6 +49,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   let sidebarDocumentController: NSDocumentController
   private let sidebarWindowPresenter: (NSWindow) -> Void
+  private let sidebarFolderPicker: (NSWindow, @escaping (URL?) -> Void) -> Void
   private let sidebarSnapshotRequester:
     ((@escaping (Result<BridgeSnapshot, Error>) -> Void) -> Void)?
   private var sidebarNavigationID = UUID()
@@ -88,12 +89,16 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     sidebarDocumentController: NSDocumentController = .shared,
     sidebarDocumentFactory: ((String) throws -> NSDocument)? = nil,
     sidebarWindowPresenter: @escaping (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) },
-    sidebarSnapshotRequester: ((@escaping (Result<BridgeSnapshot, Error>) -> Void) -> Void)? = nil
+    sidebarSnapshotRequester: ((@escaping (Result<BridgeSnapshot, Error>) -> Void) -> Void)? = nil,
+    sidebarFolderPicker: @escaping (NSWindow, @escaping (URL?) -> Void) -> Void = {
+      SidebarWorkspaceBridge.chooseDirectory(for: $0, completion: $1)
+    }
   ) {
     self.document = document
     self.sidebarDocumentController = sidebarDocumentController
     self.sidebarDocumentFactory = sidebarDocumentFactory
     self.sidebarWindowPresenter = sidebarWindowPresenter
+    self.sidebarFolderPicker = sidebarFolderPicker
     self.sidebarSnapshotRequester = sidebarSnapshotRequester
     self.resourceBundle = resourceBundle
     self.requestTimeout = requestTimeout
@@ -175,25 +180,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           fileURL: document.fileURL)
       },
       chooseFolder: { [weak self] completion in
-        guard let self, let window = self.view.window, window.attachedSheet == nil else {
+        guard let self, let window = self.view.window else {
           completion(nil)
           return
         }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "打开文件夹"
-        panel.message = "选择用于侧栏浏览和搜索的文件夹。"
-        panel.beginSheetModal(for: window) { response in
-          completion(response == .OK ? panel.url : nil)
-        }
+        self.sidebarFolderPicker(window, completion)
       },
       mayOpen: { [weak self] binding, completion in
         self?.bridge?.requestState { result in
           guard case .success(let state) = result,
             state.documentID == binding.documentID, state.revision == binding.revision,
-            state.availableCommands?.contains(.toggleOutline) == true
+            state.availableCommands?.contains(.find) == true
           else {
             completion(false)
             return
@@ -208,7 +205,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           return
         }
         self.navigateSidebarFile(file, access: access, completion: completion)
-      })
+      },
+      didChooseFolder: { [weak self] access in self?.document?.sidebarFolderAccess = access })
     sidebarBridge.useFolder(document?.sidebarFolderAccess)
     configuration.userContentController.add(sidebarBridge, name: "darterSidebar")
 
@@ -541,6 +539,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
     if command.isFindNavigation, !isViewMenuTarget { return false }
+    if command.isSidebarAction,
+      !isViewMenuTarget || webView?.inputContext?.client.hasMarkedText() == true
+    {
+      return false
+    }
     if command.requiresTableAuthorization, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command == .insertClipboardImage,
@@ -642,7 +645,33 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   var isViewMenuTarget: Bool {
     guard document != nil, isViewLoaded else { return false }
     // A detached editor remains usable in hostless tests when there is no key window.
-    return view.window === NSApplication.shared.keyWindow
+    return view.window?.isKeyWindow ?? (NSApplication.shared.keyWindow == nil)
+  }
+
+  var canOpenSidebarFolder: Bool {
+    isViewLoaded && view.window != nil && canPerformEditorCommand(.showFolderView)
+  }
+
+  func openSidebarFolder() {
+    guard canOpenSidebarFolder, let window = view.window else { return }
+    let epoch = documentEpoch
+    let generation = editorCommandWindowGeneration
+    bridge?.requestState { [weak self, weak window] result in
+      guard let self, let window, self.view.window === window, self.documentEpoch == epoch,
+        self.editorCommandWindowGeneration == generation, self.canOpenSidebarFolder,
+        case .success(let state) = result,
+        state.availableCommands?.contains(.showFolderView) == true
+      else { return }
+      self.sidebarFolderPicker(window) { [weak self, weak window] url in
+        guard let self, let window, self.view.window === window, self.documentEpoch == epoch,
+          let url, let document = self.document, let sidebarBridge = self.sidebarBridge
+        else { return }
+        let access = SidebarWorkspaceBridge.FolderAccess(url)
+        document.sidebarFolderAccess = access
+        sidebarBridge.useFolder(access)
+        sidebarBridge.reconnectAndShowFolder()
+      }
+    }
   }
 
   func performEditorCommand(
@@ -651,6 +680,15 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard isCurrent?() != false else { return }
     if command == .insertClipboardImage {
       beginClipboardImageImport()
+      return
+    }
+    if command.isSidebarAction {
+      guard canPerformEditorCommand(command) else { return }
+      bridge?.executeEditorCommand(
+        command,
+        isCurrent: { [weak self] in
+          self?.canPerformEditorCommand(command) == true && isCurrent?() != false
+        })
       return
     }
     if command.isHistory {
@@ -808,7 +846,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let name = sender.representedObject as? String,
       let command = BridgeEditorCommand(rawValue: name)
     else { return }
-    guard sender.menu is EditorViewMenu || command.isFindNavigation else {
+    let guardsWindowGeneration = command.isFindNavigation || command.isSidebarAction
+    guard sender.menu is EditorViewMenu || guardsWindowGeneration else {
       performEditorCommand(command)
       return
     }
@@ -820,7 +859,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       isCurrent: { [weak self] in
         guard let self, self.isViewMenuTarget else { return false }
         return self.view.window === window
-          && (!command.isFindNavigation || self.editorCommandWindowGeneration == windowGeneration)
+          && (!guardsWindowGeneration || self.editorCommandWindowGeneration == windowGeneration)
       })
   }
 
@@ -845,6 +884,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         case .splitMode: state?.viewMode == .split
         case .formatTaskList:
           ownsEditorCommandFocus && hasWritableDocument && state?.taskListActive == true
+        case .showOutlineView: state?.sidebar?.expanded == true && state?.sidebar?.view == .outline
+        case .showFolderView: state?.sidebar?.expanded == true && state?.sidebar?.view == .files
         case .readingWidth760: state?.readingWidth == 760
         case .readingWidth900: state?.readingWidth == 900
         default: nil
@@ -857,7 +898,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
+    viewMode: BridgeEditorViewMode?, sidebar: BridgeSidebarState?, sourceState: BridgeEditorState?
   ) {
     guard let state = editorState else { return }
     editorState = BridgeEditorState(
@@ -867,6 +908,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
       taskListActive: sourceState?.taskListActive,
+      sidebar: sidebar ?? state.sidebar,
       sourceDraftBinding: sourceState?.sourceDraftBinding,
       sourceLinkBinding: sourceState?.sourceLinkBinding,
       tableCommandBinding: state.tableCommandBinding)
@@ -918,6 +960,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func editorBridgeDidBecomeReady(_ bridge: EditorBridge) {
     automaticRecoveryAttempts = 0
+    if let document, document.opensSidebarFolderWhenReady {
+      document.opensSidebarFolderWhenReady = false
+      bridge.executeEditorCommand(.showFolderView)
+    }
     publishDocumentPresentation()
     refreshEditorCommands()
     refreshImageDescriptors()

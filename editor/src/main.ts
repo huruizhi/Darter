@@ -62,7 +62,7 @@ declare global {
       finishClipboardImageTarget(token: string): boolean;
       confirmedSavedImageOwners(raw: string): string[] | undefined;
     };
-    darterSidebar: { receive(serialized: string): void };
+    darterSidebar: { receive(serialized: string): void; folderOpened(documentID: string): void };
     webkit?: {
       messageHandlers?: {
         darter?: { postMessage(serialized: string): void };
@@ -427,6 +427,8 @@ type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
   "verifyFormats" | "verifyTables" | "verifyMathBlock" | "verifyHorizontalRule" |
   "verifySourceLink" | "verifySourceCodeBlock" | "verifySourceTable" | "verifyMermaid" | "verifyFootnote">;
 
+const sidebarCommands: readonly EditorCommand[] = ["toggleOutline", "showOutlineView", "showFolderView", "findInFolder"];
+
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
   verifyFootnote = false,
@@ -435,9 +437,10 @@ function availableEditorCommands({
   if (!current || editorCommandsBlocked(current)) return [];
   const status = current.status;
   if (current.blockSourceOpen) {
-    return status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
+    const draftCommands: EditorCommand[] = status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
+    return [...draftCommands, ...sidebarCommands];
   }
-  const commands: EditorCommand[] = ["find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900"];
+  const commands: EditorCommand[] = ["find", "showReplace", ...sidebarCommands, "readingWidth760", "readingWidth900"];
   if (searchPanel.query.length > 0 && !current.sourceCompositionSettling) {
     commands.push("findNext", "findPrevious");
   }
@@ -489,8 +492,9 @@ function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean
       () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
       () => runtime?.getText() !== before);
     // 菜单跳转已经同步刷新结果，避免定时重绘清除定位提示。
-    const searchAlreadyRefreshed = command.command === "findNext" || command.command === "findPrevious";
-    postToNative(response, undefined, searchAlreadyRefreshed);
+    const keepSearchResults = command.command === "findNext" || command.command === "findPrevious" ||
+      sidebarCommands.includes(command.command);
+    postToNative(response, undefined, keepSearchResults);
   } finally {
     executingCommand = false;
     updateModeControls();
@@ -623,7 +627,8 @@ function editorCommandState(verification?: CommandVerification) {
       ? runtime?.directedSelection : undefined;
   const taskListActive = documentEditingAllowed && runtime && !editorCommandsBlocked(runtime) &&
     !auxiliaryFocus(runtime) && runtime.taskListActive ? true : undefined;
-  return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection, taskListActive };
+  const sidebar = { expanded: !panel.isCollapsed, view: panel.activeView };
+  return { commands: { availableCommands, readingWidth, viewMode, sidebar }, sourceSelection, taskListActive };
 }
 
 type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" | "insertMermaid";
@@ -765,6 +770,9 @@ function performEditorAction(command: EditorCommand): boolean {
     case "findNext": return navigateSearchFromMenu("forward");
     case "findPrevious": return navigateSearchFromMenu("backward");
     case "toggleOutline": panel.setCollapsed(!panel.isCollapsed); return true;
+    case "showOutlineView": panel.showView("outline"); return true;
+    case "showFolderView": panel.showView("files"); return true;
+    case "findInFolder": panel.findInFolder(sidebarConnection.hasFolder); return true;
     case "readingWidth760":
     case "readingWidth900":
       readingWidth = command === "readingWidth760" ? 760 : 900;
@@ -854,7 +862,7 @@ const panel = new DocumentAnalysisPanel(app, (snapshot, target) => {
       return;
     }
     sidebarConnection.perform(action);
-  });
+  }, () => queueMicrotask(publishCommandAvailability));
 
 const sidebarConnection = new SidebarConnection({
   binding: () => activeDocumentID !== undefined && activeRevision !== undefined
@@ -870,7 +878,14 @@ const sidebarConnection = new SidebarConnection({
   result: (query, result) => panel.updateFileSearch(query, result),
   error: message => panel.showWorkspaceError(message),
 });
-window.darterSidebar = { receive: serialized => sidebarConnection.receive(serialized) };
+window.darterSidebar = {
+  receive: serialized => sidebarConnection.receive(serialized),
+  folderOpened: documentID => {
+    if (documentID !== activeDocumentID) return;
+    sidebarConnection.connect(true);
+    panel.showView("files");
+  },
+};
 function revealRange(command: Extract<NativeCommand, { type: "setDocumentTitle" | "revealRange" }>): "applied" | "sourceChoice" | undefined {
   const { documentID, revision } = command;
   const raw = runtime?.getText() ?? "";
@@ -1188,7 +1203,7 @@ function scheduleSearch(documentID: string, revision: number): void {
 
 function postToNative(
   message: Parameters<typeof encodeEditorMessage>[0], verification?: CommandVerification,
-  searchAlreadyRefreshed = false,
+  keepSearchResults = false,
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
@@ -1214,7 +1229,7 @@ function postToNative(
     activeDocumentID = message.state.documentID;
     activeRevision = message.state.revision;
     scheduleAnalysis(message.state.documentID, message.state.revision);
-    if (!searchAlreadyRefreshed && searchPanel.shouldSearch) {
+    if (!keepSearchResults && searchPanel.shouldSearch) {
       scheduleSearch(message.state.documentID, message.state.revision);
     }
   }

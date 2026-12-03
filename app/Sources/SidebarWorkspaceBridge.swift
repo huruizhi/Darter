@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import WebKit
 
 /// UI-only messages stay separate from the document save/history protocol.
@@ -52,6 +52,7 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     var catalogID: String?
     var cancelledSearch: Bool?
     var cancelledOpen: Bool?
+    var folderAuthorized: Bool?
   }
 
   final class FolderAccess: @unchecked Sendable {
@@ -75,6 +76,7 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
   private let replySink: ((String) -> Void)?
   private let current: () -> Context?
   private let chooseFolder: (@escaping (URL?) -> Void) -> Void
+  private let didChooseFolder: (FolderAccess) -> Void
   private let openFile: (URL, FolderAccess, @escaping (Error?) -> Void) -> Void
   private let openVerifiedFile:
     ((SidebarCatalog.OpenedFile, FolderAccess, @escaping (Error?) -> Void) -> Void)?
@@ -146,11 +148,13 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     openVerifiedFile: (
       (SidebarCatalog.OpenedFile, FolderAccess, @escaping (Error?) -> Void) -> Void
     )? = nil,
-    replySink: ((String) -> Void)? = nil
+    replySink: ((String) -> Void)? = nil,
+    didChooseFolder: @escaping (FolderAccess) -> Void = { _ in }
   ) {
     self.replySink = replySink
     self.current = current
     self.chooseFolder = chooseFolder
+    self.didChooseFolder = didChooseFolder
     self.mayOpen = mayOpen
     self.openFile = openFile
     self.openVerifiedFile = openVerifiedFile
@@ -173,6 +177,36 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     cancelPending()
     self.access = access
     catalog = nil
+  }
+
+  static func chooseDirectory(for window: NSWindow?, completion: @escaping (URL?) -> Void) {
+    guard window?.attachedSheet == nil else {
+      completion(nil)
+      return
+    }
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.prompt = "打开文件夹"
+    panel.message = "选择用于侧栏浏览和搜索的文件夹。"
+    let finish: (NSApplication.ModalResponse) -> Void = { response in
+      completion(response == .OK ? panel.url : nil)
+    }
+    if let window {
+      panel.beginSheetModal(for: window, completionHandler: finish)
+    } else {
+      panel.begin(completionHandler: finish)
+    }
+  }
+
+  func reconnectAndShowFolder() {
+    guard let documentID = current()?.documentID,
+      let data = try? JSONEncoder().encode(documentID)
+    else { return }
+    let argument = String(decoding: data, as: UTF8.self)
+    webView?.evaluateJavaScript(
+      "window.darterSidebar?.folderOpened(\(argument))", completionHandler: nil)
   }
 
   private func cancelPending() {
@@ -218,7 +252,7 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
       send(
         Reply(
           requestID: request.requestID, documentID: binding.documentID, contextID: contextID,
-          kind: "ready"))
+          kind: "ready", folderAuthorized: access != nil))
       if let catalog {
         sendCatalog(catalog, request: request)
         startWatching()
@@ -245,7 +279,13 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
           guard let self, let url, self.current()?.documentID == binding.documentID,
             self.contextID == context, self.navigationID == generation
           else { return }
-          self.useFolder(FolderAccess(url))
+          let access = FolderAccess(url)
+          self.useFolder(access)
+          self.didChooseFolder(access)
+          self.send(
+            Reply(
+              requestID: request.requestID, documentID: binding.documentID, contextID: context,
+              kind: "folderAuthorized"))
           self.scan(request)
         }
       }

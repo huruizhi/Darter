@@ -12,14 +12,23 @@ Darter 以简体中文为开发语言。主菜单依次为「Darter」「文件�
 | --- | --- | --- |
 | 文件 → 新建 | `⌘N` | `NSDocumentController` |
 | 文件 → 打开… | `⌘O` | `NSDocumentController` |
+| 文件 → 打开文件夹… | `⌥⌘O` | 当前文档窗口或独立目录选择面板 |
 | 文件 → 关闭 | `⌘W` | 当前窗口 |
 | 文件 → 保存 | `⌘S` | 当前 `NSDocument` |
 | 文件 → 另存为… | `⇧⌘S` | 当前 `NSDocument` |
 | 编辑 → 撤销 | `⌘Z` | Bridge `executeCommand(undo)` |
 | 编辑 → 重做 | `⇧⌘Z` | Bridge `executeCommand(redo)` |
+| 编辑 → 在文件夹中查找… | `⇧⌘F` | Bridge `executeCommand(findInFolder)` |
+| 显示 → 显示/隐藏侧栏 | `⇧⌘O` | Bridge `executeCommand(toggleOutline)` |
+| 显示 → 大纲视图 | | Bridge `executeCommand(showOutlineView)` |
+| 显示 → 文件夹视图 | | Bridge `executeCommand(showFolderView)` |
 | 窗口 → 最小化 | `⌘M` | 当前窗口 |
 
 撤销和重做使用 Darter 专用 selector，避免命令被 WKWebView 的浏览器历史记录截获。菜单启用状态读取编辑器最新的 `canUndo` 和 `canRedo`，Bridge 未就绪或不可用时，两项均禁用。
+
+「打开文件夹…」把用户确认的目录授权绑定到当前文档窗口。没有文档窗口时，先选目录，确认后才创建未命名文档并展开文件夹视图。组合输入或窗口有附属面板时，当前窗口的打开文件夹入口禁用。
+
+「在文件夹中查找…」展开文件夹视图，有授权目录时聚焦文件夹搜索输入框，否则显示打开文件夹的引导。两个侧栏子视图根据当前窗口的活动视图显示勾选，侧栏收起时清除勾选。正文查找、当前原文和历史独立于这些侧栏操作。
 
 ## Revision 与连续命令
 

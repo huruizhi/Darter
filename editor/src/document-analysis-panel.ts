@@ -20,6 +20,8 @@ export type AnalysisPanelState =
   | { kind: "document"; documentID: string; revision: number; epoch: number; raw: string; analysis: DocumentAnalysis }
   | { kind: "error"; message: string };
 
+export type SidebarView = "outline" | "files";
+
 export class DocumentAnalysisPanel {
   private readonly body: HTMLElement;
   private readonly outlineBody: HTMLElement;
@@ -29,7 +31,7 @@ export class DocumentAnalysisPanel {
   private readonly searchToggle: HTMLButtonElement;
   private readonly outlineQuery: HTMLInputElement;
   private readonly library: SidebarLibrary;
-  private view: "outline" | "files" = "outline";
+  private view: SidebarView = "outline";
   private outlineComposing = false;
   private outlineFilter = "";
   private currentState?: AnalysisPanelState;
@@ -57,6 +59,7 @@ export class DocumentAnalysisPanel {
     onLibraryAction: (action: SidebarLibraryAction) => void = () => {
       this.library.showError("请在Darter应用中打开侧栏文件夹。");
     },
+    private readonly onViewChange: () => void = () => {},
   ) {
     const root = document.createElement("aside");
     root.className = "analysis-panel";
@@ -69,10 +72,7 @@ export class DocumentAnalysisPanel {
     this.viewToggle.className = "sidebar-view-toggle";
     this.viewToggle.addEventListener("pointerdown", event => event.preventDefault());
     this.viewToggle.addEventListener("click", () => {
-      if (!this.canToggle() || this.isInputComposing) return;
-      if (this.view === "files" && this.library.isSearching) this.library.setSearchOpen(false);
-      this.view = this.view === "outline" ? "files" : "outline";
-      this.updateHeader();
+      this.showView(this.view === "outline" ? "files" : "outline");
     });
     this.sidebarTitle = document.createElement("span");
     this.sidebarTitle.className = "sidebar-title";
@@ -193,6 +193,21 @@ export class DocumentAnalysisPanel {
     return this.collapsed;
   }
 
+  get activeView(): SidebarView { return this.view; }
+
+  showView(view: SidebarView): void {
+    if (this.destroyed || !this.canToggle() || this.isInputComposing) return;
+    if (view === "outline" && this.library.isSearching) this.library.setSearchOpen(false);
+    this.view = view;
+    this.setCollapsed(false);
+    this.updateHeader();
+  }
+
+  findInFolder(authorized: boolean): void {
+    this.showView("files");
+    if (authorized || this.library.isSearching) this.library.setSearchOpen(authorized);
+  }
+
   get isInputComposing(): boolean { return this.outlineComposing || this.library.isInputComposing; }
   get ownsInputFocus(): boolean { return document.activeElement === this.outlineQuery || this.library.ownsInputFocus; }
   resetWorkspace(): void { this.library.reset(); }
@@ -212,6 +227,7 @@ export class DocumentAnalysisPanel {
     if (collapsed) this.outlineQuery.hidden = true;
     this.body.classList.toggle("analysis-panel-collapsed", collapsed);
     this.root.classList.toggle("analysis-panel-collapsed", collapsed);
+    this.onViewChange();
   }
 
   /** 只重绘面板内容；不触碰焦点、选区或编辑器状态。 */

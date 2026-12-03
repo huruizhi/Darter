@@ -200,11 +200,13 @@ Web 首先在隔离会话生成表格原文候选，再通过主框架的 `darte
 
 `requestID` 只在响应 `loadDocument`、`queryState` 或 command 时提供；主动状态变化可省略。`queryState` 同 turn 采样当前原文或活动源码草稿的有向选区，但不增加 revision、dirty 或 history。原文偏移无法映射时同时省略两个端点。旧 v1 发送方可省略 selection；图片导入意图必须取得一对完整 selection 后才可持久化。原生层按 `(documentID, revision)` 丢弃错误文档或旧状态。
 
-`availableCommands` 是当前模式、组合输入和焦点下可执行的动作。`readingWidth` 为 760 或 900，独立于 `viewMode`。`viewMode` 从编辑器实际状态派生，值为 `visual`、`source` 或 `split`，只读视图省略此字段。原生菜单展开时通过 `queryState` 刷新，执行动作前再次查询并绑定同一 Native 加载代际，Web 执行时再校验。模式、阅读宽度和焦点变化保留正文 revision。
+`availableCommands` 是当前模式、组合输入和焦点下可执行的动作。`readingWidth` 为 760 或 900，独立于 `viewMode`。`viewMode` 从编辑器实际状态派生，值为 `visual`、`source` 或 `split`，只读视图省略此字段。原生菜单展开时通过 `queryState` 刷新。侧栏命令在发送时核对窗口及组合输入状态，由 Web 在执行时校验当前命令资格。模式、阅读宽度和焦点变化保留正文 revision。
 
 ### `commandsChanged`（显式订阅后）
 
 携带 `documentID`、`revision`、`availableCommands`、`readingWidth` 和可选的 `viewMode`。Web 在命令资格、阅读宽度或模式变化时发布，Native 仅用当前文档及 revision 的事件更新菜单缓存。源码草稿变为可提交、点击取消回可视后，菜单和快捷键随之更新。正文、dirty、历史及恢复逻辑仍走现有文档事件。
+
+`stateChanged.state` 和 `commandsChanged` 可携带 `sidebar`，其中 `expanded` 是展开态，`view` 为 `outline` 或 `files`。侧栏按钮和菜单引发的视图变化都同步到原生菜单，不增加正文 revision。
 
 可视模式下，`availableCommands` 含 `insertClipboardImage`、`insertClipboardLink` 或 `removeLink` 时，可在 `state` 广播这些命令使用的最新原文 UTF-16 有向选区。两个端点须同时提供，内外 `documentID`、`revision` 和 `viewMode` 须一致。源码与分栏的 `state` 仍通过 `sourceDraftBinding` 或 `sourceLinkBinding` 发布绑定。
 
@@ -311,9 +313,11 @@ Web 先消费 requestID，校验 doc/revision/load/range/composition/草稿/未�
 ## 文件夹 UI 通道的限定例外
 
 `darterSidebar` 是目录 capability 与索引展示的专用 UI 通道，唯一允许的动作为
-ready/chooseFolder/refresh/search/open/cancelSearch，及其 ready/catalog/search/invalidated/error/cancelled 回复。
+ready/chooseFolder/refresh/search/open/cancelSearch，及其 ready/folderAuthorized/catalog/search/invalidated/error/cancelled 回复。
 它不承载**当前文档全文、正文事务或保存真值**，不得用于替代 Editor Bridge。
 目录摘要和搜索命中片段来自显式授权目录，不能当作当前已接受原文或保存依据。
+
+`ready` 回复的 `folderAuthorized` 表示当前目录授权。侧栏目录选择成功也发送 `folderAuthorized` 回复，使文件夹查找可在索引完成前聚焦输入框。原生菜单确认目录后先更新当前窗口的访问句柄，再通过当前文档绑定重新连接侧栏并展开文件夹视图。
 
 Native 验证本地 editor scheme/host 的 main frame、请求大小、requestID、当前 document、
 context、catalog 与不透明 file/hit 身份；Web 按当前 document/context/request 接收结果。

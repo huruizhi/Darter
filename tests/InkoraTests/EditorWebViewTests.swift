@@ -9901,6 +9901,117 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSidebarViewMenuTracksTheActiveWindowAndPreservesSelection() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "标题\r\n\r\n正文  \r\n"
+    let (document, editor, web) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherEditor, otherWeb) = try await loadedEditor(initialText: "第二份\n")
+    let window = DocumentWindow(contentViewController: editor)
+    let otherWindow = DocumentWindow(contentViewController: otherEditor)
+    for window in [window, otherWindow] { window.isReleasedWhenClosed = false }
+    defer {
+      window.close()
+      otherWindow.close()
+      document.close()
+      otherDocument.close()
+    }
+    window.editorIsKey = true
+    editor.performEditorCommand(.sourceMode)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('textarea#editor')"
+    ) {
+      $0 as? Bool == true
+    }
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('textarea#editor').setSelectionRange(1, 5, 'backward')")
+    let revision = document.bridgeRevision
+    let main = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: main, editMenu: NSMenu())
+    let menu = try XCTUnwrap(main.item(withTitle: "显示")?.submenu)
+    let toggle = try XCTUnwrap(menu.item(withTitle: "显示/隐藏侧栏"))
+    let outline = try XCTUnwrap(menu.item(withTitle: "大纲视图"))
+    let files = try XCTUnwrap(menu.item(withTitle: "文件夹视图"))
+    XCTAssertNil(toggle.target)
+    XCTAssertNil(outline.target)
+    XCTAssertNil(files.target)
+
+    func expectChecks(
+      _ outlineState: NSControl.StateValue, _ filesState: NSControl.StateValue,
+      on editor: EditorViewController
+    ) {
+      _ = editor.validateUserInterfaceItem(outline)
+      _ = editor.validateUserInterfaceItem(files)
+      XCTAssertEqual(outline.state, outlineState)
+      XCTAssertEqual(files.state, filesState)
+    }
+    func send(_ item: NSMenuItem, to editor: EditorViewController) throws {
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: editor, from: item))
+    }
+    func waitForSidebar(_ web: WKWebView, _ condition: String) async throws {
+      _ = try await waitForJavaScriptValue(in: web, script: condition) { $0 as? Bool == true }
+    }
+
+    expectChecks(.off, .off, on: editor)
+    try send(outline, to: editor)
+    try await waitForSidebar(web, "!document.querySelector('.analysis-panel-collapsed')")
+    expectChecks(.on, .off, on: editor)
+    _ = try await web.evaluateJavaScript("document.querySelector('.sidebar-view-toggle').click()")
+    try await waitForSidebar(web, "!document.querySelector('.sidebar-library').hidden")
+    expectChecks(.off, .on, on: editor)
+
+    window.editorIsKey = false
+    otherWindow.editorIsKey = true
+    expectChecks(.off, .off, on: otherEditor)
+    expectChecks(.off, .off, on: editor)
+    try send(outline, to: otherEditor)
+    try await waitForSidebar(otherWeb, "!document.querySelector('.analysis-panel-collapsed')")
+    expectChecks(.on, .off, on: otherEditor)
+    try send(outline, to: editor)
+    try await waitForSidebar(web, "!document.querySelector('.sidebar-library').hidden")
+
+    otherWindow.editorIsKey = false
+    window.editorIsKey = true
+    expectChecks(.off, .on, on: editor)
+    toggle.target = editor
+    defer { toggle.target = nil }
+    let event = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "O", charactersIgnoringModifiers: "O",
+        isARepeat: false, keyCode: 31))
+    XCTAssertTrue(menu.performKeyEquivalent(with: event))
+    try await waitForSidebar(web, "!!document.querySelector('.analysis-panel-collapsed')")
+    expectChecks(.off, .off, on: editor)
+    try send(files, to: editor)
+    try await waitForSidebar(
+      web,
+      "!document.querySelector('.analysis-panel-collapsed') && !document.querySelector('.sidebar-library').hidden"
+    )
+    expectChecks(.off, .on, on: editor)
+    let selection =
+      try await web.evaluateJavaScript(
+        """
+        (() => {
+          const source = document.querySelector('textarea#editor');
+          return [source.selectionStart, source.selectionEnd, source.selectionDirection];
+        })()
+        """) as? [Any]
+    XCTAssertEqual(selection?[0] as? Int, 1)
+    XCTAssertEqual(selection?[1] as? Int, 5)
+    XCTAssertEqual(selection?[2] as? String, "backward")
+    let snapshot = try await requestSnapshot(from: editor)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision)
+    XCTAssertFalse(editor.canPerformEditorCommand(.undo))
+    XCTAssertFalse(document.isDocumentEdited)
+  }
+
+  @MainActor
   func testNativePresentationMenusReachOnlyTheirDocumentAndPreserveSnapshot() async throws {
     let raw = "\u{FEFF}# 标题\r\n\r\n正文。\r\n"
     let first = InkoraDocument()
@@ -10182,6 +10293,112 @@ final class EditorWebViewTests: XCTestCase {
     }
     let inactivePanelHidden = try await webView.evaluateJavaScript(panelHidden)
     XCTAssertEqual(inactivePanelHidden as? Bool, true)
+  }
+
+  @MainActor
+  func testEditMenuFolderSearchFocusIsIndependentAndRequiresAnActiveIdleEditor() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try Data("跨文件关键词\n".utf8).write(to: folder.appendingPathComponent("笔记.md"))
+    let raw = "正文词\r\n\r\n正文词\r\n"
+    let document = InkoraDocument()
+    try document.read(from: Data(raw.utf8), ofType: "net.daringfireball.markdown")
+    document.sidebarFolderAccess = SidebarWorkspaceBridge.FolderAccess(folder)
+    let editor = EditorViewController(document: document, resourceBundle: Bundle(for: Self.self))
+    let window = DocumentWindow(contentViewController: editor)
+    let (otherDocument, otherEditor, otherWeb) = try await loadedEditor(initialText: "未授权\n")
+    let otherWindow = DocumentWindow(contentViewController: otherEditor)
+    for window in [window, otherWindow] { window.isReleasedWhenClosed = false }
+    defer {
+      window.close()
+      otherWindow.close()
+      document.close()
+      otherDocument.close()
+    }
+    let web = try XCTUnwrap(editor.view as? WKWebView)
+    let revision = try await waitForSnapshot(from: editor).revision
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: NSMenu(), editMenu: menu)
+    let find = try XCTUnwrap(menu.item(withTitle: "查找…"))
+    let folderFind = try XCTUnwrap(menu.item(withTitle: "在文件夹中查找…"))
+    XCTAssertNil(folderFind.target)
+    XCTAssertFalse(editor.validateUserInterfaceItem(folderFind))
+    XCTAssertFalse(otherEditor.validateUserInterfaceItem(folderFind))
+
+    func send(_ item: NSMenuItem, to target: EditorViewController) throws {
+      XCTAssertTrue(
+        NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: target, from: item))
+    }
+    otherWindow.editorIsKey = true
+    XCTAssertTrue(otherEditor.validateUserInterfaceItem(folderFind))
+    try send(folderFind, to: otherEditor)
+    _ = try await waitForJavaScriptValue(
+      in: otherWeb,
+      script: """
+        !document.querySelector('.analysis-panel-collapsed') &&
+          !document.querySelector('.sidebar-library').hidden &&
+          document.querySelector('.sidebar-file-search').hidden &&
+          document.querySelector('.sidebar-folder-button').textContent === '打开文件夹…'
+        """
+    ) { $0 as? Bool == true }
+
+    otherWindow.editorIsKey = false
+    window.editorIsKey = true
+    try send(find, to: editor)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.search-panel-query')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.activeElement.value = '正文词';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    let event = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "F", charactersIgnoringModifiers: "F",
+        isARepeat: false, keyCode: 3))
+    folderFind.target = editor
+    defer { folderFind.target = nil }
+    XCTAssertTrue(menu.performKeyEquivalent(with: event))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.sidebar-file-search input')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.activeElement.value = '关键词';
+      document.activeElement.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script: """
+        document.querySelector('.sidebar-file-list').textContent.includes('跨文件关键词') &&
+          document.querySelector('.search-panel-query').value === '正文词' &&
+          !document.querySelector('.search-panel').hidden
+        """
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      "document.activeElement.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))"
+    )
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.sidebar-file-search input')"
+    ) { $0 as? Bool == true }
+    try await waitForEditorCommand(.toggleOutline, enabled: false, in: editor)
+    XCTAssertFalse(editor.validateUserInterfaceItem(folderFind))
+    try send(folderFind, to: editor)
+    _ = try await web.evaluateJavaScript(
+      "document.activeElement.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))"
+    )
+    let snapshot = try await requestSnapshot(from: editor)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision)
+    XCTAssertFalse(editor.canPerformEditorCommand(.undo))
   }
 
   @MainActor

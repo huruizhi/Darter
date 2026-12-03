@@ -6,6 +6,10 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
   private let documentController: NSDocumentController
   private let openRecentMenu: OpenRecentMenuController
   private let presentKeyboardShortcuts: (NSPanel) -> Void
+  private let chooseFolder: (@escaping (URL?) -> Void) -> Void
+  private let editorResourceBundle: Bundle
+  private let showFolderDocument: (InkoraDocument) -> Void
+  private var choosingFolder = false
   private lazy var keyboardShortcutsPanel = KeyboardShortcutsPanel()
   private let editorCommandMenus = EditorCommandMenus()
   private let applicationMenu = NSMenu(title: "Darter")
@@ -15,12 +19,20 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
   init(
     application: NSApplication, documentController: NSDocumentController,
     openRecentMenu: OpenRecentMenuController,
-    presentKeyboardShortcuts: @escaping (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }
+    presentKeyboardShortcuts: @escaping (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) },
+    chooseFolder: @escaping (@escaping (URL?) -> Void) -> Void = {
+      SidebarWorkspaceBridge.chooseDirectory(for: nil, completion: $0)
+    },
+    showFolderDocument: @escaping (InkoraDocument) -> Void = { $0.showWindows() },
+    editorResourceBundle: Bundle = .main
   ) {
     self.application = application
     self.documentController = documentController
     self.openRecentMenu = openRecentMenu
     self.presentKeyboardShortcuts = presentKeyboardShortcuts
+    self.chooseFolder = chooseFolder
+    self.showFolderDocument = showFolderDocument
+    self.editorResourceBundle = editorResourceBundle
   }
 
   func install() {
@@ -85,6 +97,9 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
     addItem(
       "打开…", #selector(NSDocumentController.openDocument(_:)),
       to: menu, key: "o", target: documentController)
+    addItem(
+      "打开文件夹…", #selector(openFolder(_:)),
+      to: menu, key: "o", modifiers: [.command, .option], target: self)
     menu.addItem(openRecentMenu.menuItem)
     menu.addItem(.separator())
     addItem("关闭", #selector(NSWindow.performClose(_:)), to: menu, key: "w")
@@ -141,10 +156,45 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
+    case #selector(openFolder(_:)):
+      canOpenFolder
     case #selector(saveCurrentDocument(_:)), #selector(saveCurrentDocumentAs(_:)):
       documentForSave != nil
     default:
       true
+    }
+  }
+
+  private var activeEditor: EditorViewController? {
+    documentController.documents.lazy.flatMap(\.windowControllers)
+      .compactMap(\.window).first(where: \.isKeyWindow)?
+      .contentViewController as? EditorViewController
+  }
+
+  private var canOpenFolder: Bool {
+    guard !choosingFolder, application.modalWindow == nil else { return false }
+    if let activeEditor { return activeEditor.canOpenSidebarFolder }
+    return documentController.documents.allSatisfy { $0.windowControllers.isEmpty }
+  }
+
+  @objc private func openFolder(_ sender: Any?) {
+    guard canOpenFolder else { return }
+    if let activeEditor {
+      activeEditor.openSidebarFolder()
+      return
+    }
+    choosingFolder = true
+    chooseFolder { [weak self] url in
+      guard let self, self.choosingFolder else { return }
+      self.choosingFolder = false
+      guard let url else { return }
+      let document = InkoraDocument(editorResourceBundle: self.editorResourceBundle)
+      document.fileType = self.documentController.defaultType ?? "net.daringfireball.markdown"
+      document.sidebarFolderAccess = SidebarWorkspaceBridge.FolderAccess(url)
+      document.opensSidebarFolderWhenReady = true
+      self.documentController.addDocument(document)
+      document.makeWindowControllers()
+      self.showFolderDocument(document)
     }
   }
 
