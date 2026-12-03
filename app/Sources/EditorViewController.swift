@@ -533,6 +533,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func canPerformEditorCommand(_ command: BridgeEditorCommand) -> Bool {
     guard let editorState else { return false }
+    if command.isFindNavigation, !isViewMenuTarget { return false }
     if command.requiresTableAuthorization, editorState.tableCommandBinding == nil { return false }
     if isViewLoaded, view.window?.attachedSheet != nil { return false }
     if command == .insertClipboardImage,
@@ -786,17 +787,19 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     guard let name = sender.representedObject as? String,
       let command = BridgeEditorCommand(rawValue: name)
     else { return }
-    guard sender.menu is EditorViewMenu else {
+    guard sender.menu is EditorViewMenu || command.isFindNavigation else {
       performEditorCommand(command)
       return
     }
     guard isViewMenuTarget else { return }
     let window = view.window
+    let windowGeneration = editorCommandWindowGeneration
     performEditorCommand(
       command,
       isCurrent: { [weak self] in
         guard let self, self.isViewMenuTarget else { return false }
         return self.view.window === window
+          && (!command.isFindNavigation || self.editorCommandWindowGeneration == windowGeneration)
       })
   }
 

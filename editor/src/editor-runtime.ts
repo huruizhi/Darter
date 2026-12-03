@@ -157,6 +157,8 @@ export interface EditorRuntime {
   readonly mode: EditorMode;
   readonly sourceNavigation: boolean;
   readonly sourceReplacement: boolean;
+  readonly sourceCompositionSettling: boolean;
+  readonly searchText: string;
   getText(): string;
   search(query: string, revision: number, options?: SearchOptions): RuntimeSearchResult;
   navigateVisualSearch(raw: string, result: SourceSearchResult, request: VisualSearchNavigation): SourceNavigationResult<VisualSearchLocation>;
@@ -484,6 +486,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       : this.session.composing);
   }
 
+  get sourceCompositionSettling(): boolean {
+    return (this.sourceKernel?.compositionSettlingMilliseconds ?? 0) > 0;
+  }
+
   private setQueryComposition(owner: object, active: boolean): void {
     const wasActive = this.queryCompositions.has(owner);
     if (active) this.queryCompositions.add(owner); else this.queryCompositions.delete(owner);
@@ -526,15 +532,20 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.session.currentRaw;
   }
 
+  get searchText(): string {
+    return (this.mode === "source" ? this.session.draft?.raw : undefined) ?? this.session.currentRaw;
+  }
+
   captureImageOwnership(): CanonicalImageOwnership {
     return this.session.captureImageOwnership();
   }
 
   search(query: string, revision: number, options: SearchOptions = {}): RuntimeSearchResult {
+    const raw = this.searchText;
     const result = this.mode === "visual"
       ? searchVisualText(indexVisualText(this.session.state.doc), revision, query, options)
-      : searchSource({ raw: this.session.currentRaw, revision }, query, options);
-    return captureRuntimeSearchResult(result, this.searchIdentity, this.session.currentRaw, this.session.version);
+      : searchSource({ raw, revision }, query, options);
+    return captureRuntimeSearchResult(result, this.searchIdentity, raw, this.session.version);
   }
 
   navigateVisualSearch(raw: string, result: SourceSearchResult, request: VisualSearchNavigation): SourceNavigationResult<VisualSearchLocation> {
@@ -926,8 +937,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         ? "请先完成中文输入，再定位查找结果"
         : "可视编辑模式暂不支持原文范围定位" };
     }
-    if (this.session.draftDirty) return { ok: false, message: "请先提交或取消源码草稿" };
-    if (this.session.currentRaw !== raw) return { ok: false, message: "文档已变化，请等待查找刷新" };
+    if (this.searchText !== raw) return { ok: false, message: "文档已变化，请等待查找刷新" };
     return readRawSelection(
       raw,
       area.value,
@@ -944,8 +954,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         ? "请先完成中文输入，再定位查找结果"
         : "可视编辑模式暂不支持原文范围定位" };
     }
-    if (this.session.draftDirty) return { ok: false, message: "请先提交或取消源码草稿" };
-    if (this.session.currentRaw !== raw) return { ok: false, message: "文档已变化，请等待查找刷新" };
+    if (this.searchText !== raw) return { ok: false, message: "文档已变化，请等待查找刷新" };
     const mapped = mapRawRangeToTextarea(raw, area.value, {
       from: Math.min(selection.anchor, selection.head),
       to: Math.max(selection.anchor, selection.head),
@@ -2158,6 +2167,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   readonly mode = "read_only" as const;
   readonly sourceNavigation = true;
   readonly sourceReplacement = false;
+  readonly sourceCompositionSettling = false;
   private readonly textArea: HTMLTextAreaElement;
   get status(): EditorRuntimeStatus {
     return {
@@ -2211,6 +2221,8 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
     return analyzeDocument({ raw: this.text, revision });
   }
   getText(): string { return this.text; }
+  get searchText(): string { return this.text; }
+
   search(query: string, revision: number, options: SearchOptions = {}): RuntimeSearchResult {
     return captureRuntimeSearchResult(
       searchSource({ raw: this.text, revision }, query, options),

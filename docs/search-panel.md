@@ -1,6 +1,6 @@
 # 当前文档查找与替换面板（源码与可视内容）
 
-产品面板：Native 通过既有“查找”命令响应 ⌘F，Web 独立开发环境保留“查找”按钮。面板提供字面量、默认大小写敏感的查询、有限结果与计数，并显式区分“查找”与“替换”模式：查找为单行，替换展开第二行。源码模式搜索当前原文，可视模式搜索 PM 可编辑内容，复用 `source-search` 的匹配边界规则；不搜索链接目标/标题、代码语言、保护块或控件文字。源码与可视模式均支持定位、单个选中匹配和全部替换，后者通过 production source ledger 与 owner 局部补丁接受为当前原文。bare-CR 仍只读；不自动切源码，本次不新增 Bridge 字段。
+原生菜单用 ⌘F 打开查找，用 ⌥⌘F 打开替换。Web 独立开发环境保留“查找”按钮。面板提供字面量查询，默认区分大小写，并显示有限的结果和计数。查找模式显示首行，替换模式展开第二行。源码模式和分栏的源码侧搜索当前源码草稿，可视模式搜索 PM 可编辑内容。匹配沿用 `source-search` 的边界规则，排除链接目标或标题、代码语言、保护块和控件文字。源码与可视模式均支持定位、替换选中匹配和全部替换。有效替换通过 production source ledger 与 owner 局部补丁写入当前原文。bare-CR 文档只读。
 
 ## 组成
 
@@ -11,12 +11,13 @@
   - `truncated` 时显示"匹配至少 100 处，仅显示前 100 处"，不把截断数冒充精确总数；`rejected` 命中不计入计数、不渲染为条目。定位只在这最多 100 个可见结果中提供上一处、下一处、回绕与结果按钮；截断提示明确未显示部分不参与导航循环，全部替换另按完整稳定快照重搜。
   - 摘要对完整原文只做一次 `Intl.Segmenter` 字素分段，之后按边界索引生成有限上下文；超长命中只显示字素安全的首尾各最多 48 个 UTF-16 单元，中间省略。若单个字素本身超过预算，则整簇省略，不切入组合序列，也不无限长渲染。
 - `editor/src/main.ts`：接入调度（`scheduleSearch`，与 `scheduleAnalysis` 同范式）。
-  - 刷新由既有 `stateChanged`、面板自身查询/大小写/打开变化，以及 runtime 本地 `status` 驱动。后者用于模式或可操作状态变化后的搜索范围刷新，不伪造正文变更或额外 Bridge revision。当前原文取 `runtime.getText()`，可视匹配索引取 PM doc，revision/documentID 取协议字段，不新增第二内容真值。
+  - 刷新由既有 `stateChanged`、面板自身查询/大小写/打开变化，以及 runtime 本地 `status` 驱动。后者用于模式或可操作状态变化后的搜索范围刷新，不伪造正文变更或额外 Bridge revision。源码查找取当前源码草稿或只读原文，可视匹配索引取 PM doc，revision/documentID 取协议字段，不新增第二内容真值。
   - `searchGeneration` 代际计数 + 已接受 `loadDocument` 时 `cancelPendingSearch`：调度时冻结 query/case/documentID/revision/epoch，计时器执行时再校验 runtime/query composition、面板开关与全部绑定；关闭、跨文档、重复 load、同 revision 异 documentID 时旧任务作废。
   - 接受新 load 立即 `resetForNewDocument()`：清旧结果与绑定，查询/大小写回默认，面板开关保留；被拒 load（`stale_revision`/`request_conflict`）完全保留有效查找状态。
-  - 查找异常只落面板局部错误态，不发 `editorError`、不触发 `stop_saving`。查询、展示和导航零正文/dirty/history/Bridge 副作用；成功且有变化的替换才产生一次正文历史、revision 和 `stateChanged`，失败/no-op 不发布文档变化。
+  - 查找结果计算异常由面板显示。原生菜单导航以同一 revision 回执，查询、展示与定位均保留正文、dirty 与历史。有效替换写入一次正文历史，增加一次 revision 并发布 `stateChanged`。
   - `SearchPanel.ownsFocus` 只从当前 DOM `activeElement` 派生，不保存第二份焦点真值。查询区域持焦或查询输入正在 composition 时，来自 Native 的文档 Undo/Redo 仍经过既有 session 请求校验，但执行回调明确拒绝并返回 `command_rejected`；不调用 runtime、不增加 revision、不发虚假 `stateChanged`，也不清正文 history/future。正文重新拥有焦点后，文档 Undo/Redo 保持原行为。
-  - 导航请求携带 `documentID/revision/epoch/raw/query/case/result/target` 快照回到 `main`。执行前重新读取 runtime 原文、当前有向选区并重跑有限搜索；任一身份、查询、结果或目标不一致就局部拒绝，不部分更新选区。
+  - 原生“查找下一个／上一个”（⌘G／⇧⌘G）以当前文档保留的非空查询启用，并在组合输入结算前禁用。执行时同步刷新快照，再从当前选区循环定位，保留正文或查询／替换输入框的焦点。面板已收起时，以查找模式重开并保留正文焦点。源码草稿可定位，替换仍需先提交或取消草稿。
+  - 导航请求携带 `documentID/revision/epoch/raw/query/case/result/target` 快照回到 `main`。执行前重新读取当前搜索文本和有向选区并复核匹配。身份、查询、结果或目标不一致时，面板报告错误并保留原选区。
   - production runtime 搜索结果自身也按值捕获 `documentID/revision/raw/load epoch`。接受 load 时 `main` 把身份显式交给新 runtime；可视导航/替换在公共 runtime 接缝先验证结果所属 load，因此同身份同文本重载后的旧结果不能绕过面板 epoch。当前 runtime 的值拷贝与稳定重复查询仍有效；纯源码 search/plan 不读取这份适配上下文。
   - 替换请求额外冻结 replacement 与单个/全部意图。`main` 重验身份、epoch、revision、raw、query、case、显示结果与意图；全部替换再对稳定快照执行不受 100 项显示上限影响的完整搜索，之后才调用源码纯计划或 production 可视 owner 事务；no-op 仅显示"未产生更改"，不发 `stateChanged`。
 - `editor/src/source-navigation.ts`：纯 raw UTF-16 ↔ textarea LF 坐标接缝。

@@ -14,7 +14,10 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
   func install(in mainMenu: NSMenu, editMenu: NSMenu) {
     editMenu.addItem(.separator())
     addEditorAction("查找…", .find, to: editMenu, key: "f")
-    addEditorAction("替换…", .showReplace, to: editMenu)
+    addEditorAction(
+      "替换…", .showReplace, to: editMenu, key: "f", modifiers: [.command, .option])
+    addEditorAction("查找下一个", .findNext, to: editMenu, key: "g")
+    addEditorAction("查找上一个", .findPrevious, to: editMenu, key: "G", modifiers: [.command, .shift])
     editMenu.delegate = self
 
     installFormatMenu(in: mainMenu)

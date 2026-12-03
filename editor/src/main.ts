@@ -32,6 +32,7 @@ import {
   SearchPanel,
   type SearchNavigationOutcome,
   type SearchNavigationRequest,
+  type SearchPanelState,
   type SearchReplacementOutcome,
   type SearchReplacementRequest,
 } from "./search-panel";
@@ -41,6 +42,7 @@ import {
   planSourceReplacement,
   searchSource,
   type DirectedSelection,
+  type SearchDirection,
   type SourceSearchResult,
 } from "./source-search";
 import "./style.css";
@@ -435,6 +437,9 @@ function availableEditorCommands({
     return status.draftDirty ? ["applySource", "cancelSource"] : ["cancelSource"];
   }
   const commands: EditorCommand[] = ["find", "showReplace", "toggleOutline", "readingWidth760", "readingWidth900"];
+  if (searchPanel.query.length > 0 && !current.sourceCompositionSettling) {
+    commands.push("findNext", "findPrevious");
+  }
   if (current.mode === "visual") commands.push("sourceMode");
   if (current.mode === "source") {
     commands.push("cancelSource");
@@ -478,9 +483,12 @@ function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean
   executingCommand = true;
   try {
     const before = runtime?.getText();
-    postToNative(session.executeCommand(command, apply,
+    const response = session.executeCommand(command, apply,
       () => runtime?.status ?? { dirty: false, canUndo: false, canRedo: false },
-      () => runtime?.getText() !== before));
+      () => runtime?.getText() !== before);
+    // 菜单跳转已经同步刷新结果，避免定时重绘清除定位提示。
+    const searchAlreadyRefreshed = command.command === "findNext" || command.command === "findPrevious";
+    postToNative(response, undefined, searchAlreadyRefreshed);
   } finally {
     executingCommand = false;
     updateModeControls();
@@ -747,6 +755,8 @@ function performEditorAction(command: EditorCommand): boolean {
     case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
     case "find": searchPanel.open(); return true;
     case "showReplace": searchPanel.open("replace"); return true;
+    case "findNext": return navigateSearchFromMenu("forward");
+    case "findPrevious": return navigateSearchFromMenu("backward");
     case "toggleOutline": panel.setCollapsed(!panel.isCollapsed); return true;
     case "readingWidth760":
     case "readingWidth900":
@@ -896,6 +906,7 @@ function revealRange(command: Extract<NativeCommand, { type: "setDocumentTitle" 
 // 查询、展示与导航不产生 Bridge 正文消息；只有有效替换会进入既有正文事务。
 const searchPanel = new SearchPanel(findBar, {
   onSearchRequest: () => {
+    publishCommandAvailability();
     if (activeDocumentID !== undefined && activeRevision !== undefined) {
       scheduleSearch(activeDocumentID, activeRevision);
     }
@@ -906,12 +917,21 @@ const searchPanel = new SearchPanel(findBar, {
   onReplace: (request) => performSearchReplacement(request),
 });
 
+function navigateSearchFromMenu(direction: SearchDirection): boolean {
+  if (!runtime || activeDocumentID === undefined || activeRevision === undefined) return false;
+  if (!searchPanel.isOpen) searchPanel.open("find", { focusQuery: false });
+  cancelPendingSearch();
+  searchPanel.update(readSearchSnapshot(runtime, activeDocumentID, activeRevision, loadEpoch));
+  searchPanel.navigateRelative(direction);
+  return true;
+}
+
 function performSearchNavigation(request: SearchNavigationRequest): SearchNavigationOutcome {
   const activeRuntime = runtime;
   if (!activeRuntime) {
     return { ok: false, message: "尚未打开文档" };
   }
-  if (activeRuntime.composing || searchPanel.isInputComposing || panel.isInputComposing) {
+  if (editorCommandsBlocked(activeRuntime) || activeRuntime.sourceCompositionSettling) {
     return { ok: false, message: "请先完成中文输入，再定位查找结果" };
   }
   if (request.binding.documentID !== activeDocumentID ||
@@ -922,7 +942,7 @@ function performSearchNavigation(request: SearchNavigationRequest): SearchNaviga
       searchPanel.caseSensitive !== request.result.caseSensitive) {
     return { ok: false, message: "查询已变化，请等待查找刷新" };
   }
-  const raw = activeRuntime.getText();
+  const raw = activeRuntime.searchText;
   if (raw !== request.binding.raw ||
       (activeRuntime.mode !== "visual" && raw !== request.result.source.raw) ||
       request.result.source.revision !== activeRevision) {
@@ -982,6 +1002,9 @@ function performSearchReplacement(request: SearchReplacementRequest): SearchRepl
   }
   if (activeRuntime.composing || searchPanel.isInputComposing || panel.isInputComposing) {
     return { ok: false, message: "请先完成中文输入，再执行替换" };
+  }
+  if (activeRuntime.mode === "source" && activeRuntime.status.draftDirty) {
+    return { ok: false, message: "请先提交或取消源码草稿" };
   }
   if (request.binding.documentID !== activeDocumentID ||
       request.binding.revision !== activeRevision || request.binding.epoch !== loadEpoch) {
@@ -1104,6 +1127,33 @@ function cancelPendingSearch(): void {
   }
 }
 
+function readSearchSnapshot(
+  current: EditorRuntime, documentID: string, revision: number, epoch: number,
+): SearchPanelState {
+  try {
+    const raw = current.searchText;
+    const result = current.search(searchPanel.query, revision, {
+      caseSensitive: searchPanel.caseSensitive, maxResults: SEARCH_MAX_RESULTS,
+    });
+    return {
+      kind: "document",
+      binding: { documentID, revision, epoch, raw },
+      result,
+      scope: current.mode === "visual" ? "content" : "source",
+      navigation: current.mode === "visual" || current.sourceNavigation
+        ? { available: true }
+        : { available: false, reason: "结构化编辑模式暂不支持原文范围定位" },
+      replacement: current.mode === "visual" || current.sourceReplacement
+        ? { available: true, completeOnReplaceAll: true }
+        : { available: false, reason: current.sourceNavigation
+            ? "当前文档只读，不能替换"
+            : "结构化编辑模式不支持原文替换" },
+    };
+  } catch (error) {
+    return { kind: "error", message: error instanceof Error ? error.message : "无法查找当前文档" };
+  }
+}
+
 function scheduleSearch(documentID: string, revision: number): void {
   cancelPendingSearch();
   if (!searchPanel.shouldSearch) {
@@ -1125,37 +1175,13 @@ function scheduleSearch(documentID: string, revision: number): void {
     if (searchPanel.caseSensitive !== caseSensitive) return;
     if (activeDocumentID !== documentID || activeRevision !== revision) return;
     if (loadEpoch !== epoch) return;
-    try {
-      const raw = activeRuntime.getText();
-      const result = activeRuntime.search(query, revision, { caseSensitive, maxResults: SEARCH_MAX_RESULTS });
-      if (generation !== searchGeneration) return;
-      searchPanel.update({
-        kind: "document",
-        binding: { documentID, revision, epoch, raw },
-        result,
-        scope: activeRuntime.mode === "visual" ? "content" : "source",
-        navigation: activeRuntime.mode === "visual" || activeRuntime.sourceNavigation
-          ? { available: true }
-          : { available: false, reason: "结构化编辑模式暂不支持原文范围定位" },
-        replacement: activeRuntime.mode === "visual"
-          ? { available: true, completeOnReplaceAll: true }
-          : activeRuntime.sourceReplacement
-          ? { available: true, completeOnReplaceAll: true }
-          : { available: false, reason: activeRuntime.sourceNavigation
-              ? "当前文档只读，不能替换"
-              : "结构化编辑模式不支持原文替换" },
-      });
-    } catch (error) {
-      searchPanel.update({
-        kind: "error",
-        message: error instanceof Error ? error.message : "无法查找当前文档",
-      });
-    }
+    searchPanel.update(readSearchSnapshot(activeRuntime, documentID, revision, epoch));
   }, 0);
 }
 
 function postToNative(
   message: Parameters<typeof encodeEditorMessage>[0], verification?: CommandVerification,
+  searchAlreadyRefreshed = false,
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
@@ -1181,7 +1207,7 @@ function postToNative(
     activeDocumentID = message.state.documentID;
     activeRevision = message.state.revision;
     scheduleAnalysis(message.state.documentID, message.state.revision);
-    if (searchPanel.shouldSearch) {
+    if (!searchAlreadyRefreshed && searchPanel.shouldSearch) {
       scheduleSearch(message.state.documentID, message.state.revision);
     }
   }

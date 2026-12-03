@@ -33,6 +33,7 @@ enum BridgeEditorCommand: String, Codable {
   case redo
   case sourceMode, visualMode, splitMode, blockSource, applySource, cancelSource
   case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
+  case findNext, findPrevious
   case readingWidth760, readingWidth900
   case insertLink, insertClipboardLink, insertCodeBlock, insertMathBlock, insertHorizontalRule,
     insertMermaid, insertFootnote
@@ -46,6 +47,7 @@ enum BridgeEditorCommand: String, Codable {
   case formatOrderedList, formatBulletList, formatQuote
 
   var isHistory: Bool { self == .undo || self == .redo }
+  var isFindNavigation: Bool { self == .findNext || self == .findPrevious }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
     self == .insertLink || self == .insertClipboardLink || self == .insertCodeBlock
