@@ -10,11 +10,11 @@ final class DocumentOpenUITests: AcceptanceTestCase {
   func testFileMenuExposesTheOpenCommand() {
     let app = launchApplication()
     defer { app.terminate() }
-    let fileMenu = app.menuBars.menuBarItems["File"]
+    let fileMenu = app.menuBars.menuBarItems["文件"]
     XCTAssertTrue(fileMenu.waitForExistence(timeout: 5))
     fileMenu.click()
 
-    let openItem = app.menuItems["Open…"]
+    let openItem = app.menuItems["打开…"]
     XCTAssertTrue(openItem.waitForExistence(timeout: 5))
     XCTAssertTrue(openItem.isEnabled)
   }
@@ -23,12 +23,12 @@ final class DocumentOpenUITests: AcceptanceTestCase {
   func testFileMenuExposesSaveAndSaveAsCommands() {
     let app = launchApplication()
     defer { app.terminate() }
-    let fileMenu = app.menuBars.menuBarItems["File"]
+    let fileMenu = app.menuBars.menuBarItems["文件"]
     XCTAssertTrue(fileMenu.waitForExistence(timeout: 5))
     fileMenu.click()
 
-    let saveItem = app.menuItems["Save"]
-    let saveAsItem = app.menuItems["Save As…"]
+    let saveItem = app.menuItems["保存"]
+    let saveAsItem = app.menuItems["另存为…"]
     XCTAssertTrue(saveItem.waitForExistence(timeout: 5))
     XCTAssertTrue(saveAsItem.waitForExistence(timeout: 5))
     XCTAssertTrue(saveItem.isEnabled)
@@ -285,14 +285,14 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       "A read-only error document closes without a save review")
     XCTAssertTrue(window.waitForNonExistence(timeout: 5), "The window must close immediately")
 
-    // INK-053 policy: an undecodable file does not enter Open Recent.
-    openMenu("File", in: app)
-    let openRecent = app.menuBars.menuBarItems["File"].menuItems["Open Recent"]
+    // INK-053：无法解码的文件不进入「打开最近使用」。
+    openMenu("文件", in: app)
+    let openRecent = app.menuBars.menuBarItems["文件"].menuItems["打开最近使用"]
     XCTAssertTrue(openRecent.waitForExistence(timeout: 5))
     openRecent.hover()
     XCTAssertFalse(
       openRecent.menuItems[fileName].waitForExistence(timeout: 2),
-      "An unsupported-encoding file must not appear in Open Recent")
+      "不支持编码的文件不应出现在「打开最近使用」")
     app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
   }
 
@@ -312,9 +312,9 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       "Could not locate the web editor. \(editorRecoveryMessage(in: app))"
     )
 
-    openMenu("Edit", in: app)
-    XCTAssertFalse(app.menuItems["Undo"].isEnabled)
-    XCTAssertFalse(app.menuItems["Redo"].isEnabled)
+    openMenu("编辑", in: app)
+    XCTAssertFalse(app.menuItems["撤销"].isEnabled)
+    XCTAssertFalse(app.menuItems["重做"].isEnabled)
     app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
     replaceText(in: editor, with: "x")
@@ -323,10 +323,10 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       "Initial editor replacement did not complete"
     )
 
-    openMenu("Edit", in: app)
-    let undoItem = app.menuItems["Undo"]
+    openMenu("编辑", in: app)
+    let undoItem = app.menuItems["撤销"]
     XCTAssertTrue(undoItem.isEnabled, "Undo menu item did not become enabled")
-    XCTAssertFalse(app.menuItems["Redo"].isEnabled)
+    XCTAssertFalse(app.menuItems["重做"].isEnabled)
     undoItem.click()
     XCTAssertTrue(
       waitForValue(editor, containing: "original"),
@@ -345,8 +345,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       "Cmd+Z did not undo the edit"
     )
 
-    openMenu("Edit", in: app)
-    let redoItem = app.menuItems["Redo"]
+    openMenu("编辑", in: app)
+    let redoItem = app.menuItems["重做"]
     XCTAssertTrue(redoItem.isEnabled, "Redo menu item did not become enabled")
     redoItem.click()
     XCTAssertTrue(
@@ -380,8 +380,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     )
 
     replaceText(in: editor, with: "menu-save")
-    openMenu("File", in: app)
-    app.menuItems["Save"].click()
+    openMenu("文件", in: app)
+    app.menuItems["保存"].click()
     let menuSaved = await waitForFile(fileURL, containing: "menu-save")
     XCTAssertTrue(
       menuSaved,
@@ -395,11 +395,11 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     editor.typeKey("o", modifierFlags: .command)
     try cancelFilePanel(in: app)
 
-    openMenu("File", in: app)
-    app.menuItems["Save As…"].click()
+    openMenu("文件", in: app)
+    app.menuItems["另存为…"].click()
     try cancelFilePanel(in: app)
-    openMenu("File", in: app)
-    app.menuItems["Open…"].click()
+    openMenu("文件", in: app)
+    app.menuItems["打开…"].click()
     try cancelFilePanel(in: app)
   }
 
@@ -418,8 +418,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       if useShortcut {
         app.typeKey("o", modifierFlags: .command)
       } else {
-        openMenu("File", in: app)
-        app.menuItems["Open…"].click()
+        openMenu("文件", in: app)
+        app.menuItems["打开…"].click()
       }
       try chooseFilePath(source, button: "Open", in: app)
       XCTAssertTrue(app.windows[source.lastPathComponent].waitForExistence(timeout: 5))
@@ -430,8 +430,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
         editor.click()
         app.typeKey("s", modifierFlags: [.command, .shift])
       } else {
-        openMenu("File", in: app)
-        app.menuItems["Save As…"].click()
+        openMenu("文件", in: app)
+        app.menuItems["另存为…"].click()
       }
       try chooseFilePath(destination, button: "Save", in: app)
       let saved = await waitForFile(destination, containing: "saved-\(suffix)")
@@ -457,19 +457,19 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       defer { app.terminate() }
       let url = directory.appendingPathComponent("Close-\(entry).md")
       try Data("original".utf8).write(to: url)
-      openMenu("File", in: app)
-      app.menuItems["Open…"].click()
+      openMenu("文件", in: app)
+      app.menuItems["打开…"].click()
       try chooseFilePath(url, button: "Open", in: app)
       let editor = webEditor(in: app, windowTitle: url.lastPathComponent)
       replaceText(in: editor, with: "changed-\(entry)")
       requestClose(entry, in: app, window: app.windows[url.lastPathComponent])
-      let cancel = app.buttons["Cancel"]
+      let cancel = systemButton(["Cancel", "取消"], in: app)
       XCTAssertTrue(cancel.waitForExistence(timeout: 5))
       cancel.click()
       XCTAssertTrue(waitForValue(editor, containing: "changed-\(entry)"))
       XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "original")
       requestClose(entry, in: app, window: app.windows[url.lastPathComponent])
-      let save = app.buttons["Save"]
+      let save = systemButton(["Save", "保存", "存储"], in: app)
       XCTAssertTrue(save.waitForExistence(timeout: 5))
       save.click()
       let saved = await waitForFile(url, containing: "changed-\(entry)")
@@ -480,20 +480,15 @@ final class DocumentOpenUITests: AcceptanceTestCase {
       } else {
         XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
       }
-      openMenu("File", in: app)
-      app.menuItems["Open…"].click()
+      openMenu("文件", in: app)
+      app.menuItems["打开…"].click()
       try chooseFilePath(url, button: "Open", in: app)
       let reopened = webEditor(in: app, windowTitle: url.lastPathComponent)
       replaceText(in: reopened, with: "discarded")
       requestClose(entry, in: app, window: app.windows[url.lastPathComponent])
-      let discard = app.buttons["Don’t Save"]
-      let asciiDiscard = app.buttons["Don't Save"]
-      if discard.waitForExistence(timeout: 3) {
-        discard.click()
-      } else {
-        XCTAssertTrue(asciiDiscard.waitForExistence(timeout: 3))
-        asciiDiscard.click()
-      }
+      let discard = systemButton(["Don’t Save", "Don't Save", "不保存", "不存储"], in: app)
+      XCTAssertTrue(discard.waitForExistence(timeout: 5))
+      discard.click()
       if entry == "quit" {
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
       } else {
@@ -511,22 +506,24 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     try Data("original".utf8).write(to: url)
     let app = launchApplication(arguments: ["--inkora-test-write-failure"])
     defer { app.terminate() }
-    openMenu("File", in: app)
-    app.menuItems["Open…"].click()
+    openMenu("文件", in: app)
+    app.menuItems["打开…"].click()
     try chooseFilePath(url, button: "Open", in: app)
     let editor = webEditor(in: app, windowTitle: url.lastPathComponent)
     replaceText(in: editor, with: "keep after failure")
     app.typeKey("w", modifierFlags: .command)
-    XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
-    app.buttons["Save"].click()
-    let errorButton = app.buttons["OK"]
+    let save = systemButton(["Save", "保存", "存储"], in: app)
+    XCTAssertTrue(save.waitForExistence(timeout: 5))
+    save.click()
+    let errorButton = systemButton(["OK", "好", "确定"], in: app)
     XCTAssertTrue(errorButton.waitForExistence(timeout: 10), "Write error must be visible")
     errorButton.click()
     XCTAssertTrue(waitForValue(editor, containing: "keep after failure"))
     XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "original")
     app.typeKey("w", modifierFlags: .command)
-    XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5), "Document remains dirty")
-    app.buttons["Cancel"].click()
+    let cancel = systemButton(["Cancel", "取消"], in: app)
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Document remains dirty")
+    cancel.click()
   }
 
   @MainActor
@@ -590,8 +587,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     let arguments = ["--inkora-test-recovery-session", session]
     let app = launchApplication(arguments: arguments + ["--inkora-test-crash-after-draft"])
     defer { app.terminate() }
-    openMenu("File", in: app)
-    app.menuItems["Open…"].click()
+    openMenu("文件", in: app)
+    app.menuItems["打开…"].click()
     try chooseFilePath(source, button: "Open", in: app)
     let editor = webEditor(in: app, windowTitle: source.lastPathComponent)
     replaceText(in: editor, with: "recover this unsaved text")
@@ -611,9 +608,9 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     XCTAssertTrue(recoveredEditor.waitForExistence(timeout: 10))
     XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "original on disk")
     app.typeKey("w", modifierFlags: .command)
-    XCTAssertTrue(
-      app.buttons["Cancel"].waitForExistence(timeout: 5), "Recovered document remains dirty")
-    app.buttons["Cancel"].click()
+    let cancel = systemButton(["Cancel", "取消"], in: app)
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Recovered document remains dirty")
+    cancel.click()
     app.typeKey("w", modifierFlags: .command)
     let discard = app.buttons["DontSaveButton"]
     XCTAssertTrue(discard.waitForExistence(timeout: 5))
@@ -637,8 +634,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     case "shortcut": app.typeKey("w", modifierFlags: .command)
     case "quit": app.typeKey("q", modifierFlags: .command)
     default:
-      openMenu("File", in: app)
-      app.menuItems["Close"].click()
+      openMenu("文件", in: app)
+      app.menuItems["关闭"].click()
     }
   }
 
@@ -651,10 +648,16 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     XCTAssertTrue(pathField.waitForExistence(timeout: 5))
     paste(url.path, into: pathField)
     app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
-    let confirm = panel.buttons[button]
+    let labels = button == "Open" ? ["Open", "打开"] : ["Save", "保存", "存储"]
+    let confirm = systemButton(labels, in: panel)
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
     confirm.click()
     XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+  }
+
+  @MainActor
+  private func systemButton(_ labels: [String], in element: XCUIElement) -> XCUIElement {
+    element.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
   }
 
   @MainActor

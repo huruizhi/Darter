@@ -2,7 +2,7 @@ import AppKit
 
 @main
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate {
   static func main() {
     let application = NSApplication.shared
     let delegate = AppDelegate()
@@ -10,8 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     application.run()
   }
 
-  private let applicationMenu = NSMenu()
-  private var updateMenu: UpdateMenuController?
+  private lazy var mainMenuController = MainMenuController(
+    application: NSApplication.shared, documentController: NSDocumentController.shared,
+    openRecentMenu: OpenRecentMenuController(
+      list: DocumentControllerRecentDocumentList(), openDocument: AppDelegate.openDocumentFromURL)
+  )
 
   private func makeUpdateMenu() -> UpdateMenuController {
     let preferences = UpdatePreferences(defaults: UserDefaults.standard)
@@ -50,13 +53,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0)
   }
 
-  private let editorCommandMenus = EditorCommandMenus()
-
-  private let openRecentMenu = OpenRecentMenuController(
-    list: DocumentControllerRecentDocumentList(),
-    openDocument: AppDelegate.openDocumentFromURL
-  )
-
   private lazy var restoreController = LastDocumentRestoreController(
     history: DocumentOpenHistory.shared,
     documentsAreOpen: { !NSDocumentController.shared.documents.isEmpty },
@@ -73,20 +69,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       defaults: LaunchDefaultsResolver.defaults(arguments: ProcessInfo.processInfo.arguments)
     )
     RecentDocumentNoter.shared.configure(list: DocumentControllerRecentDocumentList())
-    NSApplication.shared.mainMenu = makeMainMenu()
+    mainMenuController.install()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let updateMenu = makeUpdateMenu()
-    self.updateMenu = updateMenu
-    // Keep the installed menu tree: the Open Recent item already belongs to it.
-    let quitIndex =
-      applicationMenu.items.firstIndex {
-        $0.action == #selector(NSApplication.terminate(_:))
-      } ?? applicationMenu.numberOfItems
-    applicationMenu.insertItem(updateMenu.checkItem, at: quitIndex)
-    applicationMenu.insertItem(updateMenu.settingsItem, at: quitIndex + 1)
-    applicationMenu.insertItem(.separator(), at: quitIndex + 2)
+    mainMenuController.installUpdateMenu(makeUpdateMenu())
     DispatchQueue.main.async { RecoveryCoordinator.shared.reviewDrafts() }
   }
 
@@ -126,117 +113,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       }
       completion(error)
     }
-  }
-
-  private func makeMainMenu() -> NSMenu {
-    let mainMenu = NSMenu()
-
-    let applicationItem = NSMenuItem(title: "Darter", action: nil, keyEquivalent: "")
-    mainMenu.addItem(applicationItem)
-    applicationMenu.addItem(
-      withTitle: "About Darter",
-      action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-      keyEquivalent: ""
-    )
-    applicationMenu.addItem(.separator())
-    applicationMenu.addItem(
-      withTitle: "Quit Darter",
-      action: #selector(NSApplication.terminate(_:)),
-      keyEquivalent: "q"
-    )
-    applicationItem.submenu = applicationMenu
-
-    let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
-    mainMenu.addItem(fileItem)
-    let fileMenu = NSMenu(title: "File")
-    let newItem = fileMenu.addItem(
-      withTitle: "New",
-      action: #selector(NSDocumentController.newDocument(_:)),
-      keyEquivalent: "n"
-    )
-    newItem.target = NSDocumentController.shared
-    let openItem = fileMenu.addItem(
-      withTitle: "Open…",
-      action: #selector(NSDocumentController.openDocument(_:)),
-      keyEquivalent: "o"
-    )
-    openItem.target = NSDocumentController.shared
-    fileMenu.addItem(openRecentMenu.menuItem)
-    fileMenu.addItem(.separator())
-    fileMenu.addItem(
-      withTitle: "Close",
-      action: #selector(NSWindow.performClose(_:)),
-      keyEquivalent: "w"
-    )
-    let saveItem = fileMenu.addItem(
-      withTitle: "Save",
-      action: #selector(saveCurrentDocument(_:)),
-      keyEquivalent: "s"
-    )
-    saveItem.target = self
-    let saveAsItem = fileMenu.addItem(
-      withTitle: "Save As…",
-      action: #selector(saveCurrentDocumentAs(_:)),
-      keyEquivalent: "S"
-    )
-    saveAsItem.target = self
-    fileItem.submenu = fileMenu
-
-    let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
-    mainMenu.addItem(editItem)
-    let editMenu = NSMenu(title: "Edit")
-    editMenu.addItem(
-      withTitle: "Undo",
-      action: #selector(EditorViewController.inkoraUndo(_:)),
-      keyEquivalent: "z"
-    )
-    editMenu.addItem(
-      withTitle: "Redo",
-      action: #selector(EditorViewController.inkoraRedo(_:)),
-      keyEquivalent: "Z"
-    )
-    editMenu.addItem(.separator())
-    editMenu.addItem(
-      withTitle: "Cut",
-      action: #selector(NSText.cut(_:)),
-      keyEquivalent: "x"
-    )
-    editMenu.addItem(
-      withTitle: "Copy",
-      action: #selector(NSText.copy(_:)),
-      keyEquivalent: "c"
-    )
-    editMenu.addItem(
-      withTitle: "Paste",
-      action: #selector(NSText.paste(_:)),
-      keyEquivalent: "v"
-    )
-    editMenu.addItem(
-      withTitle: "Select All",
-      action: #selector(NSText.selectAll(_:)),
-      keyEquivalent: "a"
-    )
-    editItem.submenu = editMenu
-
-    editorCommandMenus.install(in: mainMenu, editMenu: editMenu)
-
-    return mainMenu
-  }
-
-  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-    switch menuItem.action {
-    case #selector(saveCurrentDocument(_:)), #selector(saveCurrentDocumentAs(_:)):
-      NSDocumentController.shared.currentDocument != nil
-    default:
-      true
-    }
-  }
-
-  @objc private func saveCurrentDocument(_ sender: Any?) {
-    NSDocumentController.shared.currentDocument?.save(nil)
-  }
-
-  @objc private func saveCurrentDocumentAs(_ sender: Any?) {
-    NSDocumentController.shared.currentDocument?.saveAs(nil)
   }
 }

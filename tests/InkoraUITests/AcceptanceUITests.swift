@@ -35,26 +35,32 @@ final class AcceptanceUITests: AcceptanceTestCase {
     XCTAssertTrue(saved)
     app.typeText(" unsaved")
     app.typeKey("w", modifierFlags: .command)
-    XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
+    let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"]))
+      .firstMatch
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5))
     capture("close-confirmation", app: app)
     app.typeKey(.escape, modifierFlags: [])
-    XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
     XCTAssertTrue(window.exists)
     app.typeKey("w", modifierFlags: .command)
-    XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5))
     app.typeKey(.delete, modifierFlags: .command)
     XCTAssertTrue(window.waitForNonExistence(timeout: 5))
     XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("keyboard saved"))
     XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("unsaved"))
     app.typeKey(.F2, modifierFlags: [.control, .function])
-    app.typeText("File")
-    app.typeKey(.downArrow, modifierFlags: [])
-    XCTAssertTrue(app.menuItems["Open…"].isHittable, "Keyboard must open the File menu")
-    app.typeText("Open")
-    app.typeKey(.downArrow, modifierFlags: [])
+    // 从苹果菜单向右越过 Darter，用方向键进入「文件」。
     app.typeKey(.rightArrow, modifierFlags: [])
-    let recentEntry = app.menuBars.menuBarItems["File"].menuItems["Open Recent"]
-      .menuItems[url.lastPathComponent]
+    app.typeKey(.rightArrow, modifierFlags: [])
+    app.typeKey(.downArrow, modifierFlags: [])
+    XCTAssertTrue(app.menuItems["打开…"].isHittable, "应能用键盘打开「文件」菜单")
+    let openRecent = app.menuBars.menuBarItems["文件"].menuItems["打开最近使用"]
+    for _ in 0..<4 {
+      if openRecent.isSelected { break }
+      app.typeKey(.downArrow, modifierFlags: [])
+    }
+    app.typeKey(.rightArrow, modifierFlags: [])
+    let recentEntry = openRecent.menuItems[url.lastPathComponent]
     XCTAssertTrue(recentEntry.isHittable)
     XCTAssertTrue(recentEntry.isSelected)
     app.typeText("Keyboard")
