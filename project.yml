@@ -1,6 +1,7 @@
 name: Darter
 options:
   bundleIdPrefix: com.huruizhi
+  developmentLanguage: zh-Hans
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"

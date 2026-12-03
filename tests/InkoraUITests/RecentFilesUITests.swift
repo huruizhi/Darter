@@ -25,12 +25,12 @@ final class RecentFilesUITests: AcceptanceTestCase {
       "Cold Launch Services open did not open the document window"
     )
     XCTAssertFalse(
-      app.windows["Untitled"].waitForExistence(timeout: 2),
+      untitledWindow(in: app).waitForExistence(timeout: 2),
       "Cold file launch must not also create an untitled document"
     )
   }
 
-  // MARK: - Open Recent
+  // MARK: - 打开最近使用
 
   @MainActor
   func testOpenRecentListsOpenedDocumentReopensItAndClears() throws {
@@ -55,22 +55,22 @@ final class RecentFilesUITests: AcceptanceTestCase {
     let entry = openRecentEntry(fileName, in: app)
     XCTAssertTrue(
       entry.waitForExistence(timeout: 5),
-      "Opened document missing from Open Recent"
+      "已打开的文档应出现在「打开最近使用」"
     )
     entry.click()
     XCTAssertTrue(
       window.waitForExistence(timeout: 10),
-      "Open Recent entry did not reopen the document"
+      "选中最近记录应重新打开文档"
     )
 
     clearOpenRecent(in: app)
-    openMenu("File", in: app)
-    let openRecent = app.menuBars.menuBarItems["File"].menuItems["Open Recent"]
+    openMenu("文件", in: app)
+    let openRecent = app.menuBars.menuBarItems["文件"].menuItems["打开最近使用"]
     XCTAssertTrue(openRecent.waitForExistence(timeout: 5))
     openRecent.hover()
     XCTAssertFalse(
       openRecent.menuItems[fileName].waitForExistence(timeout: 2),
-      "Clear Menu did not remove the recent entry"
+      "「清除菜单」应移除这条最近记录"
     )
     app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
   }
@@ -109,11 +109,11 @@ final class RecentFilesUITests: AcceptanceTestCase {
     )
     XCTAssertTrue(
       dialog.staticTexts
-        .matching(NSPredicate(format: "value CONTAINS %@", "removed from Open Recent"))
+        .matching(NSPredicate(format: "value CONTAINS %@", "已从「打开最近使用」中移除"))
         .firstMatch.exists,
-      "The alert must say the entry was removed from Open Recent"
+      "提醒应说明最近记录已移除"
     )
-    let okButton = dialog.buttons["OK"]
+    let okButton = dialog.buttons["好"]
     XCTAssertTrue(okButton.waitForExistence(timeout: 5))
     okButton.click()
 
@@ -141,7 +141,7 @@ final class RecentFilesUITests: AcceptanceTestCase {
     try Data("# restore\n".utf8).write(to: fileURL)
     let app = launchApplication(defaultsSuite: suite)
     // Close Untitled so the relaunch assertion only observes the file window.
-    let untitled = app.windows["Untitled"]
+    let untitled = untitledWindow(in: app)
     if untitled.waitForExistence(timeout: 5) {
       untitled.typeKey("w", modifierFlags: .command)
     }
@@ -178,7 +178,7 @@ final class RecentFilesUITests: AcceptanceTestCase {
     XCTAssertEqual(restoredFrame.width, frame.width, accuracy: 2)
     XCTAssertEqual(restoredFrame.height, frame.height, accuracy: 2)
     XCTAssertFalse(
-      relaunched.windows["Untitled"].waitForExistence(timeout: 2),
+      untitledWindow(in: relaunched).waitForExistence(timeout: 2),
       "Restoration must replace, not accompany, the untitled document"
     )
   }
@@ -201,7 +201,7 @@ final class RecentFilesUITests: AcceptanceTestCase {
 
     let relaunched = launchApplication(defaultsSuite: suite)
     XCTAssertTrue(
-      relaunched.windows["Untitled"].waitForExistence(timeout: 15),
+      untitledWindow(in: relaunched).waitForExistence(timeout: 15),
       "Deleted last document must fall back to an untitled window"
     )
     XCTAssertFalse(
@@ -267,17 +267,22 @@ final class RecentFilesUITests: AcceptanceTestCase {
   }
 
   @MainActor
+  private func untitledWindow(in app: XCUIApplication) -> XCUIElement {
+    app.windows.matching(NSPredicate(format: "label IN %@", ["Untitled", "未命名", "无标题"])).firstMatch
+  }
+
+  @MainActor
   private func openMenu(_ title: String, in app: XCUIApplication) {
     let menu = app.menuBars.menuBarItems[title]
     XCTAssertTrue(menu.waitForExistence(timeout: 5))
     menu.click()
   }
 
-  /// Hovers File > Open Recent and returns the entry menu item for `title`.
+  /// 展开「文件 → 打开最近使用」并返回指定标题的条目。
   @MainActor
   private func openRecentEntry(_ title: String, in app: XCUIApplication) -> XCUIElement {
-    openMenu("File", in: app)
-    let openRecent = app.menuBars.menuBarItems["File"].menuItems["Open Recent"]
+    openMenu("文件", in: app)
+    let openRecent = app.menuBars.menuBarItems["文件"].menuItems["打开最近使用"]
     XCTAssertTrue(openRecent.waitForExistence(timeout: 5))
     openRecent.hover()
     return openRecent.menuItems[title]
@@ -285,14 +290,14 @@ final class RecentFilesUITests: AcceptanceTestCase {
 
   @MainActor
   private func clearOpenRecent(in app: XCUIApplication) {
-    openMenu("File", in: app)
-    let openRecent = app.menuBars.menuBarItems["File"].menuItems["Open Recent"]
+    openMenu("文件", in: app)
+    let openRecent = app.menuBars.menuBarItems["文件"].menuItems["打开最近使用"]
     guard openRecent.waitForExistence(timeout: 5) else {
       app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
       return
     }
     openRecent.hover()
-    let clearItem = openRecent.menuItems["Clear Menu"]
+    let clearItem = openRecent.menuItems["清除菜单"]
     if clearItem.waitForExistence(timeout: 3), clearItem.isEnabled {
       clearItem.click()
     } else {

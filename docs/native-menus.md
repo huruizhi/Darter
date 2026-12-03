@@ -1,18 +1,25 @@
 # 原生菜单与编辑器命令
 
-Inkora 的 File 菜单使用 AppKit 文档入口，Edit 菜单通过 responder chain 进入当前窗口的 `EditorViewController`。WKWebView 保持第一响应者时，菜单 key equivalent 仍先由 AppKit 分派，因此菜单点击与快捷键共享同一条执行路径。
+Darter 以简体中文为开发语言。主菜单依次为「Darter」「文件」「编辑」「格式」「插入」「显示」「窗口」「帮助」。「Darter」菜单包含关于、更新、系统服务和应用显隐命令。AppKit 为「窗口」维护文档窗口列表，也为「帮助」提供原生菜单搜索框。
+
+「帮助 → 键盘快捷键」以只读面板按菜单分组显示快捷键。每次打开都读取当前安装的主菜单，包括子菜单和当前禁用的命令。面板可用 `⌘W` 关闭。面板持有键盘焦点时，「显示」菜单清除文档勾选态，文档编辑命令也不会作用于后台窗口。
+
+「文件」菜单使用 AppKit 文档入口。「打开最近使用」列出最近打开的文件，并提供「清除菜单」。编辑器命令通过响应者链进入当前窗口的 `EditorViewController`。WKWebView 保持第一响应者时，对应快捷键仍由 AppKit 分派，菜单点击与快捷键共享同一条执行路径。
 
 ## 命令映射
 
 | 菜单 | 快捷键 | 执行方 |
 | --- | --- | --- |
-| File > Open… | `Cmd+O` | `NSDocumentController` |
-| File > Save | `Cmd+S` | 当前 `NSDocument` |
-| File > Save As… | `Cmd+Shift+S` | 当前 `NSDocument` |
-| Edit > Undo | `Cmd+Z` | Bridge `executeCommand(undo)` |
-| Edit > Redo | `Cmd+Shift+Z` | Bridge `executeCommand(redo)` |
+| 文件 → 新建 | `⌘N` | `NSDocumentController` |
+| 文件 → 打开… | `⌘O` | `NSDocumentController` |
+| 文件 → 关闭 | `⌘W` | 当前窗口 |
+| 文件 → 保存 | `⌘S` | 当前 `NSDocument` |
+| 文件 → 另存为… | `⇧⌘S` | 当前 `NSDocument` |
+| 编辑 → 撤销 | `⌘Z` | Bridge `executeCommand(undo)` |
+| 编辑 → 重做 | `⇧⌘Z` | Bridge `executeCommand(redo)` |
+| 窗口 → 最小化 | `⌘M` | 当前窗口 |
 
-Undo/Redo 使用 Inkora 专用 selector，避免 WKWebView 的浏览器原生 history 截获命令。菜单启用状态只读取编辑器最新 `canUndo` / `canRedo`；Bridge 未 ready 或不可用时两项均禁用。
+撤销和重做使用 Darter 专用 selector，避免命令被 WKWebView 的浏览器历史记录截获。菜单启用状态读取编辑器最新的 `canUndo` 和 `canRedo`，Bridge 未就绪或不可用时，两项均禁用。
 
 ## Revision 与连续命令
 

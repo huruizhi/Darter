@@ -327,7 +327,7 @@ final class RecentFilesRestoreTests: XCTestCase {
     let items = controller.menuItem.submenu?.items ?? []
     XCTAssertEqual(
       items.map(\.title),
-      ["First Recent.md", "Second Recent.md", "", "Clear Menu"]
+      ["First Recent.md", "Second Recent.md", "", "清除菜单"]
     )
     XCTAssertEqual(items[0].representedObject as? URL, first)
     XCTAssertEqual(items[1].representedObject as? URL, second)
@@ -348,7 +348,7 @@ final class RecentFilesRestoreTests: XCTestCase {
     controller.rebuild()
 
     let items = controller.menuItem.submenu?.items ?? []
-    XCTAssertEqual(items.map(\.title), ["Clear Menu"])
+    XCTAssertEqual(items.map(\.title), ["清除菜单"])
   }
 
   @MainActor
@@ -386,7 +386,7 @@ final class RecentFilesRestoreTests: XCTestCase {
     XCTAssertTrue(list.urls.isEmpty)
     XCTAssertEqual(
       controller.menuItem.submenu?.items.map(\.title),
-      ["Clear Menu"],
+      ["清除菜单"],
       "Menu must rebuild after clearing"
     )
   }
