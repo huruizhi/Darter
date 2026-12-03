@@ -407,6 +407,7 @@ final class EditorWebViewTests: XCTestCase {
         ("插入表格…", "†", "t", 17, [.command, .option], .insertTable),
         ("图片…", "I", "I", 34, [.command, .shift], .insertImage),
         ("链接…", "k", "k", 40, [.command], .insertLink),
+        ("移除链接", "K", "K", 40, [.command, .shift], .removeLink),
         ("代码块", "ç", "c", 8, [.command, .option], .insertCodeBlock),
       ]
     let table = try XCTUnwrap(insert.item(withTitle: "表格")?.submenu)
@@ -427,7 +428,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(
       insert.items.map { $0.isSeparatorItem ? "" : $0.title },
       [
-        "表格", "", "图片…", "从剪贴板插入图片…", "链接…", "从剪贴板插入链接…", "",
+        "表格", "", "图片…", "从剪贴板插入图片…", "链接…", "从剪贴板插入链接…", "移除链接", "",
         "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表", "脚注",
       ])
     XCTAssertEqual(insert.item(withTitle: "从剪贴板插入图片…")?.keyEquivalent, "")
@@ -8981,6 +8982,270 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), saved)
     reopened.close()
+  }
+
+  @MainActor
+  func testNativeRemoveLinkMenuAndShortcutPreserveBytesAndDirectedHistory() async throws {
+    let type = "net.daringfireball.markdown"
+    let suffix = "\r\n\r\n__保留__  \n"
+    for (link, reverse, usesShortcut) in [
+      ("[中文](./目标)", false, false),
+      ("[中文](<./目标> '标)题')", true, true),
+    ] {
+      let raw = "前 " + link + " 后" + suffix
+      let removed = "前 中文 后" + suffix
+      let fixture = try ClipboardImageFixture(named: true, raw: raw)
+      defer { fixture.close() }
+      let web = fixture.web
+      let controller = fixture.controller
+      let initial = try await waitForSnapshot(from: controller)
+      let item = try XCTUnwrap(fixture.insert.item(withTitle: "移除链接"))
+      _ = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const editor = document.querySelector('#editor');
+          editor.focus();
+          const anchor = editor.querySelector('a').firstChild;
+          getSelection().setBaseAndExtent(anchor, \(reverse ? 2 : 0), anchor, \(reverse ? 0 : 2));
+          document.dispatchEvent(new Event('selectionchange'));
+        })()
+        """)
+      await refreshMenu(fixture.insert, using: fixture.menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+
+      if usesShortcut {
+        item.target = controller
+        defer { item.target = nil }
+        let event = try XCTUnwrap(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "K", charactersIgnoringModifiers: "K",
+            isARepeat: false, keyCode: 40))
+        XCTAssertTrue(fixture.insert.performKeyEquivalent(with: event))
+      } else {
+        XCTAssertTrue(
+          NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+      }
+
+      func assertSelection() async throws {
+        let directed = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const selection = getSelection();
+            const range = document.createRange();
+            range.setStart(selection.anchorNode, selection.anchorOffset);
+            range.setEnd(selection.focusNode, selection.focusOffset);
+            return [selection.getRangeAt(0).cloneContents().textContent, range.collapsed];
+          })()
+          """)
+        XCTAssertEqual(directed as? NSArray, ["中文", reverse] as NSArray)
+      }
+
+      try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      try await waitForEditorCommand(.removeLink, enabled: false, in: controller)
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(removed.utf8))
+      XCTAssertEqual(snapshot.revision, initial.revision + 1)
+      try await assertSelection()
+      controller.inkoraUndo(nil)
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+      let undone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+      XCTAssertEqual(undone.revision, initial.revision + 2)
+      try await assertSelection()
+      controller.inkoraRedo(nil)
+      try await waitForEditorCommand(.redo, enabled: false, in: controller)
+      let redone = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(redone.text.utf8), Data(removed.utf8))
+      XCTAssertEqual(redone.revision, initial.revision + 3)
+      try await assertSelection()
+
+      try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+        fixture.document.save(to: fixture.url, ofType: type, for: .saveOperation) { error in
+          if let error { done.resume(throwing: error) } else { done.resume() }
+        }
+      }
+      XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(removed.utf8))
+    }
+  }
+
+  @MainActor
+  func testNativeRemoveLinkClearsPendingMarkWithoutWritingOrAddingHistory() async throws {
+    let raw = "正文\r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let main = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: main, editMenu: NSMenu())
+    let insert = try XCTUnwrap(main.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "移除链接"))
+    try await selectFirstParagraph(in: web, anchor: 1, head: 1)
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    controller.performEditorCommand(.insertLink)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.link-editor-href')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.link-editor-href').value = './pending';
+      document.querySelector('.link-editor-save').click();
+      """)
+    try await waitForEditorCommand(.removeLink, enabled: true, in: controller)
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    try await waitForEditorCommand(.removeLink, enabled: false, in: controller)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    let inserted = try await web.evaluateJavaScript(
+      "document.execCommand('insertText', false, '中')")
+    XCTAssertEqual(inserted as? Bool, true)
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let typed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(typed.text, "正中文\r\n")
+    XCTAssertEqual(typed.revision, 1)
+  }
+
+  @MainActor
+  func testNativeRemoveLinkRejectsInactiveSurfacesAndStaleWindow() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "[链接](./目标) 尾\r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherController, otherWeb) = try await loadedEditor(initialText: raw)
+    let (readOnly, readOnlyController, _) = try await loadedEditor(initialText: raw + "\r正文")
+    defer {
+      document.close()
+      otherDocument.close()
+      readOnly.close()
+    }
+    let window = DocumentWindow(contentViewController: controller)
+    let otherWindow = DocumentWindow(contentViewController: otherController)
+    for window in [window, otherWindow] { window.isReleasedWhenClosed = false }
+    defer {
+      window.close()
+      otherWindow.close()
+    }
+    window.editorIsKey = true
+    XCTAssertTrue(window.makeFirstResponder(web))
+    XCTAssertTrue(otherWindow.makeFirstResponder(otherWeb))
+
+    let main = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: main, editMenu: NSMenu())
+    let insert = try XCTUnwrap(main.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "移除链接"))
+    let action = try XCTUnwrap(item.action)
+    let select = """
+      (() => {
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        getSelection().collapse(editor.querySelector('a').firstChild, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """
+    _ = try await web.evaluateJavaScript(select)
+    _ = try await otherWeb.evaluateJavaScript(select)
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertFalse(otherController.validateUserInterfaceItem(item))
+    XCTAssertFalse(readOnlyController.validateUserInterfaceItem(item))
+
+    func assertRejected() async throws {
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.text, raw)
+      XCTAssertEqual(snapshot.revision, 0)
+    }
+
+    controller.performEditorCommand(.find)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.search-panel-query')"
+    ) { $0 as? Bool == true }
+    try await assertRejected()
+    _ = try await web.evaluateJavaScript(select)
+    controller.performEditorCommand(.insertLink)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.link-editor-href')"
+    ) { $0 as? Bool == true }
+    try await assertRejected()
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('.link-editor-cancel').click(); " + select)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.analysis-panel-toggle').click();
+      document.querySelector('.sidebar-search-toggle').click();
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.activeElement.matches('.sidebar-outline-query')"
+    ) { $0 as? Bool == true }
+    try await assertRejected()
+    _ = try await web.evaluateJavaScript(select)
+
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('#editor').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));"
+    )
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await web.evaluateJavaScript(
+      "document.querySelector('#editor').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));"
+    )
+    try await waitForEditorCommand(.removeLink, enabled: true, in: controller)
+
+    for mode in ["source", "split"] {
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-\(mode)').click()")
+      try await assertRejected()
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('.editor-mode-visual').click(); " + select)
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      const receiveRemoveLink = window.darter.receive;
+      let holdRemovalQuery = true, pendingRemovalQuery, removeLinkDispatches = 0;
+      window.darter.receive = serialized => {
+        const command = JSON.parse(serialized);
+        if (command.type === 'queryState' && holdRemovalQuery) {
+          holdRemovalQuery = false;
+          pendingRemovalQuery = serialized;
+        } else {
+          if (command.type === 'executeCommand' && command.command === 'removeLink') ++removeLinkDispatches;
+          receiveRemoveLink(serialized);
+        }
+      };
+      true;
+      """)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(in: web, script: "typeof pendingRemovalQuery === 'string'")
+    {
+      $0 as? Bool == true
+    }
+    window.editorIsKey = false
+    otherWindow.editorIsKey = true
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    await refreshMenu(insert, using: menus, in: otherController)
+    XCTAssertTrue(otherController.validateUserInterfaceItem(item))
+    otherWindow.editorIsKey = false
+    window.editorIsKey = true
+    _ = try await web.evaluateJavaScript("receiveRemoveLink(pendingRemovalQuery);")
+    await refreshMenu(insert, using: menus, in: controller)
+    let dispatches = try await web.evaluateJavaScript("removeLinkDispatches")
+    XCTAssertEqual(dispatches as? Int, 0)
+    for editor in [controller, otherController] {
+      let snapshot = try await requestSnapshot(from: editor)
+      XCTAssertEqual(snapshot.text, raw)
+      XCTAssertEqual(snapshot.revision, 0)
+    }
   }
 
   @MainActor

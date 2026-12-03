@@ -48,6 +48,7 @@ export function setLink(attrs: LinkAttrs): Command {
 
 export const unsetLink: Command = (state, dispatch) => {
   const { from, to, empty } = state.selection;
+  if (!isMarkActive(state, inkoraSchema.marks.link)) return false;
   if (!dispatch) return true;
 
   if (empty) {
@@ -67,7 +68,8 @@ export function isMarkActive(state: EditorState, markType: MarkType): boolean {
   return state.doc.rangeHasMark(from, to, markType);
 }
 
-export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: FormatProof): Record<string, Command> {
+export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: FormatProof,
+  removeLink = withFormatProof(unsetLink, proveFormat)): Record<string, Command> {
   return {
     "Mod-b": withFormatProof(toggleStrong, proveFormat),
     "Mod-i": withFormatProof(toggleEm, proveFormat),
@@ -78,13 +80,13 @@ export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: Forma
       if (result === true) return true;
       return result && typeof result === "object" ? setLink(result)(state, dispatch) : false;
     },
-    "Mod-Shift-k": unsetLink,
+    "Mod-Shift-k": removeLink,
     Backspace: undoInputRule,
   };
 }
 
-export function createInlineKeymap(requestLink?: LinkRequest, proveFormat?: FormatProof): Plugin {
-  return keymap(inlineKeyBindings(requestLink, proveFormat));
+export function createInlineKeymap(requestLink?: LinkRequest, proveFormat?: FormatProof, removeLink?: Command): Plugin {
+  return keymap(inlineKeyBindings(requestLink, proveFormat, removeLink));
 }
 
 function markInputRule(

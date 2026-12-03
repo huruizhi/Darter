@@ -1380,6 +1380,7 @@ describe("production source authority runtime", () => {
   it("removes an inline link through the real Mod-Shift-K keymap", () => {
     const { dom, runtime, session } = createRuntime("[正文](./target)\n");
     const view = (runtime as unknown as { view: EditorView }).view;
+    runtime.focus();
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 3)));
     const editor = dom.window.document.querySelector<HTMLElement>("#editor")!;
     expect(editor.dispatchEvent(new dom.window.KeyboardEvent("keydown", {

@@ -14,6 +14,7 @@ import {
 } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import {
+  type Command,
   EditorState,
   Plugin,
   type Transaction,
@@ -54,6 +55,7 @@ export type PastePayload =
 export interface EditorStateOptions {
   requestLink?: LinkRequest;
   proveFormat?: FormatProof;
+  removeLink?: Command;
 }
 
 const historyKeymap = keymap({
@@ -92,7 +94,7 @@ function createEditorState(
       createBlockInputRules(),
       createInlineInputRules(),
       createBlockKeymap(options.proveFormat),
-      createInlineKeymap(options.requestLink, options.proveFormat),
+      createInlineKeymap(options.requestLink, options.proveFormat, options.removeLink),
       createPastePlugin(),
     ],
   });

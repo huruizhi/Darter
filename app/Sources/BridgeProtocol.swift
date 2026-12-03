@@ -35,7 +35,8 @@ enum BridgeEditorCommand: String, Codable {
   case insertTable, insertImage, insertClipboardImage, find, showReplace, toggleOutline
   case findNext, findPrevious
   case readingWidth760, readingWidth900
-  case insertLink, insertClipboardLink, insertCodeBlock, insertMathBlock, insertHorizontalRule,
+  case insertLink, insertClipboardLink, removeLink, insertCodeBlock, insertMathBlock,
+    insertHorizontalRule,
     insertMermaid, insertFootnote
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
@@ -50,7 +51,8 @@ enum BridgeEditorCommand: String, Codable {
   var isFindNavigation: Bool { self == .findNext || self == .findPrevious }
   var bindsSelection: Bool { self == .insertTable || requiresEditorCommandFocus }
   var requiresEditorCommandFocus: Bool {
-    self == .insertLink || self == .insertClipboardLink || self == .insertCodeBlock
+    self == .insertLink || self == .insertClipboardLink || self == .removeLink
+      || self == .insertCodeBlock
       || requiresWritableBlockInsertion
       || isVisualFormat || isTableOperation
   }
@@ -828,14 +830,15 @@ struct BridgeEditorEvent: Codable, Equatable {
       else { throw BridgeProtocolValidationError.missingField("commands") }
       try Self.validateRevision(revision)
       if let state {
-        let hasClipboardSelection =
+        let hasVisualSelection =
           viewMode == .visual && state.selectionAnchor != nil
           && state.selectionHead != nil
           && (availableCommands?.contains(.insertClipboardImage) == true
-            || availableCommands?.contains(.insertClipboardLink) == true)
+            || availableCommands?.contains(.insertClipboardLink) == true
+            || availableCommands?.contains(.removeLink) == true)
         guard state.documentID == documentID, state.revision == revision,
           state.viewMode == viewMode,
-          state.sourceDraftBinding != nil || state.sourceLinkBinding != nil || hasClipboardSelection
+          state.sourceDraftBinding != nil || state.sourceLinkBinding != nil || hasVisualSelection
         else { throw BridgeProtocolValidationError.missingField("state.sourceBinding") }
         try Self.validateSelectionBindings(state)
       }
