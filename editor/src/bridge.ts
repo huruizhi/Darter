@@ -25,7 +25,8 @@ export const EDITOR_COMMANDS = [
   ...TABLE_EDITOR_COMMANDS,
   "undo", "redo", "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
   "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink", "find", "showReplace", "findNext",
-  "findPrevious", "toggleOutline", "readingWidth760", "readingWidth900",
+  "findPrevious", "toggleOutline", "showOutlineView", "showFolderView", "findInFolder",
+  "readingWidth760", "readingWidth900",
 ] as const;
 export type EditorCommand = typeof EDITOR_COMMANDS[number];
 export type EditorViewMode = "visual" | "source" | "split";
@@ -66,6 +67,7 @@ export interface EditorState {
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
   taskListActive?: boolean;
+  sidebar?: { expanded: boolean; view: "outline" | "files" };
   sourceDraftBinding?: SourceDraftCommandBinding;
   sourceLinkBinding?: SourceDraftCommandBinding;
   tableCommandBinding?: string;
@@ -236,7 +238,8 @@ export type EditorMessage =
   | { protocolVersion: 1; type: "presentationApplied"; requestID: string;
       documentID: string; revision: number; loadRequestID: string; outcome: "applied" | "sourceChoice" }
   | { protocolVersion: 1; type: "commandsChanged"; documentID: string; revision: number;
-      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode; state?: EditorState }
+      availableCommands: EditorCommand[]; readingWidth: 760 | 900; viewMode?: EditorViewMode;
+      sidebar?: EditorState["sidebar"]; state?: EditorState }
   | { protocolVersion: 1; type: "ready" }
   | {
       protocolVersion: 1;

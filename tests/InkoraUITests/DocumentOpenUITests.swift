@@ -17,6 +17,7 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     let openItem = app.menuItems["打开…"]
     XCTAssertTrue(openItem.waitForExistence(timeout: 5))
     XCTAssertTrue(openItem.isEnabled)
+    XCTAssertTrue(app.menuItems["打开文件夹…"].exists)
   }
 
   @MainActor

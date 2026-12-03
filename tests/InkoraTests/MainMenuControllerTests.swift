@@ -1,7 +1,128 @@
 import AppKit
+import WebKit
 import XCTest
 
 final class MainMenuControllerTests: XCTestCase {
+  @MainActor
+  func testOpenFolderWithoutDocumentsCreatesWindowOnlyAfterConfirmation() async throws {
+    let app = NSApplication.shared
+    let restoreMenus = restoreMenusAfterTesting(app)
+    defer { restoreMenus() }
+    let documents = NSDocumentController()
+    let folder = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var pick: ((URL?) -> Void)?
+    var shown: [InkoraDocument] = []
+    let controller = MainMenuController(
+      application: app, documentController: documents,
+      openRecentMenu: OpenRecentMenuController(
+        list: MenuRecentDocuments(), openDocument: { _, done in done(nil) }),
+      chooseFolder: { pick = $0 }, showFolderDocument: { shown.append($0) },
+      editorResourceBundle: Bundle(for: Self.self))
+    controller.install()
+    let menu = try XCTUnwrap(app.mainMenu?.item(withTitle: "文件")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "打开文件夹…"))
+    let action = try XCTUnwrap(item.action)
+    XCTAssertTrue(controller.validateMenuItem(item))
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    XCTAssertTrue(documents.documents.isEmpty)
+    XCTAssertFalse(controller.validateMenuItem(item))
+    try XCTUnwrap(pick)(nil)
+    XCTAssertTrue(documents.documents.isEmpty)
+    XCTAssertTrue(shown.isEmpty)
+    XCTAssertTrue(controller.validateMenuItem(item))
+
+    pick = nil
+    let event = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "ø", charactersIgnoringModifiers: "o",
+        isARepeat: false, keyCode: 31))
+    XCTAssertTrue(menu.performKeyEquivalent(with: event))
+    try XCTUnwrap(pick)(folder)
+    let document = try XCTUnwrap(shown.first)
+    defer {
+      documents.removeDocument(document)
+      document.close()
+    }
+    XCTAssertEqual(documents.documents.count, 1)
+    XCTAssertNil(document.fileURL)
+    XCTAssertEqual(document.sidebarFolderAccess?.url, folder)
+    XCTAssertEqual(document.windowControllers.count, 1)
+    let window = try XCTUnwrap(document.windowControllers.first?.window)
+    let editor = try XCTUnwrap(window.contentViewController as? EditorViewController)
+    let web = try XCTUnwrap(editor.view as? WKWebView)
+    try await waitForFolderSidebar(in: web)
+    XCTAssertFalse(window.isVisible)
+  }
+
+  @MainActor
+  func testOpenFolderUsesTheActiveDocumentAndRejectsCompositionAndSheets() async throws {
+    let app = NSApplication.shared
+    let restoreMenus = restoreMenusAfterTesting(app)
+    defer { restoreMenus() }
+    let documents = NSDocumentController()
+    let folder = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let document = InkoraDocument()
+    let raw = "# 标题\r\n\r\n正文\r\n"
+    try document.read(from: Data(raw.utf8), ofType: "net.daringfireball.markdown")
+    var pickedWindows: [NSWindow] = []
+    let editor = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self),
+      sidebarFolderPicker: { window, done in
+        pickedWindows.append(window)
+        done(folder)
+      })
+    let window = MenuDocumentWindow(contentViewController: editor)
+    let windowController = NSWindowController(window: window)
+    document.addWindowController(windowController)
+    documents.addDocument(document)
+    defer {
+      documents.removeDocument(document)
+      document.close()
+    }
+    let controller = MainMenuController(
+      application: app, documentController: documents,
+      openRecentMenu: OpenRecentMenuController(
+        list: MenuRecentDocuments(), openDocument: { _, done in done(nil) }),
+      chooseFolder: { done in
+        XCTFail("应在当前文档窗口选择目录")
+        done(nil)
+      })
+    controller.install()
+    let item = try XCTUnwrap(
+      app.mainMenu?.item(withTitle: "文件")?.submenu?.item(withTitle: "打开文件夹…"))
+    let action = try XCTUnwrap(item.action)
+    let web = try XCTUnwrap(editor.view as? WKWebView)
+    try await waitUntil { controller.validateMenuItem(item) }
+    window.testSheet = NSWindow()
+    XCTAssertFalse(controller.validateMenuItem(item))
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    XCTAssertTrue(pickedWindows.isEmpty)
+    window.testSheet = nil
+
+    func compose(_ event: String) async throws {
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('#editor').dispatchEvent(new CompositionEvent('\(event)', { bubbles: true }))"
+      )
+    }
+    try await compose("compositionstart")
+    try await waitUntil { !controller.validateMenuItem(item) }
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    XCTAssertTrue(pickedWindows.isEmpty)
+    try await compose("compositionend")
+    try await waitUntil { controller.validateMenuItem(item) }
+    let revision = document.bridgeRevision
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    try await waitForFolderSidebar(in: web)
+    XCTAssertEqual(pickedWindows, [window])
+    XCTAssertEqual(documents.documents.count, 1)
+    XCTAssertEqual(document.sidebarFolderAccess?.url, folder)
+    XCTAssertEqual(document.text, raw)
+    XCTAssertEqual(document.bridgeRevision, revision)
+  }
+
   @MainActor
   func testInstallsChineseMenuGroupsAndRegistersSystemMenus() throws {
     let app = NSApplication.shared
@@ -49,11 +170,12 @@ final class MainMenuControllerTests: XCTestCase {
       #selector(NSApplication.hideOtherApplications(_:)))
 
     let file = try XCTUnwrap(main.item(withTitle: "文件")?.submenu)
-    assertMenu(file, ["新建", "打开…", "打开最近使用", "-", "关闭", "保存", "另存为…"])
+    assertMenu(file, ["新建", "打开…", "打开文件夹…", "打开最近使用", "-", "关闭", "保存", "另存为…"])
     assertShortcuts(
       file,
       [
-        ("新建", "n", .command), ("打开…", "o", .command), ("关闭", "w", .command),
+        ("新建", "n", .command), ("打开…", "o", .command),
+        ("打开文件夹…", "o", [.command, .option]), ("关闭", "w", .command),
         ("保存", "s", .command), ("另存为…", "S", [.command, .shift]),
       ])
     let recent = try XCTUnwrap(file.item(withTitle: "打开最近使用")?.submenu)
@@ -68,6 +190,17 @@ final class MainMenuControllerTests: XCTestCase {
       ["撤销", "重做", "-", "剪切", "复制", "粘贴", "全选", "-"])
     XCTAssertEqual(edit.items.dropFirst(basicEditingItems.count).first?.title, "查找…")
     XCTAssertNotNil(edit.item(withTitle: "替换…"))
+    let editItems = Array(edit.items.suffix(6))
+    XCTAssertEqual(
+      editItems.map { $0.isSeparatorItem ? "-" : $0.title },
+      ["查找…", "替换…", "查找下一个", "查找上一个", "-", "在文件夹中查找…"])
+    assertShortcuts(
+      editItems,
+      [
+        ("查找…", "f", .command), ("替换…", "f", [.command, .option]),
+        ("查找下一个", "g", .command), ("查找上一个", "G", [.command, .shift]),
+        ("在文件夹中查找…", "F", [.command, .shift]),
+      ])
     assertShortcuts(
       basicEditingItems,
       [
@@ -76,6 +209,16 @@ final class MainMenuControllerTests: XCTestCase {
       ])
     XCTAssertEqual(
       edit.item(withTitle: "重做")?.action, #selector(EditorViewController.inkoraRedo(_:)))
+
+    let view = try XCTUnwrap(main.item(withTitle: "显示")?.submenu)
+    assertMenu(
+      view,
+      [
+        "可视模式", "源码模式", "切换源码分栏预览", "编辑当前块源码…", "提交源码草稿", "取消源码草稿",
+        "-", "显示/隐藏侧栏", "大纲视图", "文件夹视图", "-", "阅读宽度 760 px", "阅读宽度 900 px",
+      ])
+    assertShortcuts(
+      Array(view.items[7...9]), [("显示/隐藏侧栏", "O", [.command, .shift])])
 
     let windows = try XCTUnwrap(main.item(withTitle: "窗口")?.submenu)
     XCTAssertTrue(windows === app.windowsMenu)
@@ -169,6 +312,36 @@ final class MainMenuControllerTests: XCTestCase {
   }
 
   @MainActor
+  private func makeFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("目录中的笔记".utf8).write(to: folder.appendingPathComponent("笔记.md"))
+    return folder
+  }
+
+  @MainActor
+  private func waitUntil(_ ready: () async throws -> Bool) async throws {
+    for _ in 0..<100 {
+      if try await ready() { return }
+      try await Task.sleep(for: .milliseconds(30))
+    }
+    XCTFail("等待菜单或侧栏状态超时")
+  }
+
+  @MainActor
+  private func waitForFolderSidebar(in web: WKWebView) async throws {
+    try await waitUntil {
+      let visible = try? await web.evaluateJavaScript(
+        """
+        !document.querySelector('.analysis-panel-collapsed') &&
+          !document.querySelector('.sidebar-library').hidden &&
+          document.querySelector('.sidebar-file-list').textContent.includes('笔记')
+        """)
+      return visible as? Bool == true
+    }
+  }
+
+  @MainActor
   private func assertMenu(
     _ menu: NSMenu, _ titles: [String], file: StaticString = #filePath, line: UInt = #line
   ) {
@@ -196,6 +369,13 @@ final class MainMenuControllerTests: XCTestCase {
       XCTAssertEqual(item.keyEquivalentModifierMask, shortcut.2, item.title, file: file, line: line)
     }
   }
+}
+
+@MainActor
+private final class MenuDocumentWindow: NSWindow {
+  var testSheet: NSWindow?
+  override var isKeyWindow: Bool { true }
+  override var attachedSheet: NSWindow? { testSheet }
 }
 
 @MainActor

@@ -24,6 +24,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       "替换…", .showReplace, to: editMenu, key: "f", modifiers: [.command, .option])
     addEditorAction("查找下一个", .findNext, to: editMenu, key: "g")
     addEditorAction("查找上一个", .findPrevious, to: editMenu, key: "G", modifiers: [.command, .shift])
+    editMenu.addItem(.separator())
+    addEditorAction(
+      "在文件夹中查找…", .findInFolder, to: editMenu, key: "F", modifiers: [.command, .shift])
     editMenu.delegate = self
 
     installFormatMenu(in: mainMenu)
@@ -65,7 +68,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction("取消源码草稿", .cancelSource, to: viewMenu)
     viewMenu.addItem(.separator())
     addEditorAction(
-      "显示/隐藏大纲", .toggleOutline, to: viewMenu, key: "o", modifiers: [.command, .shift])
+      "显示/隐藏侧栏", .toggleOutline, to: viewMenu, key: "O", modifiers: [.command, .shift])
+    addEditorAction("大纲视图", .showOutlineView, to: viewMenu)
+    addEditorAction("文件夹视图", .showFolderView, to: viewMenu)
     viewMenu.addItem(.separator())
     addEditorAction("阅读宽度 760 px", .readingWidth760, to: viewMenu)
     addEditorAction("阅读宽度 900 px", .readingWidth900, to: viewMenu)

@@ -5,7 +5,7 @@ import WebKit
 protocol EditorBridgeDelegate: AnyObject {
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?)
+    viewMode: BridgeEditorViewMode?, sidebar: BridgeSidebarState?, sourceState: BridgeEditorState?)
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool
   func editorBridgeAllowsTableInsertion(_ bridge: EditorBridge) -> Bool
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String?
@@ -23,7 +23,7 @@ protocol EditorBridgeDelegate: AnyObject {
 extension EditorBridgeDelegate {
   func editorBridge(
     _ bridge: EditorBridge, didChangeCommands commands: [BridgeEditorCommand], readingWidth: Int,
-    viewMode: BridgeEditorViewMode?, sourceState: BridgeEditorState?
+    viewMode: BridgeEditorViewMode?, sidebar: BridgeSidebarState?, sourceState: BridgeEditorState?
   ) {}
   func editorBridgeAllowsSourceLinkConfirmation(_ bridge: EditorBridge) -> Bool { false }
   func editorBridgeAllowsTableInsertion(_ bridge: EditorBridge) -> Bool { false }
@@ -933,7 +933,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       else { return }
       delegate?.editorBridge(
         self, didChangeCommands: commands, readingWidth: width, viewMode: editorEvent.viewMode,
-        sourceState: editorEvent.state)
+        sidebar: editorEvent.sidebar, sourceState: editorEvent.state)
     case .ready:
       completeReadyHandshake()
     case .stateChanged:

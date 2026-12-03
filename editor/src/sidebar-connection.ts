@@ -14,6 +14,7 @@ export class SidebarConnection {
   private searchIntentID?: string;
   private openID?: string;
   private bindingID?: string;
+  private folderAuthorized = false;
   private serial = 0;
   private readonly instance = Math.random().toString(36).slice(2);
 
@@ -26,8 +27,11 @@ export class SidebarConnection {
     error: (message: string) => void;
   }) {}
 
-  connect(): void {
+  get hasFolder(): boolean { return this.folderAuthorized; }
+
+  connect(folderAuthorized = false): void {
     this.options.reset?.();
+    this.folderAuthorized = folderAuthorized;
     this.catalogID = undefined;
     this.contextID = undefined;
     this.searchID = undefined;
@@ -76,15 +80,19 @@ export class SidebarConnection {
     if (value.kind === "ready" && value.requestID === this.readyID) {
       this.contextID = value.contextID;
       this.readyID = undefined;
+      this.folderAuthorized = value.folderAuthorized === true;
       return;
     }
     if (value.contextID !== this.contextID) return;
     if (value.kind === "invalidated" && this.catalogID !== undefined && value.catalogID === this.catalogID) { this.perform({ type: "refresh" }); return; }
-    if (value.kind === "catalog" && value.requestID === this.listID && catalog(value.catalog)) {
+    if (value.kind === "folderAuthorized" && value.requestID === this.listID) {
+      this.folderAuthorized = true;
+    } else if (value.kind === "catalog" && value.requestID === this.listID && catalog(value.catalog)) {
       this.searchID = undefined;
       this.searchIntentID = undefined;
       this.openID = undefined;
       this.catalogID = value.catalog.id;
+      this.folderAuthorized = true;
       this.listID = undefined;
       this.options.catalog(value.catalog);
     } else if (value.kind === "search" && value.requestID === this.searchID &&

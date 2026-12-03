@@ -102,6 +102,7 @@ final class InkoraDocument: NSDocument {
   private(set) var bridgeDocumentID = UUID().uuidString
   // Window navigation may share an explicit directory grant. It is not document content.
   var sidebarFolderAccess: SidebarWorkspaceBridge.FolderAccess?
+  var opensSidebarFolderWhenReady = false
   private var diskVersion: DocumentDiskVersion?
   private var missingOriginal = false
   private(set) var fileState: DocumentFileState = .current

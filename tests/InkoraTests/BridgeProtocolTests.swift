@@ -94,8 +94,8 @@ final class BridgeProtocolTests: XCTestCase {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",
       "insertTable", "insertImage", "insertClipboardImage", "insertClipboardLink",
-      "find", "showReplace", "findNext", "findPrevious", "toggleOutline", "readingWidth760",
-      "readingWidth900",
+      "find", "showReplace", "findNext", "findPrevious", "toggleOutline", "showOutlineView",
+      "showFolderView", "findInFolder", "readingWidth760", "readingWidth900",
     ] {
       let command = try XCTUnwrap(BridgeEditorCommand(rawValue: name))
       let payload = BridgeNativeCommand.execute(
@@ -110,7 +110,7 @@ final class BridgeProtocolTests: XCTestCase {
     let state = BridgeEditorState(
       documentID: "doc", revision: 3, dirty: false, canUndo: false,
       canRedo: false, availableCommands: [.sourceMode, .find, .findNext, .findPrevious],
-      readingWidth: 900, viewMode: .split)
+      readingWidth: 900, viewMode: .split, sidebar: .init(expanded: true, view: .files))
     let decoded = try JSONDecoder().decode(
       BridgeEditorState.self, from: JSONEncoder().encode(state))
     XCTAssertEqual(decoded, state)
