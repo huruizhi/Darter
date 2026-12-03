@@ -1995,7 +1995,7 @@ export class SourceAuthoritySession {
     return true;
   }
 
-  private accept(raw: string, target: EditorState, patches: NativePatch[], before: Snapshot, reason: string, sourceCaret?: number, mapping?: Transaction['mapping'], compositionOwner?: CompositionHeadingOwner, sourceBoundary?: NativeAnchor, consumedPrefix = false, placement?: NativePlacement): void {
+  private accept(raw: string, target: EditorState, patches: NativePatch[], before: Snapshot, reason: string, sourceCaret?: number, mapping?: Transaction['mapping'], compositionOwner?: CompositionHeadingOwner, sourceBoundary?: NativeAnchor, consumedPrefix = false, placement?: NativePlacement, keepListSelection = false): void {
     const parsed = this.parseSource(raw);
     const needsAnchorReproof = mapping && this.projection.anchors.some(anchor =>
       patches.some(patch => patch.from < anchor.raw && anchor.raw < patch.to));
@@ -2013,7 +2013,7 @@ export class SourceAuthoritySession {
         if (oldCaret.parent.type.name === 'paragraph' && oldCaret.parent.content.size === 0) return [];
       }
       const visual = visualResult?.pos ?? anchor.visual;
-      let mappedRaw = mapRawOffset(anchor.raw, patches, -1);
+      let mappedRaw = mapRawOffset(anchor.raw, patches, keepListSelection ? 1 : -1);
       let rebound = false;
       if (exactTargetLedger && !visualResult?.deletedAcross &&
           patches.some(patch => patch.from < anchor.raw && anchor.raw < patch.to)) {
@@ -2083,7 +2083,13 @@ export class SourceAuthoritySession {
       this.state = target;
       this.projection = { kind: 'exact', reason: '当前原文与 PM 投影精确一致', anchors: dedupeAnchors(validatedAnchors), provenance: [reason] };
       try {
-        this.rawSelection = this.updateSelectionFromState(this.state);
+        if (keepListSelection) {
+          const { anchor, head, affinity } = before.rawSelection;
+          if (!this.setRawSelection(mapRawOffset(anchor, patches, 1), mapRawOffset(head, patches, 1), affinity) ||
+              !this.state.selection.eq(target.selection) || !this.hasExactVisualSelection()) {
+            throw Error('列表格式修改后的有向选区无法准确映射');
+          }
+        } else this.rawSelection = this.updateSelectionFromState(this.state);
       } catch (error) {
         if (sourceCaret === undefined) throw error;
         this.rawSelection = { anchor: sourceCaret, head: sourceCaret, affinity: 'right' };
@@ -2359,7 +2365,7 @@ export class SourceAuthoritySession {
         this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined,
         this.pendingMathFence === undefined ? raw => this.parseSource(raw) : undefined);
       attemptedRaw = plan.candidate;
-      const target = this.state.apply(tr);
+      let target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);
       let sourceCaret = placement?.sourceCaret ?? plan.sourceCaret;
       // Only a text replacement proves that the resulting caret belongs at
@@ -2385,6 +2391,18 @@ export class SourceAuthoritySession {
         }
       }
       const parsed = this.parseSource(plan.candidate);
+      if (plan.kind === 'list-format' && !parsed.doc.eq(target.doc)) {
+        // Numbering and tightness come from the unchanged Markdown markers
+        // and spacing. The planner has already proved the moved item tree.
+        const layout = target.tr;
+        parsed.doc.descendants((node, pos) => {
+          if (['bullet_list', 'ordered_list'].includes(node.type.name) && !node.sameMarkup(layout.doc.nodeAt(pos)!)) {
+            layout.setNodeMarkup(pos, undefined, node.attrs);
+          }
+        });
+        const { anchor, head } = target.selection;
+        target = target.apply(layout.setSelection(TextSelection.create(layout.doc, anchor, head)));
+      }
       if (!placement && !this.composing) sourceCaret = completedTaskMarkerCaret(before.raw, before.state.doc,
         context.ledger, plan, parsed, target.doc) ?? sourceCaret;
       const compositionOwner = this.planCompositionOwner(plan, target);
@@ -2433,7 +2451,7 @@ export class SourceAuthoritySession {
         return true;
       }
       this.accept(plan.candidate, target, plan.patches, before, `PM ${plan.kind}`, sourceCaret, tr.mapping, compositionOwner,
-        plan.sourceBoundary, plan.kind === 'projection-sync', placement);
+        plan.sourceBoundary, plan.kind === 'projection-sync', placement, plan.kind === 'list-format');
       if (compositionId !== undefined) this.compactComposition();
       return true;
     } catch (error) {

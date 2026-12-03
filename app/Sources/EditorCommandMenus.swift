@@ -4,6 +4,12 @@ final class EditorViewMenu: NSMenu {}
 
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
+  static let listFormatShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] = [
+    ("任务列表", .formatTaskList, "x", [.command, .option]),
+    ("增加列表缩进", .formatIndentList, "]", [.command]),
+    ("减少列表缩进", .formatOutdentList, "[", [.command]),
+  ]
+
   private weak var formatMenu: NSMenu?
   private weak var tableMenu: NSMenu?
   private weak var tableAlignmentMenu: NSMenu?
@@ -131,6 +137,9 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     menu.addItem(.separator())
     addEditorAction("有序列表", .formatOrderedList, to: menu, key: "&", modifiers: [.command, .shift])
     addEditorAction("无序列表", .formatBulletList, to: menu, key: "*", modifiers: [.command, .shift])
+    for (title, command, key, modifiers) in Self.listFormatShortcuts {
+      addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
+    }
     addEditorAction("引用", .formatQuote, to: menu, key: ">", modifiers: [.command, .shift])
     let item = NSMenuItem(title: "格式", action: nil, keyEquivalent: "")
     item.submenu = menu

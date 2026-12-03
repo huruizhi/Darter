@@ -223,6 +223,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       self.performEditorCommand(command, sourceShortcut: true)
       return true
     }
+    webView.listFormatShortcut = { [weak self] command in
+      guard let self, self.ownsEditorCommandFocus, self.editorState?.viewMode == .visual else {
+        return false
+      }
+      self.performEditorCommand(command)
+      return true
+    }
     webView.setAccessibilityIdentifier("MarkdownEditor")
     webView.setAccessibilityLabel("Markdown document content")
     webView.navigationDelegate = self
@@ -551,7 +558,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return false
     }
     if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut
-      || command == .insertClipboardLink || command == .insertTable,
+      || command == .insertClipboardLink || command == .insertTable || command.isListFormat,
       !hasWritableDocument
     {
       return false
@@ -665,21 +672,26 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if sourceShortcut, shortcutOrigin?.sourceLinkBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
     let insertsTable = command == .insertTable
+    let listFormat = command.isListFormat
     let tableFileURL = insertsTable ? document?.fileURL : nil
-    let needsCommitAuthorization = command.requiresTableAuthorization || command == .insertFootnote
+    let needsCommitAuthorization =
+      command.requiresTableAuthorization || command == .insertFootnote || listFormat
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
     let guardsWindow =
       command.isTableOperation || sourceInsertion || command == .insertFootnote || clipboardLink
-      || insertsTable || removesLink
+      || insertsTable || removesLink || listFormat
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
-      || (sourceInsertion && !sourceShortcut) || clipboardLink || removesLink
+      || (sourceInsertion && !sourceShortcut) || clipboardLink || removesLink || listFormat
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
     let hadMenuWindow = menuWindow != nil
     if bindsMenuOrigin {
-      guard canPerformEditorCommand(command),
+      guard
+        listFormat
+          ? menuOrigin?.viewMode == .visual && document?.canEditOriginalNow() == true
+          : canPerformEditorCommand(command),
         menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
       else { return }
     }
@@ -687,6 +699,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState(
+      verifyFormats: listFormat,
       verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
       verifySourceCodeBlock: sourceCode, verifySourceTable: sourceTable,
@@ -696,7 +709,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
-        command.isVisualFormat
+        command.isVisualFormat && !listFormat
           ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
@@ -732,6 +745,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             state.sourceDraftBinding == origin.sourceDraftBinding
           else { return }
         }
+        if listFormat, state.viewMode != .visual { return }
       }
       if command == .insertLink || clipboardLink || command == .insertCodeBlock
         || command == .insertTable
@@ -770,6 +784,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             {
               return false
             }
+            if listFormat, self.document?.canEditOriginalNow() != true { return false }
             if !insertsTable,
               command.requiresWritableBlockInsertion || command.isTableOperation
                 || sourceInsertion || clipboardLink || removesLink,
@@ -828,6 +843,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         case .visualMode: state?.viewMode == .visual
         case .sourceMode: state?.viewMode == .source
         case .splitMode: state?.viewMode == .split
+        case .formatTaskList:
+          ownsEditorCommandFocus && hasWritableDocument && state?.taskListActive == true
         case .readingWidth760: state?.readingWidth == 760
         case .readingWidth900: state?.readingWidth == 900
         default: nil
@@ -849,6 +866,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       selectionAnchor: sourceState?.selectionAnchor ?? state.selectionAnchor,
       selectionHead: sourceState?.selectionHead ?? state.selectionHead,
       availableCommands: commands, readingWidth: readingWidth, viewMode: viewMode,
+      taskListActive: sourceState?.taskListActive,
       sourceDraftBinding: sourceState?.sourceDraftBinding,
       sourceLinkBinding: sourceState?.sourceLinkBinding,
       tableCommandBinding: state.tableCommandBinding)
@@ -2033,6 +2051,7 @@ final class InkoraWebView: WKWebView {
   var imageFileHandler: ((URL) -> Void)?
   var bitmapPNGHandler: ((Data) -> Void)?
   var sourceShortcut: ((BridgeEditorCommand) -> Bool)?
+  var listFormatShortcut: ((BridgeEditorCommand) -> Bool)?
   var pastePayloadProvider: @MainActor () -> InkoraPastePayload =
     InkoraWebView.systemPastePayload
 
@@ -2077,6 +2096,13 @@ final class InkoraWebView: WKWebView {
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
     let key = event.charactersIgnoringModifiers?.lowercased()
+    if let shortcut = EditorCommandMenus.listFormatShortcuts.first(where: {
+      $0.2 == key && $0.3 == modifiers
+    }),
+      listFormatShortcut?(shortcut.1) == true
+    {
+      return true
+    }
     if modifiers == [.command, .option], key == "c", sourceShortcut?(.insertCodeBlock) == true {
       return true
     }

@@ -13,7 +13,7 @@ export type NativeAnchor = { pmPos: number; sourceOffset: number; reason?: strin
 export type NativePlan = {
   patches: NativePatch[];
   candidate: string;
-  kind: 'text' | 'empty-text' | 'paste' | 'inline-code' | 'inline-mark' | 'image-attrs' | 'block-structure' | 'table-text' | 'table-structure' | 'task-toggle' | 'projection-sync' | 'heading-level' | 'fence-language' | 'paragraph-split' | 'paragraph-join' | 'list-split' | 'list-join' | 'code-exit';
+  kind: 'text' | 'empty-text' | 'paste' | 'inline-code' | 'inline-mark' | 'image-attrs' | 'block-structure' | 'table-text' | 'table-structure' | 'task-toggle' | 'list-format' | 'projection-sync' | 'heading-level' | 'fence-language' | 'paragraph-split' | 'paragraph-join' | 'list-split' | 'list-join' | 'code-exit';
   /** A Markdown source cannot represent a newly-created empty paragraph. */
   mayStage?: boolean;
 } & ({

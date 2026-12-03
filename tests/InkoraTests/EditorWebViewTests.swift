@@ -9379,7 +9379,8 @@ final class EditorWebViewTests: XCTestCase {
       format.items.filter { !$0.isSeparatorItem }.map(\.title),
       [
         "粗体", "斜体", "删除线", "行内代码", "正文", "一级标题", "二级标题", "三级标题",
-        "四级标题", "五级标题", "六级标题", "有序列表", "无序列表", "引用",
+        "四级标题", "五级标题", "六级标题", "有序列表", "无序列表", "任务列表",
+        "增加列表缩进", "减少列表缩进", "引用",
       ])
     let bold = try XCTUnwrap(format.item(withTitle: "粗体"))
     let heading = try XCTUnwrap(format.item(withTitle: "二级标题"))
@@ -9476,6 +9477,119 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), saved)
     reopened.close()
+  }
+
+  @MainActor
+  func testNativeListFormatMenuActionsAndShortcutsPreserveBytesAndState() async throws {
+    let raw = "* 父项\r\n* 中文正文  \r\n\r\n保留   \n"
+    let task = "* 父项\r\n* [ ] 中文正文  \r\n\r\n保留   \n"
+    let nested = "* 父项\r\n  * [ ] 中文正文  \r\n\r\n保留   \n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let revision = document.bridgeRevision
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let format = try XCTUnwrap(menu.item(withTitle: "格式")?.submenu)
+    let toggle = try XCTUnwrap(format.item(withTitle: "任务列表"))
+    let indent = try XCTUnwrap(format.item(withTitle: "增加列表缩进"))
+    let outdent = try XCTUnwrap(format.item(withTitle: "减少列表缩进"))
+    XCTAssertEqual(toggle.keyEquivalent, "x")
+    XCTAssertEqual(toggle.keyEquivalentModifierMask, [.command, .option])
+    XCTAssertEqual(indent.keyEquivalent, "]")
+    XCTAssertEqual(outdent.keyEquivalent, "[")
+    for item in [toggle, indent, outdent] { item.target = controller }
+    _ = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const view = document.querySelector('#editor'); view.focus();
+        const text = view.querySelector('li:nth-child(2) p').firstChild;
+        getSelection().setBaseAndExtent(text, 2, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      })()
+      """)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(toggle))
+    XCTAssertEqual(toggle.state, .off)
+    XCTAssertTrue(controller.validateUserInterfaceItem(indent))
+    XCTAssertFalse(controller.validateUserInterfaceItem(outdent))
+
+    func shortcut(_ key: String, characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags)
+      throws -> NSEvent
+    {
+      try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: modifiers,
+          timestamp: 0, windowNumber: 0, context: nil, characters: characters,
+          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+    }
+    controller.inkoraEditorAction(toggle)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('li[data-task-state]')"
+    ) {
+      $0 as? Bool == true
+    }
+    var snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, task)
+    XCTAssertEqual(snapshot.revision, revision + 1)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(toggle))
+    XCTAssertEqual(toggle.state, .on)
+
+    XCTAssertTrue(
+      format.performKeyEquivalent(
+        with: try shortcut("]", characters: "]", code: 30, modifiers: [.command])))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('li li[data-task-state]')"
+    ) {
+      $0 as? Bool == true
+    }
+    snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, nested)
+    XCTAssertEqual(snapshot.revision, revision + 2)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(outdent))
+    XCTAssertFalse(controller.validateUserInterfaceItem(indent))
+    XCTAssertTrue(
+      format.performKeyEquivalent(
+        with: try shortcut("[", characters: "[", code: 33, modifiers: [.command])))
+    _ = try await waitForJavaScriptValue(in: web, script: "!document.querySelector('li li')") {
+      $0 as? Bool == true
+    }
+    snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, task)
+    XCTAssertEqual(snapshot.revision, revision + 3)
+
+    // A shortcut still goes through the native bridge before reopening the menu.
+    XCTAssertTrue(
+      web.performKeyEquivalent(
+        with: try shortcut("x", characters: "≈", code: 7, modifiers: [.command, .option])))
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!document.querySelector('li[data-task-state]')"
+    ) {
+      $0 as? Bool == true
+    }
+    snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, revision + 4)
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('li[data-task-state]')"
+    ) {
+      $0 as? Bool == true
+    }
+    snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, task)
+    let reverse = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const selection = getSelection();
+        const range = document.createRange();
+        range.setStart(selection.anchorNode, selection.anchorOffset);
+        range.setEnd(selection.focusNode, selection.focusOffset);
+        return range.collapsed && selection.getRangeAt(0).cloneContents().textContent === '中文';
+      })()
+      """)
+    XCTAssertEqual(reverse as? Bool, true)
   }
 
   @MainActor

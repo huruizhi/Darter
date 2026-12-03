@@ -46,6 +46,7 @@ enum BridgeEditorCommand: String, Codable {
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
   case formatOrderedList, formatBulletList, formatQuote
+  case formatTaskList, formatIndentList, formatOutdentList
 
   var isHistory: Bool { self == .undo || self == .redo }
   var isFindNavigation: Bool { self == .findNext || self == .findPrevious }
@@ -82,10 +83,15 @@ enum BridgeEditorCommand: String, Codable {
     switch self {
     case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .formatParagraph,
       .formatHeading1, .formatHeading2, .formatHeading3, .formatHeading4, .formatHeading5,
-      .formatHeading6, .formatOrderedList, .formatBulletList, .formatQuote:
+      .formatHeading6, .formatOrderedList, .formatBulletList, .formatQuote,
+      .formatTaskList, .formatIndentList, .formatOutdentList:
       true
     default: false
     }
+  }
+
+  var isListFormat: Bool {
+    self == .formatTaskList || self == .formatIndentList || self == .formatOutdentList
   }
 }
 
@@ -182,6 +188,7 @@ struct BridgeEditorState: Codable, Equatable {
   let availableCommands: [BridgeEditorCommand]?
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
+  let taskListActive: Bool?
   let sourceDraftBinding: BridgeSourceDraftCommandBinding?
   let sourceLinkBinding: BridgeSourceDraftCommandBinding?
   let tableCommandBinding: String?
@@ -190,7 +197,7 @@ struct BridgeEditorState: Codable, Equatable {
     documentID: String, revision: Int, dirty: Bool, canUndo: Bool, canRedo: Bool,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
-    viewMode: BridgeEditorViewMode? = nil,
+    viewMode: BridgeEditorViewMode? = nil, taskListActive: Bool? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil,
     sourceLinkBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil
   ) {
@@ -204,6 +211,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.availableCommands = availableCommands
     self.readingWidth = readingWidth
     self.viewMode = viewMode
+    self.taskListActive = taskListActive
     self.sourceDraftBinding = sourceDraftBinding
     self.sourceLinkBinding = sourceLinkBinding
     self.tableCommandBinding = tableCommandBinding

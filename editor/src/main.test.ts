@@ -464,6 +464,116 @@ it.each(["菜单桥接", "快捷键"])("%s 拒绝剥离后会影响正文语义�
   expect(h.state()).toMatchObject({ canUndo: false, unresolved: false, saveEligible: true });
 });
 
+it("任务列表包裹正文并逐字节撤销和重做有向选区", async () => {
+  const raw = "\uFEFF中文正文  \r\n\r\n__保留__  \n";
+  const wrapped = "\uFEFF- [ ] 中文正文  \r\n\r\n__保留__  \n";
+  const h = await bootFormatRegression(raw);
+  h.select("p", 2, 0);
+  expect(h.state()).toMatchObject({
+    selectionAnchor: 3, selectionHead: 1,
+    availableCommands: expect.arrayContaining(["formatTaskList"]),
+  });
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: {
+    revision: 1, selectionAnchor: 9, selectionHead: 7, canUndo: true, canRedo: false,
+  } });
+  expect(h.snapshot()).toMatchObject({ text: wrapped });
+  expect(h.execute("undo")).toMatchObject({ state: {
+    selectionAnchor: 3, selectionHead: 1, canUndo: false, canRedo: true,
+  } });
+  expect(h.snapshot()).toMatchObject({ text: raw });
+  expect(h.execute("redo")).toMatchObject({ state: { selectionAnchor: 9, selectionHead: 7 } });
+  expect(h.snapshot()).toMatchObject({ text: wrapped });
+});
+
+it.each([
+  ["-  ", ""], ["*  ", ""], ["+  ", ""], ["07)  ", "> "], ["*  ", "+ 外层\r\n  "],
+])("任务列表保留已有列表标记及正文 %s %s", async (marker, prefix) => {
+  const tail = "__中文__  \r\n\r\n后文  \n";
+  const raw = "\uFEFF" + prefix + marker + tail;
+  const task = "\uFEFF" + prefix + marker + "[ ] " + tail;
+  const h = await bootFormatRegression(raw);
+  h.select("li strong", 2, 0);
+  expect(h.state().availableCommands).toContain("formatTaskList");
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: task });
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 2 } });
+  expect(h.snapshot()).toMatchObject({ text: raw });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: task });
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ text: raw });
+});
+
+it("从宽松有序任务项的后续段落移除大写复选框", async () => {
+  const raw = "7) [X] 标题  \r\n\r\n   中文正文   \n\r\n91) 保留  \r\n";
+  const h = await bootFormatRegression(raw);
+  h.select("li p:nth-child(2)", 2, 0);
+  expect(h.state().availableCommands).toContain("formatTaskList");
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "7) 标题  \r\n\r\n   中文正文   \n\r\n91) 保留  \r\n" });
+});
+
+it("移除复选框及必要分隔空白时保留列表前缀", async () => {
+  const h = await bootFormatRegression("*    [X]   中文正文  \r\n");
+  h.select("li p", 2, 0);
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "*    中文正文  \r\n" });
+});
+
+it("任务列表包裹紧邻无序列表的普通段落", async () => {
+  const h = await bootFormatRegression("- 保留  \r\n\r\n中文正文  \n\n- 末项\r\n");
+  h.select("#editor > p", 2, 0);
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "- 保留  \r\n\r\n- [ ] 中文正文  \n\n- 末项\r\n" });
+});
+
+it("包裹空文档的任务项在撤销后仍回到原空文档", async () => {
+  const h = await bootFormatRegression("\uFEFF");
+  h.select("p", 0, 0);
+  expect(h.execute("formatTaskList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "\uFEFF- [ ] " });
+  expect(h.execute("undo")).toMatchObject({ state: { selectionAnchor: 1, selectionHead: 1, canUndo: false } });
+  expect(h.snapshot()).toMatchObject({ text: "\uFEFF" });
+});
+
+it.each([
+  {
+    raw: "\uFEFF1. 上层\n12. 父项\r\n1. [X] 中文正文  \r\n77. 保留   \n",
+    nested: "\uFEFF1. 上层\n12. 父项\r\n    1. [X] 中文正文  \r\n77. 保留   \n",
+  },
+  {
+    raw: "> + 父项\r\n> + [ ] 中文正文  \r\n>   续行\n>   + 子项  \r\n> + 保留 \n",
+    nested: "> + 父项\r\n>   + [ ] 中文正文  \r\n>     续行\n>     + 子项  \r\n> + 保留 \n",
+  },
+])("列表缩进与退格保留标记、层级和有向选区 $raw", async ({ raw, nested }) => {
+  const h = await bootFormatRegression(raw);
+  h.select("li[data-task-state] p", 2, 0);
+  const selection = (text: string) => ({
+    selectionAnchor: text.indexOf("中文") + 2, selectionHead: text.indexOf("中文"),
+  });
+  expect(h.state().availableCommands).toContain("formatIndentList");
+  expect(h.state().availableCommands).not.toContain("formatOutdentList");
+  expect(h.execute("formatIndentList")).toMatchObject({ type: "stateChanged", state: selection(nested) });
+  expect(h.snapshot()).toMatchObject({ text: nested });
+  expect(h.execute("undo")).toMatchObject({ state: { ...selection(raw), canUndo: false, canRedo: true } });
+  expect(h.snapshot()).toMatchObject({ text: raw });
+  expect(h.execute("redo")).toMatchObject({ state: selection(nested) });
+  expect(h.snapshot()).toMatchObject({ text: nested });
+  expect(h.state().availableCommands).toContain("formatOutdentList");
+  expect(h.execute("formatOutdentList")).toMatchObject({ type: "stateChanged", state: selection(raw) });
+  expect(h.snapshot()).toMatchObject({ text: raw });
+});
+
+it("缩进非 1 起始编号只补必要分隔行并保留原编号", async () => {
+  const raw = "1. 父项\r\n38. [X] 中文正文  \r\n77. 保留   \n";
+  const h = await bootFormatRegression(raw);
+  h.select("li[data-task-state] p", 2, 0);
+  expect(h.execute("formatIndentList")).toMatchObject({ type: "stateChanged", state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "1. 父项\r\n\r\n   38. [X] 中文正文  \r\n77. 保留   \n" });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: raw });
+});
+
 it("长文换到含链接和标记的段落后重新验证格式", async () => {
   const prefix = "中文正文\r\n\r\n".repeat(180);
   const tail = "[链接](https://example.com)与 __标记__\r\n续行\n\na\nb\n";
@@ -1244,24 +1354,29 @@ it.each(["insertMathBlock", "insertHorizontalRule"])("%s 没有可证明的顶�
   }
 });
 
-it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid"])("%s 拒绝焦点、文档、修订、选区及草稿失配", async command => {
+it.each([
+  ...["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid"]
+    .map(command => ({ command, raw: "中文正文\r\n", selector: "p" })),
+  ...["formatTaskList", "formatIndentList", "formatOutdentList"]
+    .map(command => ({ command, raw: "- 父项\r\n  - 邻项\n  - [X] 中文正文  \r\n", selector: "li[data-task-state] p" })),
+])("$command 拒绝焦点、文档、修订、选区及草稿失配", async ({ command, raw, selector }) => {
   const h = await bootMain();
-  const raw = "中文正文\r\n";
   const document = h.dom.window.document;
-  const binding = { documentID: "format", revision: 0, selectionAnchor: 2, selectionHead: 0 };
+  const start = raw.indexOf("中文正文");
+  const binding = { documentID: "format", revision: 0, selectionAnchor: start + 2, selectionHead: start };
   const attempt = (id: string, expected = "command_rejected", overrides: Record<string, unknown> = {}) => {
     h.receive({ type: "executeCommand", requestID: id, command, ...binding, ...overrides });
     expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
   };
   const unavailable = (id: string) => {
-    h.receive({ type: "queryState", requestID: id, verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
+    h.receive({ type: "queryState", requestID: id, verifyFormats: true, verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
   };
   attempt("no-document", "editor_not_ready");
   h.receive({ type: "loadDocument", requestID: "guard-load", documentID: "format", revision: 0, text: raw });
   const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
   view.focus();
-  const text = view.querySelector("p")!.firstChild!;
+  const text = view.querySelector(selector)!.firstChild!;
   const selection = h.dom.window.getSelection()!;
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
@@ -1270,13 +1385,20 @@ it.each(["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "inse
   expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining([command]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });
-  attempt("swapped-direction", "command_rejected", { selectionAnchor: 0, selectionHead: 2 });
+  attempt("swapped-direction", "command_rejected", { selectionAnchor: start, selectionHead: start + 2 });
 
   selection.collapse(text, 4);
   // The live selection has moved, and PM has not consumed its selectionchange yet.
   attempt("pending-selection");
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  if (command.startsWith("format") && command !== "formatBold") {
+    const permission = { type: "setBlockMathEditingAllowed", documentID: "format", loadRequestID: "guard-load" };
+    h.receive({ ...permission, requestID: "guard-revoke", blockMathEditingAllowed: false });
+    unavailable("permission-availability");
+    attempt("permission-revoked");
+    h.receive({ ...permission, requestID: "guard-restore", blockMathEditingAllowed: true });
+  }
   view.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
   unavailable("composing-availability");
   attempt("active-composition");
