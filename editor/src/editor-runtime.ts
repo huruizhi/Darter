@@ -128,6 +128,7 @@ export interface ClipboardLinkPrefill {
 
 export interface EditorRuntimeOptions {
   readonly allowsBlockMathEditing?: () => boolean;
+  readonly allowsLinkRemoval?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding, clipboard?: ClipboardLinkPrefill) => void;
   readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation, clipboard?: ClipboardLinkPrefill) => void;
@@ -294,6 +295,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.session = new SourceAuthoritySession(text, {
       requestLink: (state) => this.requestLink(state),
       proveFormat: this.proveFormat,
+      removeLink: () => this.applyVisualInsertion("removeLink"),
     });
     this.renderVisual();
   }
@@ -1034,6 +1036,34 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       view.state !== before;
   }
 
+  private linkRemovalProof?: { state: EditorState; version: number; selection: RawSelection; apply?: () => boolean };
+
+  private linkRemoval(view: EditorView): (() => boolean) | undefined {
+    if (this.tableDialog || this.options.allowsLinkRemoval?.() === false) return;
+    const { state } = view;
+    const { version, rawSelection: selection } = this.session;
+    const proof = this.linkRemovalProof;
+    if (proof?.state === state && proof.version === version && proof.selection === selection) return proof.apply;
+    const link = state.schema.marks.link;
+    let apply: (() => boolean) | undefined;
+    if (state.selection.empty && link.isInSet(state.storedMarks ?? [])) {
+      const removeStoredLink = withFormatProof(unsetLink, this.proveFormat);
+      if (this.session.hasExactVisualSelection() && removeStoredLink(state)) {
+        apply = () => removeStoredLink(state, view.dispatch, view) && view.state !== state;
+      }
+    } else if (state.selection.empty || state.doc.rangeHasMark(state.selection.from, state.selection.to, link)) {
+      const removeDocumentLinks = this.session.captureLinkRemoval();
+      if (removeDocumentLinks) apply = () => {
+        if (!removeDocumentLinks()) return false;
+        view.updateState(this.session.state);
+        this.notifyChange("document");
+        return true;
+      };
+    }
+    this.linkRemovalProof = { state, version, selection, apply };
+    return apply;
+  }
+
   private provenMathInsertion?: {
     state: EditorState; version: number; selection: RawSelection; range: BlockMathSource | undefined;
   };
@@ -1091,6 +1121,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
+    if (this.linkRemoval(view)) commands.push("removeLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
     if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
     if (this.blockInsertionPlan(view, "insertHorizontalRule", verifyHorizontalRule)) commands.push("insertHorizontalRule");
@@ -1105,6 +1136,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view) return false;
     const before = view.state;
     if (command === "insertLink") return this.requestLink(before, clipboard);
+    if (command === "removeLink") return this.linkRemoval(view)?.() ?? false;
     if (command === "insertMathBlock") {
       const range = this.mathInsertionTarget(view, true);
       return !!range && this.openBlockMath(range);
@@ -2003,6 +2035,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private destroySurface(): void {
     this.sourceTextareaSelection = undefined;
     this.draftLinkContext = undefined;
+    this.linkRemovalProof = undefined;
     this.resetSourceDraftHistory();
     this.sourcePreview?.destroy();
     this.sourcePreview = undefined;

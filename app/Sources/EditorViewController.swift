@@ -540,6 +540,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     {
       return false
     }
+    if command == .removeLink, editorState.viewMode != .visual || !hasWritableDocument {
+      return false
+    }
     let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
     if command.requiresEditorCommandFocus || sourceShortcut || command == .insertTable,
       !ownsEditorCommandFocus
@@ -652,6 +655,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       || ((command == .insertMathBlock || command == .insertMermaid)
         && editorState?.sourceDraftBinding != nil)
     let clipboardLink = command == .insertClipboardLink
+    let removesLink = command == .removeLink
     let sourceLink = sourceInsertion && (command == .insertLink || clipboardLink)
     let sourceCode = sourceInsertion && command == .insertCodeBlock
     let sourceTable = sourceInsertion && command == .insertTable
@@ -665,10 +669,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
     let guardsWindow =
       command.isTableOperation || sourceInsertion || command == .insertFootnote || clipboardLink
-      || insertsTable
+      || insertsTable || removesLink
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableBlockInsertion
-      || (sourceInsertion && !sourceShortcut) || clipboardLink
+      || (sourceInsertion && !sourceShortcut) || clipboardLink || removesLink
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
@@ -701,7 +705,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           self.editorCommandWindowGeneration == windowGeneration
         else { return }
       }
-      if insertsTable, self.bridge?.documentEditingPermissionGeneration != permissionGeneration {
+      if insertsTable || removesLink,
+        self.bridge?.documentEditingPermissionGeneration != permissionGeneration
+      {
         return
       }
       if let origin = menuOrigin {
@@ -750,7 +756,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           command, at: state,
           isCurrent: { [weak self, weak menuWindow = menuWindow] in
             guard let self, self.documentEpoch == epoch, isCurrent?() != false else { return false }
-            if clipboardLink { self.document?.refreshFileState() }
+            if clipboardLink || removesLink { self.document?.refreshFileState() }
             if guardsWindow || state.sourceDraftBinding != nil,
               hadMenuWindow && menuWindow == nil || self.webView?.window !== menuWindow
             {
@@ -758,14 +764,14 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
             if insertsTable, self.document?.fileURL != tableFileURL { return false }
-            if needsCommitAuthorization,
+            if needsCommitAuthorization || removesLink,
               self.bridge?.documentEditingPermissionGeneration != permissionGeneration
             {
               return false
             }
             if !insertsTable,
               command.requiresWritableBlockInsertion || command.isTableOperation
-                || sourceInsertion || clipboardLink,
+                || sourceInsertion || clipboardLink || removesLink,
               !self.hasWritableDocument
             {
               return false

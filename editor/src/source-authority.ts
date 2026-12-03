@@ -1663,6 +1663,37 @@ export class SourceAuthoritySession {
     return candidates.length === 1 ? cloneLinkOwner(candidates[0]) : null;
   }
 
+  captureLinkRemoval(): (() => boolean) | undefined {
+    if (this.composing || this.draft || !this.saveEligible) return;
+    const { state, version, rawSelection: selection, currentRaw: raw } = this;
+    const { from, to, empty } = state.selection;
+    try {
+      const owners = empty ? [this.linkOwnerAtSelection()].filter(owner => owner !== null)
+        : this.projectionContext().ledger.links.filter(owner => owner.visual.from < to && from < owner.visual.to);
+      if (!owners.length || !this.hasExactVisualSelection()) return;
+
+      const patches: NativePatch[] = [];
+      const transaction = state.tr;
+      for (const owner of owners) {
+        // Implicit links have no delimiters to delete while preserving the label bytes.
+        if (owner.kind === 'autolink' && raw[owner.source.from] !== '<') continue;
+        patches.push(...planOwnedLinkPatches(raw, owner, null));
+        transaction.removeMark(owner.visual.from, owner.visual.to, schema.marks.link);
+      }
+      if (!patches.length || !transaction.docChanged) return;
+      const candidate = applyNativePatches(raw, patches);
+      const trial = this.createEditTrial();
+      const parsed = trial.parseSource(candidate);
+      if (parsed.issues.length || !parsed.doc.eq(transaction.doc)) return;
+      trial.accept(candidate, state.apply(transaction), patches, trial.snapshot(),
+        '移除链接定界符', undefined, transaction.mapping);
+      if (!trial.hasExactVisualSelection()) return;
+      return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
+    } catch {
+      // Unproven owners or endpoints cannot offer a visual removal.
+    }
+  }
+
   applyClipboardLinkCreation(attrs: { href: string; title: string | null }): boolean {
     if (this.composing || this.draft || !this.saveEligible) return false;
     const { currentRaw: raw, state, version, rawSelection: selection } = this;

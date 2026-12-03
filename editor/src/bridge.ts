@@ -10,7 +10,7 @@ export const VISUAL_FORMAT_COMMANDS = [
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
 const VISUAL_INSERTION_COMMANDS = [
-  "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
+  "insertLink", "removeLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
 ] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 

@@ -388,8 +388,81 @@ async function bootFormatRegression(raw: string) {
     await settle();
   };
   const snapshot = () => receive("createSnapshot");
-  return { state, select, execute, format, replaceSelectedText, snapshot };
+  return { state, select, execute, format, replaceSelectedText, snapshot, linkEditor: h.linkEditor };
 }
+
+it.each(["菜单桥接", "快捷键"])("%s 移除光标下链接并精确撤销和重做", async via => {
+  const suffix = "\r\n\r\n__保留__  \n";
+  const raw = '\uFEFF前 [中文](<./目标> \'标)题\') 后' + suffix;
+  const h = await bootFormatRegression(raw);
+  h.select("p a", 1, 1);
+  const caret = raw.indexOf("文");
+  expect(h.state()).toMatchObject({
+    selectionAnchor: caret, selectionHead: caret,
+    availableCommands: expect.arrayContaining(["removeLink"]),
+  });
+  h.format(via, "removeLink", "k", false, true);
+  const removed = "\uFEFF前 中文 后" + suffix;
+  expect(h.snapshot()).toMatchObject({ type: "snapshotReady", text: removed, revision: 1 });
+  expect(h.state()).toMatchObject({
+    selectionAnchor: caret - 1, selectionHead: caret - 1, canUndo: true,
+    availableCommands: expect.not.arrayContaining(["removeLink"]),
+  });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: raw, revision: 2 });
+  expect(h.state()).toMatchObject({ selectionAnchor: caret, selectionHead: caret, canUndo: false, canRedo: true });
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ text: removed, revision: 3 });
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 一次移除有向选区所覆盖的多个链接", async via => {
+  const raw = "前 [甲**乙**](./同)[丙丁](./同 '说明') 尾\r\n\r\n保持  \n";
+  const expected = "前 甲**乙**丙丁 尾\r\n\r\n保持  \n";
+  const h = await bootFormatRegression(raw);
+  h.select("p a[title='说明']", 1, 1, "p > a:first-of-type");
+  const before = { selectionAnchor: raw.indexOf("丁"), selectionHead: raw.indexOf("乙") };
+  const after = { selectionAnchor: expected.indexOf("丁"), selectionHead: expected.indexOf("乙") };
+  expect(h.state()).toMatchObject(before);
+  h.format(via, "removeLink", "k", false, true);
+  expect(h.snapshot()).toMatchObject({ text: expected, revision: 1 });
+  expect(h.state()).toMatchObject(after);
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: raw, revision: 2 });
+  expect(h.state()).toMatchObject({ ...before, canUndo: false, canRedo: true });
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ text: expected, revision: 3 });
+  expect(h.state()).toMatchObject(after);
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 清除待输入链接而不改原文或增加撤销历史", async via => {
+  const h = await bootFormatRegression("正文\r\n");
+  h.select("p", 1, 1);
+  h.execute("insertLink");
+  const form = h.linkEditor()!;
+  form.querySelector<HTMLInputElement>(".link-editor-href")!.value = "./pending";
+  form.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
+  expect(h.state()).toMatchObject({
+    availableCommands: expect.arrayContaining(["removeLink"]), revision: 0, canUndo: false,
+  });
+  h.format(via, "removeLink", "k", false, true);
+  expect(h.state()).toMatchObject({
+    availableCommands: expect.not.arrayContaining(["removeLink"]), revision: 0, canUndo: false,
+  });
+  expect(h.snapshot()).toMatchObject({ text: "正文\r\n", revision: 0 });
+  await h.replaceSelectedText("中");
+  expect(h.snapshot()).toMatchObject({ text: "正中文\r\n", revision: 1 });
+});
+
+it.each(["菜单桥接", "快捷键"])("%s 拒绝剥离后会影响正文语义的链接", async via => {
+  const raw = "[# 中文](./目标)\r\n";
+  const h = await bootFormatRegression(raw);
+  h.select("p a", 2, 2);
+  expect(h.state().availableCommands).not.toContain("removeLink");
+  const result = h.format(via, "removeLink", "k", false, true);
+  if (via === "菜单桥接") expect(result).toMatchObject({ type: "editorError", code: "command_rejected" });
+  expect(h.snapshot()).toMatchObject({ text: raw, revision: 0 });
+  expect(h.state()).toMatchObject({ canUndo: false, unresolved: false, saveEligible: true });
+});
 
 it("长文换到含链接和标记的段落后重新验证格式", async () => {
   const prefix = "中文正文\r\n\r\n".repeat(180);

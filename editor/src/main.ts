@@ -608,7 +608,8 @@ function editorCommandState(verification?: CommandVerification) {
     selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
     sourceLinkBinding,
   } : sourceLinkBinding ? { sourceLinkBinding }
-    : availableCommands.includes("insertClipboardImage") || availableCommands.includes("insertClipboardLink")
+    : availableCommands.includes("insertClipboardImage") || availableCommands.includes("insertClipboardLink") ||
+      availableCommands.includes("removeLink")
       ? runtime?.directedSelection : undefined;
   return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
 }
@@ -744,6 +745,7 @@ function performEditorAction(command: EditorCommand): boolean {
       // In the native app, only a bound menu/shortcut request may open this panel.
       return !window.webkit?.messageHandlers?.darterTableInsertion && runtime!.requestTableInsertion();
     case "insertLink":
+    case "removeLink":
     case "insertCodeBlock": return runtime!.applyVisualInsertion(command);
     case "find": searchPanel.open(); return true;
     case "showReplace": searchPanel.open("replace"); return true;
@@ -1281,6 +1283,8 @@ window.darter = {
               runtime = createEditorRuntime(editorHost, command.text, recordRuntimeChange, {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
                 allowsBlockMathEditing: () => documentEditingAllowed,
+                allowsLinkRemoval: () => !!runtime && documentEditingAllowed &&
+                  !editorCommandsBlocked(runtime) && !auxiliaryFocus(runtime),
                 onLinkRequest: (binding, clipboard) => {
                   const owner = runtime;
                   if (owner) openLinkEditor(owner, binding.attrs,
