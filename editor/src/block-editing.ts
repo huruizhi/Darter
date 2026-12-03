@@ -27,8 +27,8 @@ import {
   splitListItem,
   wrapInList,
 } from "prosemirror-schema-list";
-import { Plugin, TextSelection, type Transaction, type Command } from "prosemirror-state";
-import type { Node as PMNode } from "prosemirror-model";
+import { Plugin, TextSelection, type Selection, type Transaction, type Command } from "prosemirror-state";
+import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { withFormatProof, type FormatProof } from "./format-proof";
 import { inkoraSchema } from "./schema";
@@ -99,6 +99,60 @@ export const wrapOrderedList: Command = wrapInList(inkoraSchema.nodes.ordered_li
   delimiter: ".",
   tight: true,
 });
+
+export function listItemDepth(position: ResolvedPos): number {
+  for (let depth = position.depth; depth > 0; depth--) {
+    if (position.node(depth).type === inkoraSchema.nodes.list_item) return depth;
+  }
+  return 0;
+}
+
+export function selectedListItemDepth({ $from, $to }: Selection): number {
+  const depth = listItemDepth($from);
+  return depth && depth === listItemDepth($to) && $from.before(depth) === $to.before(depth) ? depth : 0;
+}
+
+export const toggleTaskList: Command = (state, dispatch, view) => {
+  const { $from, $to } = state.selection;
+  const depth = selectedListItemDepth(state.selection);
+  if (depth) {
+    const pos = $from.before(depth);
+    dispatch?.(state.tr.setNodeAttribute(pos, "task", !$from.node(depth).attrs.task)
+      .setNodeAttribute(pos, "checked", false).setNodeAttribute(pos, "stateChar", " ")
+      .setMeta("inkoraFormatTaskList", true));
+    return true;
+  }
+  if (!$from.sameParent($to) || $from.parent.type !== inkoraSchema.nodes.paragraph) return false;
+  return wrapBulletList(state, dispatch && (tr => {
+    const position = tr.selection.$from;
+    const depth = listItemDepth(position);
+    tr.setNodeAttribute(position.before(depth), "task", true);
+    const isDefaultBulletList = (node: PMNode | null) =>
+      node?.type === inkoraSchema.nodes.bullet_list && node.attrs.bullet === "-";
+    const from = position.before(depth - 1);
+    const to = position.after(depth - 1);
+    // CommonMark merges adjacent lists with the same marker across blank lines.
+    if (isDefaultBulletList(tr.doc.resolve(to).nodeAfter)) tr.join(to);
+    if (isDefaultBulletList(tr.doc.resolve(from).nodeBefore)) tr.join(from);
+    dispatch(tr.setMeta("inkoraFormatTaskList", true));
+  }), view);
+};
+
+const sinkItem = sinkListItem(inkoraSchema.nodes.list_item);
+const liftItem = liftListItem(inkoraSchema.nodes.list_item);
+
+function changeListIndent(direction: 'indent' | 'outdent', command: Command): Command {
+  return (state, dispatch, view) => {
+    const { $from } = state.selection;
+    const depth = selectedListItemDepth(state.selection);
+    if (!depth) return false;
+    if (direction === 'outdent' && (depth < 3 || $from.node(depth - 2).type !== inkoraSchema.nodes.list_item)) return false;
+    return command(state, dispatch && (tr => dispatch(tr.setMeta('inkoraFormatListIndent', direction))), view);
+  };
+}
+
+export const indentListItem = changeListIndent('indent', sinkItem);
+export const outdentListItem = changeListIndent('outdent', liftItem);
 
 export const insertHorizontalRule: Command = (state, dispatch) => {
   const rule = inkoraSchema.nodes.horizontal_rule.create();
@@ -243,9 +297,9 @@ export const blockKeyBindings: Record<string, Command> = {
   Backspace: chainCommands(deleteSelection, headingBoundaryBackspace, emptyParagraphCommands.Backspace, listBoundaryBackspace, joinBackward, selectNodeBackward),
   Tab: chainCommands(
     insertTabInCode,
-    sinkListItem(inkoraSchema.nodes.list_item),
+    sinkItem,
   ),
-  "Shift-Tab": liftListItem(inkoraSchema.nodes.list_item),
+  "Shift-Tab": liftItem,
   ...blockFormatBindings,
   "Mod-Alt-c": insertCodeBlock,
 };

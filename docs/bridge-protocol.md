@@ -159,6 +159,8 @@ Web 首先在隔离会话生成表格原文候选，再通过主框架的 `darte
 
 「格式」菜单展开时发送可选的 `verifyFormats: true`，为当前文档和有向选区验证格式项。普通查询和能力广播只携带当前编辑状态已有的格式证明。选区、原文或焦点使证明失效时，相关格式项禁用到下一次核验。执行格式动作时普通查询仍提供文档、修订和有向选区，Web 仅验证实际请求的格式操作。
 
+`formatTaskList`、`formatIndentList` 和 `formatOutdentList` 仅用于可写的可视正文。菜单与快捷键沿用同一执行入口，Native 重新验证点击或按键时的文档、修订和有向选区，Web 再核对焦点、组合输入状态和实际选区。可选的 `state.taskListActive` 为 `true` 时表示当前有向选区位于同一任务项中，供「任务列表」显示勾选。
+
 ### 图片命令
 
 `applyImageImport` 携带 document/revision、`documentEpoch`、asset UUID、已确定 URI、alt、可空 title、导入意图采样的 `selectionAnchor/selectionHead` 与单个 `darter-asset://resource/<uuid>` capability。selection 使用当前原文的 directed offsets；执行时 selection、document、revision 或 epoch 任一不匹配都拒绝，不迁移到当前光标。成功是一次正文/history/revision 事务；composition、源码 dirty draft、过期 revision 或无法证明 owner 时拒绝。

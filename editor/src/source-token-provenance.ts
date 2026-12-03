@@ -81,6 +81,7 @@ type ContainerBlockState = {
   bMarks: number[];
   eMarks: number[];
   tShift: number[];
+  sCount: number[];
   bsCount: number[];
   blkIndent: number;
 };
@@ -91,10 +92,11 @@ type ContainerBlockRuler = {
 };
 
 export type AcceptedTableRow = { column: number; content: string };
+export type AcceptedListMarker = { column: number; indent: number; bodyIndent: number };
 
 export function installContainerProvenance(markdown: MarkdownIt): void {
   const containerRuler = markdown.block.ruler as unknown as ContainerBlockRuler;
-  for (const name of ['paragraph', 'fence', 'code', 'lheading', 'heading', 'table']) {
+  for (const name of ['paragraph', 'fence', 'code', 'lheading', 'heading', 'table', 'list']) {
     const entry = containerRuler.__rules__?.find(rule => rule.name === name);
     if (!entry) throw Error(`markdown-it ${name} block rule unavailable`);
     const original = entry.fn;
@@ -105,6 +107,26 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
       const before = state.tokens.length;
       const accepted = original(state, start, end, silent);
       if (!accepted || silent) return accepted;
+      if (name === 'list') {
+        const list = state.tokens[before];
+        for (const item of state.tokens.slice(before + 1)) {
+          if (item.type !== 'list_item_open' || !item.map || item.level !== list.level + 1) continue;
+          const line = item.map[0];
+          const marker = state.bMarks[line] + state.tShift[line];
+          const markerSize = item.info.length + item.markup.length;
+          const indent = state.sCount[line];
+          let content = indent + markerSize;
+          const padding = /^[\t ]*/.exec(state.src.slice(marker + markerSize, state.eMarks[line]))![0];
+          for (const char of padding) content += char === '\t' ? 4 - (content + state.bsCount[line]) % 4 : 1;
+          const width = content - indent - markerSize;
+          const blank = marker + markerSize + padding.length === state.eMarks[line];
+          item.meta = { ...item.meta, inkoraListMarker: {
+            column: marker - (state.src.lastIndexOf('\n', marker - 1) + 1),
+            indent, bodyIndent: indent + markerSize + (blank || width > 4 ? 1 : width),
+          } satisfies AcceptedListMarker };
+        }
+        return accepted;
+      }
       if (name === 'table') {
         const opener = state.tokens[before];
         if (opener?.type !== 'table_open' || !opener.map) return accepted;

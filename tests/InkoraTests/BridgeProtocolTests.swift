@@ -35,6 +35,29 @@ final class BridgeProtocolTests: XCTestCase {
     )
   }
 
+  func testListFormatCommandsAndCheckedStateRoundTrip() throws {
+    let commands: [BridgeEditorCommand] = [.formatTaskList, .formatIndentList, .formatOutdentList]
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    for command in commands {
+      let action = BridgeNativeCommand.execute(
+        requestID: command.rawValue, documentID: "doc", revision: 5, command: command,
+        selectionAnchor: 48, selectionHead: 42)
+      try action.validate()
+      XCTAssertEqual(
+        try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(action)), action)
+      XCTAssertThrowsError(
+        try BridgeNativeCommand.execute(
+          requestID: "unbound", documentID: "doc", revision: 5, command: command
+        ).validate())
+    }
+    let state = BridgeEditorState(
+      documentID: "doc", revision: 5, dirty: false, canUndo: false, canRedo: false,
+      selectionAnchor: 48, selectionHead: 42, availableCommands: commands,
+      viewMode: .visual, taskListActive: true)
+    XCTAssertEqual(try decoder.decode(BridgeEditorState.self, from: encoder.encode(state)), state)
+  }
+
   func testSourceLinkQueryAndSelectionGenerationRoundTrip() throws {
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()

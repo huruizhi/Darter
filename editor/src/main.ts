@@ -4,6 +4,7 @@ import {
   decodeNativeCommand,
   EditorProtocolSession,
   encodeEditorMessage,
+  isListFormatCommand,
   isVisualFormatCommand,
   isTableEditorCommand,
   recoveryActionFor,
@@ -461,7 +462,8 @@ function availableEditorCommands({
     if (documentEditingAllowed) commands.push("insertTable");
   }
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
-  commands.push(...current.availableVisualFormats(verifyFormats),
+  commands.push(...current.availableVisualFormats(verifyFormats).filter(command =>
+    documentEditingAllowed || !isListFormatCommand(command)),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote));
   if (documentEditingAllowed && commands.includes("insertLink")) commands.push("insertClipboardLink");
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
@@ -619,7 +621,9 @@ function editorCommandState(verification?: CommandVerification) {
     : availableCommands.includes("insertClipboardImage") || availableCommands.includes("insertClipboardLink") ||
       availableCommands.includes("removeLink")
       ? runtime?.directedSelection : undefined;
-  return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection };
+  const taskListActive = documentEditingAllowed && runtime && !editorCommandsBlocked(runtime) &&
+    !auxiliaryFocus(runtime) && runtime.taskListActive ? true : undefined;
+  return { commands: { availableCommands, readingWidth, viewMode }, sourceSelection, taskListActive };
 }
 
 type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" | "insertMermaid";
@@ -687,15 +691,15 @@ function openNativeTableInsertion(command: EditorCommandRequest): boolean {
 
 function publishCommandAvailability(): void {
   if (!app?.isConnected || !observesCommands || executingCommand || !activeDocumentID || activeRevision === undefined) return;
-  const { commands, sourceSelection } = editorCommandState();
-  const signature = JSON.stringify([activeDocumentID, activeRevision, commands, sourceSelection]);
+  const { commands, sourceSelection, taskListActive } = editorCommandState();
+  const signature = JSON.stringify([activeDocumentID, activeRevision, commands, sourceSelection, taskListActive]);
   if (signature === commandStateSignature) return;
   commandStateSignature = signature;
   const status = runtime?.status;
   const state: EditorState | undefined = sourceSelection && status ? {
     documentID: activeDocumentID, revision: activeRevision,
     dirty: status.dirty, canUndo: status.canUndo, canRedo: status.canRedo,
-    ...commands, ...sourceSelection,
+    ...commands, ...sourceSelection, taskListActive,
   } : undefined;
   postToNative({ protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "commandsChanged",
     documentID: activeDocumentID, revision: activeRevision, ...commands, state });
@@ -723,7 +727,8 @@ function performEditorAction(command: EditorCommand): boolean {
   }
   if (isVisualFormatCommand(command)) {
     const current = runtime;
-    return !!current && !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
+    return !!current && (documentEditingAllowed || !isListFormatCommand(command)) &&
+      !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
   if (command === "insertMathBlock" || command === "insertHorizontalRule" || command === "insertMermaid") {
@@ -1187,10 +1192,10 @@ function postToNative(
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const { commands, sourceSelection } = editorCommandState(verification);
+    const { commands, sourceSelection, taskListActive } = editorCommandState(verification);
     const tableCommandBinding = commands.availableCommands.some(requiresTableAuthorization) ? visualTableBinding() : undefined;
-    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding } };
-    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection]);
+    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding, taskListActive } };
+    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection, taskListActive]);
   }
   const serialized = encodeEditorMessage(message);
   const handler = window.webkit?.messageHandlers?.darter;

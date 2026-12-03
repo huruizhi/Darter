@@ -3,12 +3,17 @@ import { requiresTableAuthorization, TABLE_MENU_COMMANDS, type TableMenuCommand 
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
 export const TABLE_EDITOR_COMMANDS = Object.keys(TABLE_MENU_COMMANDS) as TableMenuCommand[];
 
+export const LIST_FORMAT_COMMANDS = ["formatTaskList", "formatIndentList", "formatOutdentList"] as const;
+
 export const VISUAL_FORMAT_COMMANDS = [
   "formatBold", "formatItalic", "formatStrike", "formatInlineCode", "formatParagraph",
   "formatHeading1", "formatHeading2", "formatHeading3", "formatHeading4", "formatHeading5", "formatHeading6",
-  "formatOrderedList", "formatBulletList", "formatQuote",
+  "formatOrderedList", "formatBulletList", ...LIST_FORMAT_COMMANDS, "formatQuote",
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
+export function isListFormatCommand(command: VisualFormatCommand): boolean {
+  return LIST_FORMAT_COMMANDS.some(listCommand => listCommand === command);
+}
 const VISUAL_INSERTION_COMMANDS = [
   "insertLink", "removeLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
 ] as const;
@@ -60,6 +65,7 @@ export interface EditorState {
   availableCommands?: EditorCommand[];
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
+  taskListActive?: boolean;
   sourceDraftBinding?: SourceDraftCommandBinding;
   sourceLinkBinding?: SourceDraftCommandBinding;
   tableCommandBinding?: string;

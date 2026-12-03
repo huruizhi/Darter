@@ -78,14 +78,15 @@ export function listGapProjection(raw: string, parsed: ReturnType<typeof parse>,
   return null;
 }
 
-/** Tight/loose spacing is parser-derived; every other node and mark must agree. */
-export function sameListContent(left: PMNode, right: PMNode): boolean {
+/** List spacing is parser-derived. Indentation may also retain the raw markers in a moved list. */
+export function sameListContent(left: PMNode, right: PMNode, options?: { useSourceMarkers: true }): boolean {
   if (left.eq(right)) return true;
   if (left.type !== right.type || left.isText || right.isText || left.childCount !== right.childCount) return false;
   const markup = ['bullet_list', 'ordered_list'].includes(left.type.name)
-    ? left.type.create({ ...left.attrs, tight: right.attrs.tight }, left.content, left.marks).sameMarkup(right)
+    ? left.type.create(options?.useSourceMarkers ? right.attrs : { ...left.attrs, tight: right.attrs.tight },
+      left.content, left.marks).sameMarkup(right)
     : left.sameMarkup(right);
   if (!markup) return false;
-  for (let index = 0; index < left.childCount; index++) if (!sameListContent(left.child(index), right.child(index))) return false;
+  for (let index = 0; index < left.childCount; index++) if (!sameListContent(left.child(index), right.child(index), options)) return false;
   return true;
 }

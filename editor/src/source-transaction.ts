@@ -7,6 +7,8 @@ import MarkdownIt from 'markdown-it';
 import { parse } from './source-document';
 import { buildSourceLedger, sourceToVisual, visualToSource, type SourceLedger } from './source-ledger';
 import { listGapProjection, sameListContent } from './list-gap-projection';
+import { listItemDepth } from './block-editing';
+import { lineTable, type AcceptedListMarker } from './source-token-provenance';
 
 import { applyNativePatches, eolForLine, RejectedNativeEdit, type NativeRange, type NativePatch, type NativePlan, type LegacyNativePlan, type NativeAnchor, type SourcePosition } from './native-source-edit';
 export { applyNativePatches } from './native-source-edit';
@@ -1106,6 +1108,122 @@ function taskTogglePlan(
   return { patches, candidate, kind: 'task-toggle' };
 }
 
+function listSourceItems(source: string, state: EditorState, parseCandidate: typeof parse) {
+  const parsed = parseCandidate(source);
+  const positions: number[] = [];
+  parsed.doc.descendants((node, pos) => { if (node.type.name === 'list_item') positions.push(pos); });
+  const tokens = parsed.tokenEvidence.tokens.filter(token => token.type === 'list_item_open');
+  if (!parsed.doc.eq(state.doc) || positions.length !== tokens.length) throw Error('列表项缺少原文位置依据');
+  const lines = lineTable(source);
+  return (pos: number) => {
+    const token = tokens[positions.indexOf(pos)];
+    const marker = token?.meta?.inkoraListMarker as AcceptedListMarker | undefined;
+    if (!token?.map || !marker) throw Error('列表项缺少原文标记');
+    const owned = lines.slice(token.map[0], token.map[1]);
+    const start = owned[0].start + marker.column + (owned[0].start === 0 && source.startsWith('\uFEFF') ? 1 : 0);
+    return { token, marker, start, lines: owned };
+  };
+}
+
+function taskListFormatPlan(
+  source: string, state: EditorState, tr: Transaction, position: SourcePosition, parseCandidate: typeof parse,
+): NativePlan {
+  const $from = state.selection.$from;
+  const depth = listItemDepth($from);
+  const choices: NativePatch[] = [];
+  if (depth) {
+    const item = listSourceItems(source, state, parseCandidate)($from.before(depth));
+    const { contentEnd } = item.lines[0];
+    const tail = source.slice(item.start, contentEnd);
+    const prefix = /^(?:[-+*]|\d{1,9}[.)])[\t ]*/.exec(tail);
+    if (!prefix) throw Error('任务列表项缺少原文标记');
+    const start = item.start + prefix[0].length;
+    if ($from.node(depth).attrs.task) {
+      const checkbox = /^\[[ xX]\]([\t ]+|$)/.exec(source.slice(start, contentEnd));
+      if (!checkbox) throw Error('任务复选框缺少原文标记');
+      const padding = checkbox[1].length;
+      const body = start + checkbox[0].length;
+      if (body === contentEnd) {
+        choices.push({ from: start, to: body - padding, insert: '' });
+      } else {
+        // Keep existing padding wherever the ordinary list still parses as
+        // the same item. At most three extra spaces can survive the marker.
+        for (let keep = Math.min(3, padding - 1); keep >= 0; keep--) {
+          choices.push({ from: start, to: body - keep, insert: '' });
+        }
+      }
+    } else {
+      choices.push({ from: start, to: start, insert: `${prefix[0].endsWith(item.token.markup) ? ' ' : ''}[ ] ` });
+    }
+  } else {
+    const body = position($from.start(), 'from');
+    const lineStart = source.lastIndexOf('\n', body - 1) + 1;
+    const prefix = /^(?:\uFEFF)?(?: {0,3}>[\t ]?)* {0,3}/.exec(source.slice(lineStart))![0];
+    const start = lineStart + prefix.length;
+    choices.push({ from: start, to: start, insert: '- [ ] ' });
+  }
+  for (const patch of choices) {
+    const patches = [patch];
+    const candidate = applyNativePatches(source, patches);
+    const parsed = parseCandidate(candidate);
+    if (!parsed.issues.length && (depth ? parsed.doc.eq(tr.doc) : sameListContent(parsed.doc, tr.doc))) {
+      return { patches, candidate, kind: 'list-format' };
+    }
+  }
+  throw Error('任务列表补丁与当前投影不匹配');
+}
+
+function listIndentFormatPlan(
+  source: string, state: EditorState, tr: Transaction, direction: 'indent' | 'outdent', parseCandidate: typeof parse,
+): NativePlan {
+  const $from = state.selection.$from;
+  const depth = listItemDepth($from);
+  const pos = $from.before(depth);
+  const itemAt = listSourceItems(source, state, parseCandidate);
+  const item = itemAt(pos);
+  const parent = direction === 'indent'
+    ? itemAt(pos - $from.node(depth - 1).child($from.index(depth - 1) - 1).nodeSize)
+    : itemAt($from.before(depth - 2));
+  const delta = (direction === 'indent' ? parent.marker.bodyIndent : parent.marker.indent) - item.marker.indent;
+  if (direction === 'indent' ? delta <= 0 : delta >= 0) throw Error('当前列表项没有可证明的缩进边界');
+
+  let quoteDepth = 0;
+  for (let ancestor = 1; ancestor < depth; ancestor++) {
+    if ($from.node(ancestor).type.name === 'blockquote') quoteDepth++;
+  }
+  const quotePrefix = new RegExp(`^(?:\\uFEFF)?(?:[\\t ]*>[\\t ]?){${quoteDepth}}`);
+  const patches = item.lines.flatMap(line => {
+    const prefix = quotePrefix.exec(line.text);
+    if (!prefix || !/[^\t ]/.test(line.text.slice(prefix[0].length))) return [];
+    const from = line.start + prefix[0].length;
+    if (delta > 0) return [{ from, to: from, insert: ' '.repeat(delta) }];
+    const to = from - delta;
+    return /^ +$/.test(source.slice(from, to)) ? [{ from, to, insert: '' }] : [];
+  });
+  const first = patches[0];
+  if (!first || first.from > item.start) throw Error('列表项缺少可证明的缩进前缀');
+  const candidates = [patches];
+  if (patches.length > 1) {
+    if (delta > 0) candidates.unshift([first]);
+    else candidates.push([first]);
+  }
+  if (delta > 0 && item.token.info && Number(item.token.info) !== 1) {
+    // A non-1 ordered marker cannot interrupt its new parent's paragraph.
+    const prefix = source.slice(item.lines[0].start, first.from);
+    const eol = eolForLine(source, first.from);
+    candidates.push([{ ...first, insert: eol + prefix + first.insert }, ...patches.slice(1)]);
+  }
+  for (const candidatePatches of candidates) {
+    const candidate = applyNativePatches(source, candidatePatches);
+    const parsed = parseCandidate(candidate);
+    if (!parsed.issues.length && sameListContent(parsed.doc, tr.doc, { useSourceMarkers: true }) &&
+        buildSourceLedger(candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence).ok) {
+      return { patches: candidatePatches, candidate, kind: 'list-format' };
+    }
+  }
+  throw Error('列表缩进补丁与当前投影不匹配');
+}
+
 function insertTablePlan(
   source: string,
   state: EditorState,
@@ -1255,6 +1373,9 @@ export function planNativeTransaction(
   // Table alignment can update several cell attributes in one atomic edit.
   const table = tableCommandPlan(source, state, tr, ranges, fallbackEol, parseCandidate);
   if (table) return table;
+  if (tr.getMeta('inkoraFormatTaskList') === true) return taskListFormatPlan(source, state, tr, position, parseCandidate);
+  const listIndent = tr.getMeta('inkoraFormatListIndent');
+  if (listIndent === 'indent' || listIndent === 'outdent') return listIndentFormatPlan(source, state, tr, listIndent, parseCandidate);
 
   const supplemental = tr.steps.slice(1).map(step => step.toJSON() as Record<string, any>);
   if (supplemental.some(step => step.stepType !== 'addMark' && step.stepType !== 'removeMark' && !(step.stepType === 'replace' && step.structure))) {

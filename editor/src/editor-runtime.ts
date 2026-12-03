@@ -4,8 +4,11 @@ import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
-import { TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
-import { insertCodeBlock, setHeading, setParagraph, wrapBlockquote, wrapBulletList, wrapOrderedList } from "./block-editing";
+import { isListFormatCommand, TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import {
+  indentListItem, insertCodeBlock, outdentListItem, selectedListItemDepth,
+  setHeading, setParagraph, toggleTaskList, wrapBlockquote, wrapBulletList, wrapOrderedList,
+} from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
   sameHeading,
@@ -79,6 +82,9 @@ const visualFormats: Record<VisualFormatCommand, Command> = {
   formatHeading6: setHeading(6),
   formatOrderedList: wrapOrderedList,
   formatBulletList: wrapBulletList,
+  formatTaskList: toggleTaskList,
+  formatIndentList: indentListItem,
+  formatOutdentList: outdentListItem,
   formatQuote: wrapBlockquote,
 };
 
@@ -186,6 +192,7 @@ export interface EditorRuntime {
   insertTable(size?: TableSize): boolean;
   requestTableInsertion(confirmInsertion?: ConfirmTableInsertion): boolean;
   availableVisualFormats(verifySource?: boolean): VisualFormatCommand[];
+  readonly taskListActive?: boolean;
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
     verifyFootnote: boolean): VisualInsertionCommand[];
@@ -1031,15 +1038,18 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { state } = view;
     if (this.provenFormats?.state === state) return this.provenFormats.commands;
     if (!verifySource) return [];
+    let exactSelection: boolean | undefined;
+    const proveListFormat: FormatProof = transaction =>
+      (exactSelection ??= this.session.hasExactVisualSelection()) && this.proveFormat(transaction);
     const commands = VISUAL_FORMAT_COMMANDS.filter(command =>
-      withFormatProof(visualFormats[command], this.proveFormat)(state, undefined, view));
+      withFormatProof(visualFormats[command], isListFormatCommand(command) ? proveListFormat : this.proveFormat)(state, undefined, view));
     this.provenFormats = { state, commands };
     return commands;
   }
 
   applyVisualFormat(command: VisualFormatCommand): boolean {
     const view = this.focusedVisualView;
-    if (!view) return false;
+    if (!view || (isListFormatCommand(command) && !this.session.hasExactVisualSelection())) return false;
     const before = view.state;
     return withFormatProof(visualFormats[command], this.proveFormat)(before, view.dispatch, view) &&
       view.state !== before;
@@ -1071,6 +1081,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     }
     this.linkRemovalProof = { state, version, selection, apply };
     return apply;
+  }
+
+  get taskListActive(): boolean {
+    const selection = this.focusedVisualView?.state.selection;
+    if (!selection) return false;
+    const depth = selectedListItemDepth(selection);
+    return depth > 0 && selection.$from.node(depth).attrs.task === true && this.session.hasExactVisualSelection();
   }
 
   private provenMathInsertion?: {
