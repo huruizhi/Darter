@@ -173,6 +173,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterFootnoteCommand")
     configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterHeadingStep")
+    configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardImage")
     let sidebarBridge = SidebarWorkspaceBridge(
       current: { [weak self] in
@@ -225,7 +227,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       self.performEditorCommand(command, sourceShortcut: true)
       return true
     }
-    webView.listFormatShortcut = { [weak self] command in
+    webView.visualBoundFormatShortcut = { [weak self] command in
       guard let self, self.ownsEditorCommandFocus, self.editorState?.viewMode == .visual else {
         return false
       }
@@ -569,13 +571,15 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     {
       return false
     }
+    if command.isHeadingStep, webView?.inputContext?.client.hasMarkedText() == true { return false }
     if command.requiresEditorCommandFocus || sourceShortcut || command == .insertTable,
       !ownsEditorCommandFocus
     {
       return false
     }
     if command.requiresWritableInsertion || command.isTableOperation || sourceShortcut
-      || command == .insertClipboardLink || command == .insertTable || command.isListFormat,
+      || command == .insertClipboardLink || command == .insertTable || command.isListFormat
+      || command.isHeadingStep,
       !hasWritableDocument
     {
       return false
@@ -731,27 +735,27 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if sourceShortcut, shortcutOrigin?.sourceShortcutBinding == nil { return }
     let windowGeneration = editorCommandWindowGeneration
     let insertsTable = command == .insertTable
-    let visualListFormat = command.isListFormat && !sourceBlockFormat
+    let visualBoundFormat = (command.isListFormat || command.isHeadingStep) && !sourceBlockFormat
     let originFileURL = insertsTable || insertsInlineMath ? document?.fileURL : nil
     let needsCommitAuthorization =
-      command.requiresTableAuthorization || command == .insertFootnote || visualListFormat
+      command.requiresTableAuthorization || command == .insertFootnote || visualBoundFormat
       || sourceBlockFormat
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
     let guardsInlineWritePermission = removesLink || sourceInline || clearsInline
     let guardsWindow =
       command.isTableOperation || sourceDraftCommand || command == .insertFootnote || clipboardLink
-      || insertsTable || insertsInlineMath || removesLink || clearsInline || visualListFormat
+      || insertsTable || insertsInlineMath || removesLink || clearsInline || visualBoundFormat
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableInsertion
       || (sourceDraftCommand && !sourceShortcut) || clipboardLink
-      || ((removesLink || clearsInline) && !sourceShortcut) || visualListFormat
+      || ((removesLink || clearsInline) && !sourceShortcut) || visualBoundFormat
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
     let hadMenuWindow = menuWindow != nil
     if bindsMenuOrigin {
       guard
-        visualListFormat
+        visualBoundFormat
           ? menuOrigin?.viewMode == .visual && document?.canEditOriginalNow() == true
           : canPerformEditorCommand(command),
         menuOrigin?.selectionAnchor != nil, menuOrigin?.selectionHead != nil
@@ -761,7 +765,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState(
-      verifyFormats: visualListFormat || clearsInline || sourceBlockFormat
+      verifyFormats: visualBoundFormat || clearsInline || sourceBlockFormat
         || (sourceInline && !removesLink),
       verifyTables: command.isTableOperation, verifyInlineMath: insertsInlineMath,
       verifyMathBlock: command == .insertMathBlock,
@@ -774,7 +778,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
-        command.isVisualFormat && !visualListFormat && !clearsInline && !sourceBlockFormat
+        command.isVisualFormat && !visualBoundFormat && !clearsInline && !sourceBlockFormat
           && !sourceInline
           ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
           : state.availableCommands?.contains(command) == true
@@ -811,7 +815,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             state.sourceDraftBinding == origin.sourceDraftBinding
           else { return }
         }
-        if visualListFormat, state.viewMode != .visual { return }
+        if visualBoundFormat, state.viewMode != .visual { return }
       }
       if command == .insertLink || clipboardLink || command == .insertCodeBlock
         || command == .insertTable || command.isSourceInlineFormat || command.isSourceBlockFormat
@@ -852,13 +856,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             {
               return false
             }
-            if visualListFormat || insertsInlineMath || sourceInline || sourceBlockFormat
+            if visualBoundFormat || insertsInlineMath || sourceInline || sourceBlockFormat
               || clearsInline,
               self.document?.canEditOriginalNow() != true
             {
               return false
             }
-            if sourceInline || sourceBlockFormat || clearsInline,
+            if sourceInline || sourceBlockFormat || clearsInline || command.isHeadingStep,
               self.webView?.inputContext?.client.hasMarkedText() == true
             {
               return false
@@ -2141,7 +2145,7 @@ final class InkoraWebView: WKWebView {
   var imageFileHandler: ((URL) -> Void)?
   var bitmapPNGHandler: ((Data) -> Void)?
   var sourceShortcut: ((BridgeEditorCommand) -> Bool)?
-  var listFormatShortcut: ((BridgeEditorCommand) -> Bool)?
+  var visualBoundFormatShortcut: ((BridgeEditorCommand) -> Bool)?
   var pastePayloadProvider: @MainActor () -> InkoraPastePayload =
     InkoraWebView.systemPastePayload
 
@@ -2194,16 +2198,19 @@ final class InkoraWebView: WKWebView {
       return true
     }
     let blockShortcuts =
-      EditorCommandMenus.textStyleShortcuts + EditorCommandMenus.containerFormatShortcuts
+      EditorCommandMenus.textStyleShortcuts + EditorCommandMenus.headingStepShortcuts
+      + EditorCommandMenus.containerFormatShortcuts
     if let shortcut = blockShortcuts.first(where: {
       $0.3 == modifiers && ($0.2 == key || (modifiers.contains(.shift) && $0.2 == event.characters))
     }), sourceShortcut?(shortcut.1) == true {
       return true
     }
-    if let shortcut = EditorCommandMenus.listFormatShortcuts.first(where: {
+    let visualBoundShortcuts =
+      EditorCommandMenus.listFormatShortcuts + EditorCommandMenus.headingStepShortcuts
+    if let shortcut = visualBoundShortcuts.first(where: {
       $0.2 == key && $0.3 == modifiers
     }),
-      listFormatShortcut?(shortcut.1) == true
+      visualBoundFormatShortcut?(shortcut.1) == true
     {
       return true
     }

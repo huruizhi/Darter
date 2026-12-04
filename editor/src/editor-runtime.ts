@@ -8,7 +8,7 @@ import { isListFormatCommand, SOURCE_BLOCK_FORMAT_COMMANDS, TABLE_EDITOR_COMMAND
   type SourceBlockFormatCommand, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
 import {
   indentListItem, insertCodeBlock, outdentListItem, selectedListItemDepth,
-  setHeading, setParagraph, toggleTaskList, wrapBlockquote, wrapBulletList, wrapOrderedList,
+  setHeading, setParagraph, stepHeading, toggleTaskList, wrapBlockquote, wrapBulletList, wrapOrderedList,
 } from "./block-editing";
 import { analyzeDocument, type DocumentAnalysis } from "./document-analysis";
 import {
@@ -85,6 +85,8 @@ const visualFormats: Record<Exclude<VisualFormatCommand, "formatClearInline">, C
   formatHeading4: setHeading(4),
   formatHeading5: setHeading(5),
   formatHeading6: setHeading(6),
+  formatIncreaseHeading: stepHeading("formatIncreaseHeading"),
+  formatDecreaseHeading: stepHeading("formatDecreaseHeading"),
   formatOrderedList: wrapOrderedList,
   formatBulletList: wrapBulletList,
   formatTaskList: toggleTaskList,
@@ -170,7 +172,7 @@ export type RuntimeSearchResult = SourceSearchResult & {
 };
 
 export interface EditorRuntime {
-  analyzeDocument(revision: number): DocumentAnalysis;
+  analyzeDocument(revision: number, raw?: string): DocumentAnalysis;
   readonly status: EditorRuntimeStatus;
   readonly directedSelection: { selectionAnchor: number; selectionHead: number };
   queryDirectedSelection?(): { selectionAnchor: number | undefined; selectionHead: number | undefined };
@@ -179,6 +181,7 @@ export interface EditorRuntime {
   readonly sourceReplacement: boolean;
   readonly sourceCompositionSettling: boolean;
   readonly searchText: string;
+  readonly outlineText: string;
   getText(): string;
   search(query: string, revision: number, options?: SearchOptions): RuntimeSearchResult;
   navigateVisualSearch(raw: string, result: SourceSearchResult, request: VisualSearchNavigation): SourceNavigationResult<VisualSearchLocation>;
@@ -628,8 +631,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     };
   }
 
-  analyzeDocument(revision: number): DocumentAnalysis {
-    const raw = this.getText();
+  analyzeDocument(revision: number, raw = this.getText()): DocumentAnalysis {
     const accepted = this.session.captureProtectedRanges(raw);
     return analyzeDocument({ raw, revision }, { excludedRanges: accepted.ranges });
   }
@@ -639,6 +641,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   get searchText(): string {
     return (this.mode === "source" ? this.session.draft?.raw : undefined) ?? this.session.currentRaw;
+  }
+
+  get outlineText(): string {
+    return this.sourcePreviewOpen ? this.searchText : this.getText();
   }
 
   captureImageOwnership(): CanonicalImageOwnership {
@@ -1606,12 +1612,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult {
     if (this.blockSourceOpen) return { ok: false, message: "请先处理当前块的源码草稿" };
     if (this.composing) return { ok: false, message: "请先完成中文输入，再定位标题" };
-    if (this.session.currentRaw !== raw) return { ok: false, message: "文档已变化，请等待大纲刷新" };
-    const analyzed = this.analyzeDocument(0).headings;
+    if (this.outlineText !== raw) return { ok: false, message: "文档已变化，请等待大纲刷新" };
+    const analyzed = this.analyzeDocument(0, raw).headings;
     if (!sameHeading(analyzed[target.index], target)) {
       return { ok: false, message: "大纲快照已过期，无法定位标题" };
     }
     if (this.mode === "source") {
+      if (raw !== this.searchText) return { ok: false, message: "源码草稿已变化，请先提交或取消草稿" };
       const offset = rawOffsetToTextareaOffset(raw, target.start);
       if (offset === undefined || !this.textArea) {
         return { ok: false, message: "标题原文范围无效，无法定位" };
@@ -2452,6 +2459,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   }
   getText(): string { return this.text; }
   get searchText(): string { return this.text; }
+  get outlineText(): string { return this.text; }
 
   search(query: string, revision: number, options: SearchOptions = {}): RuntimeSearchResult {
     return captureRuntimeSearchResult(

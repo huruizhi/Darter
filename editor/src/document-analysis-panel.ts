@@ -17,7 +17,8 @@ import type {
 
 export type AnalysisPanelState =
   | { kind: "empty"; message: string }
-  | { kind: "document"; documentID: string; revision: number; epoch: number; raw: string; analysis: DocumentAnalysis }
+  | { kind: "document"; documentID: string; revision: number; epoch: number; raw: string; analysis: DocumentAnalysis;
+      draftOutline?: { raw: string; analysis: DocumentAnalysis } }
   | { kind: "error"; message: string };
 
 export type SidebarView = "outline" | "files";
@@ -305,7 +306,7 @@ export class DocumentAnalysisPanel {
   }
 
   private renderOutline(state: Extract<AnalysisPanelState, { kind: "document" }>): HTMLElement {
-    const { analysis } = state;
+    const { raw, analysis } = state.draftOutline ?? state;
     const section = document.createElement("section");
     section.className = "analysis-panel-section";
     section.setAttribute("aria-label", "大纲");
@@ -342,7 +343,7 @@ export class DocumentAnalysisPanel {
           return;
         }
         const result = this.onNavigate(
-          { documentID: state.documentID, revision: state.revision, epoch: state.epoch, raw: state.raw },
+          { documentID: state.documentID, revision: state.revision, epoch: state.epoch, raw },
           { ...entry, index },
         );
         feedback.hidden = result.ok;

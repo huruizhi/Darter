@@ -1,4 +1,4 @@
-import { Fragment, Node as PMNode } from 'prosemirror-model';
+import { Fragment, Node as PMNode, Slice } from 'prosemirror-model';
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
 import { nextFootnoteLabel, normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
 import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
@@ -26,6 +26,9 @@ import { planBlockMathInsertion, type BlockMathSource } from "./block-math-sourc
 import { horizontalRuleCandidates } from "./horizontal-rule-source";
 import { DEFAULT_MERMAID_SOURCE } from "./mermaid-preview";
 import { planTableFormatting } from "./table-source-format";
+import { headingStepMeta } from "./block-editing";
+import { isHeadingStepCommand } from "./bridge";
+import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -2022,7 +2025,9 @@ export class SourceAuthoritySession {
     return true;
   }
 
-  private accept(raw: string, target: EditorState, patches: NativePatch[], before: Snapshot, reason: string, sourceCaret?: number, mapping?: Transaction['mapping'], compositionOwner?: CompositionHeadingOwner, sourceBoundary?: NativeAnchor, consumedPrefix = false, placement?: NativePlacement, keepListSelection = false): void {
+  private accept(raw: string, target: EditorState, patches: NativePatch[], before: Snapshot, reason: string, sourceCaret?: number, mapping?: Transaction['mapping'], compositionOwner?: CompositionHeadingOwner, sourceBoundary?: NativeAnchor, consumedPrefix = false, placement?: NativePlacement, selectionProof?: 'list' | RawSelection): void {
+    const keepListSelection = selectionProof === 'list';
+    const headingSelection = typeof selectionProof === 'object' ? selectionProof : undefined;
     const parsed = this.parseSource(raw);
     const needsAnchorReproof = mapping && this.projection.anchors.some(anchor =>
       patches.some(patch => patch.from < anchor.raw && anchor.raw < patch.to));
@@ -2116,7 +2121,7 @@ export class SourceAuthoritySession {
               !this.state.selection.eq(target.selection) || !this.hasExactVisualSelection()) {
             throw Error('列表格式修改后的有向选区无法准确映射');
           }
-        } else this.rawSelection = this.updateSelectionFromState(this.state);
+        } else if (!headingSelection) this.rawSelection = this.updateSelectionFromState(this.state);
       } catch (error) {
         if (sourceCaret === undefined) throw error;
         this.rawSelection = { anchor: sourceCaret, head: sourceCaret, affinity: 'right' };
@@ -2128,7 +2133,11 @@ export class SourceAuthoritySession {
       this.state = target;
       this.projection = { kind: 'anchored', compositionOwner, reason, anchors: dedupeAnchors(validatedAnchors), provenance: [reason, ...patches.map(patch => `${patch.from}..${patch.to} -> ${JSON.stringify(patch.insert)}`)] };
       this.projectionContext();
-      this.rawSelection = this.updateSelectionFromState(this.state);
+      if (!headingSelection) this.rawSelection = this.updateSelectionFromState(this.state);
+    }
+    if (headingSelection && (!this.setRawSelection(headingSelection.anchor, headingSelection.head, headingSelection.affinity) ||
+        !this.state.selection.eq(target.selection) || !this.hasExactVisualSelection())) {
+      throw Error('标题升降后的有向选区无法准确映射');
     }
     if (!this.compositionGroup) { this.past.push(before); this.future = []; }
     if (this.projection.compositionOwner) this.projection = { ...this.projection,
@@ -2381,7 +2390,36 @@ export class SourceAuthoritySession {
         tr = tr.removeMark(step.from, step.from + insert.length);
       }
       const context = this.projectionContext();
-      const plan = planNativeTransaction(this.currentRaw, this.state, context.ranges, tr,
+      const headingStep = tr.getMeta(headingStepMeta);
+      let heading: SourceBlockFormatPlan | undefined;
+      if (isHeadingStepCommand(headingStep) && this.saveEligible) {
+        const { anchor, head } = this.state.selection;
+        const mapped = visualToSource(context.ledger, anchor, head, { collapsedAffinity: before.rawSelection.affinity });
+        if (mapped.ok) {
+          const reverse = sourceToVisual(context.ledger, mapped.anchor, mapped.head, { collapsedAffinity: before.rawSelection.affinity });
+          if (reverse.ok && reverse.anchor === anchor && reverse.head === head) {
+            heading = sourceDraftBlockFormatTarget(this.currentRaw, mapped)?.plan(headingStep);
+          }
+        }
+      }
+      const headingDoc = heading && this.parseSource(heading.raw).doc;
+      const { $head } = tr.selection;
+      const leavesEmptyParagraph = headingStep === "formatDecreaseHeading" && tr.selection.empty &&
+        $head.parent.type === schema.nodes.paragraph && $head.parent.content.size === 0;
+      if (headingStep && (!headingDoc || !(headingDoc.eq(tr.doc) ||
+          leavesEmptyParagraph && headingDoc.eq(tr.doc.replace($head.before(), $head.after(), Slice.empty))))) {
+        throw Error('标题升降无法保持当前原文或有向选区');
+      }
+      const caret = heading && tr.selection.empty ? heading.selection.head : undefined;
+      const plan: NativePlan = heading ? {
+        candidate: heading.raw, patches: heading.patches, kind: 'heading-level',
+        ...(caret === undefined ? {} : {
+          resolvePlacement: (target: EditorState) => ({
+            sourceCaret: caret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: caret },
+          }),
+        }),
+      }
+        : planNativeTransaction(this.currentRaw, this.state, context.ranges, tr,
         (position, side = 'any') => {
           try {
             return this.mapVisualEndpoint(position, side);
@@ -2477,8 +2515,10 @@ export class SourceAuthoritySession {
         if (compositionId !== undefined) this.compactComposition();
         return true;
       }
+      const selectionProof = heading ? { ...heading.selection, affinity: before.rawSelection.affinity }
+        : plan.kind === 'list-format' ? 'list' : undefined;
       this.accept(plan.candidate, target, plan.patches, before, `PM ${plan.kind}`, sourceCaret, tr.mapping, compositionOwner,
-        plan.sourceBoundary, plan.kind === 'projection-sync', placement, plan.kind === 'list-format');
+        plan.sourceBoundary, plan.kind === 'projection-sync', placement, selectionProof);
       if (compositionId !== undefined) this.compactComposition();
       return true;
     } catch (error) {

@@ -395,6 +395,39 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testHeadingStepMenuShortcutsOnlyMatchWithOption() throws {
+    _ = NSApplication.shared
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let format = try XCTUnwrap(mainMenu.item(withTitle: "格式")?.submenu)
+    let recorder = EditorMenuShortcutRecorder()
+    for item in format.items where !item.isSeparatorItem {
+      item.target = recorder
+      item.action = #selector(EditorMenuShortcutRecorder.record(_:))
+    }
+    let shortcuts: [(String, String, UInt16, BridgeEditorCommand, BridgeEditorCommand)] = [
+      ("]", "‘", 30, .formatIncreaseHeading, .formatIndentList),
+      ("[", "“", 33, .formatDecreaseHeading, .formatOutdentList),
+    ]
+    for (key, optionCharacter, code, heading, list) in shortcuts {
+      for (command, characters, modifiers) in [
+        (heading, optionCharacter, NSEvent.ModifierFlags([.command, .option])),
+        (list, key, NSEvent.ModifierFlags.command),
+      ] {
+        let event = try XCTUnwrap(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        let previousCount = recorder.commands.count
+        XCTAssertTrue(format.performKeyEquivalent(with: event))
+        XCTAssertEqual(Array(recorder.commands.dropFirst(previousCount)), [command.rawValue])
+      }
+    }
+  }
+
+  @MainActor
   func testInsertMenuShortcutsDispatchOnce() throws {
     _ = NSApplication.shared
     let mainMenu = NSMenu()
@@ -10377,7 +10410,7 @@ final class EditorWebViewTests: XCTestCase {
       format.items.filter { !$0.isSeparatorItem }.map(\.title),
       [
         "粗体", "斜体", "删除线", "行内代码", "清除行内格式", "正文", "一级标题", "二级标题", "三级标题",
-        "四级标题", "五级标题", "六级标题", "有序列表", "无序列表", "任务列表",
+        "四级标题", "五级标题", "六级标题", "提升标题级别", "降低标题级别", "有序列表", "无序列表", "任务列表",
         "增加列表缩进", "减少列表缩进", "引用",
       ])
     let bold = try XCTUnwrap(format.item(withTitle: "粗体"))
@@ -10475,6 +10508,210 @@ final class EditorWebViewTests: XCTestCase {
     try reopened.read(from: url, ofType: type)
     XCTAssertEqual(try reopened.data(ofType: type), saved)
     reopened.close()
+  }
+
+  @MainActor
+  func testNativeHeadingStepsTraverseAndRestoreHistoryInThreeModes() async throws {
+    let raw = "__中文__ 正文  \r\n\n末段  \r\n"
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let format = try XCTUnwrap(menu.item(withTitle: "格式")?.submenu)
+    let increase = try XCTUnwrap(format.item(withTitle: "提升标题级别"))
+    let decrease = try XCTUnwrap(format.item(withTitle: "降低标题级别"))
+    let levelSixIndex = format.indexOfItem(withTitle: "六级标题")
+    XCTAssertEqual(
+      format.items.dropFirst(levelSixIndex + 1).prefix(2).map(\.title),
+      [
+        "提升标题级别", "降低标题级别",
+      ])
+    let shortcuts = try [(increase, "]", "‘", UInt16(30)), (decrease, "[", "“", UInt16(33))].map {
+      item, key, character, code in
+      XCTAssertEqual(item.keyEquivalent, key)
+      XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option])
+      return try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [.command, .option],
+          timestamp: 0, windowNumber: 0, context: nil, characters: character,
+          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+    }
+    for mode in ["visual", "source", "split"] {
+      let (document, controller, wkWeb) = try await loadedEditor(initialText: raw)
+      defer { document.close() }
+      let web = try XCTUnwrap(wkWeb as? InkoraWebView)
+      let visual = mode == "visual"
+      if visual {
+        _ = try await web.evaluateJavaScript(
+          """
+          const view = document.querySelector('#editor'); view.focus();
+          const text = view.querySelector('strong').firstChild;
+          getSelection().setBaseAndExtent(text, 2, text, 0);
+          document.dispatchEvent(new Event('selectionchange'));
+          """)
+      } else {
+        _ = try await web.evaluateJavaScript(
+          """
+          document.querySelector('.editor-mode-\(mode)').click();
+          const area = document.querySelector('textarea#editor'); area.focus();
+          area.setSelectionRange(2, 4, 'backward'); true;
+          """)
+      }
+      let direction =
+        visual
+        ? """
+        (() => {
+          const selection = getSelection();
+          const range = document.createRange();
+          range.setStart(selection.anchorNode, selection.anchorOffset);
+          range.setEnd(selection.focusNode, selection.focusOffset);
+          return range.collapsed && selection.getRangeAt(0).cloneContents().textContent === '中文';
+        })()
+        """
+        : """
+        (() => {
+          const area = document.querySelector('textarea#editor');
+          return area.selectionDirection === 'backward' &&
+            area.value.slice(area.selectionStart, area.selectionEnd) === '中文';
+        })()
+        """
+      func assertLevel(_ level: Int) async throws {
+        let tag = level == 0 ? "p" : "h\(level)"
+        let expected = (level == 0 ? "" : String(repeating: "#", count: level) + " ") + raw
+        if visual {
+          let target = "!!document.querySelector('#editor > \(tag) strong')"
+          _ = try await waitForJavaScriptValue(in: web, script: target) {
+            $0 as? Bool == true
+          }
+          let snapshot = try await requestSnapshot(from: controller)
+          XCTAssertEqual(snapshot.text, expected)
+        } else {
+          _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+            $0 as? String == expected.replacingOccurrences(of: "\r\n", with: "\n")
+          }
+          XCTAssertEqual(document.bridgeRevision, 0)
+          if mode == "split" {
+            let preview = try await web.evaluateJavaScript(
+              "!!document.querySelector('.source-split-preview > \(tag) strong')")
+            XCTAssertEqual(preview as? Bool, true)
+            if level > 0 {
+              _ = try await waitForJavaScriptValue(
+                in: web,
+                script: """
+                  !!document.querySelector('.analysis-panel-heading.analysis-panel-level-\(level)')
+                  """
+              ) { $0 as? Bool == true }
+            }
+          }
+        }
+        let backward = try await web.evaluateJavaScript(direction)
+        XCTAssertEqual(backward as? Bool, true, "\(mode) \(tag)")
+      }
+      let levels = [6, 5, 4, 3, 2, 1, 2, 3, 4, 5, 6, 0]
+      for (step, level) in levels.enumerated() {
+        let raising = step < 6
+        let item = raising ? increase : decrease
+        await refreshMenu(format, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(item), "\(mode) step \(step)")
+        if step == 0 || step == 6 {
+          XCTAssertFalse(controller.validateUserInterfaceItem(raising ? decrease : increase))
+        }
+        if step.isMultiple(of: 2) {
+          let action = try XCTUnwrap(item.action)
+          XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+        } else {
+          XCTAssertTrue(web.performKeyEquivalent(with: shortcuts[raising ? 0 : 1]))
+        }
+        try await assertLevel(level)
+        if step == 0 || step == 6 {
+          try await waitForEditorCommand(.undo, enabled: true, in: controller)
+          controller.inkoraUndo(nil)
+          try await assertLevel(step == 0 ? 0 : 1)
+          try await waitForEditorCommand(.redo, enabled: true, in: controller)
+          controller.inkoraRedo(nil)
+          try await assertLevel(level)
+        }
+      }
+      await refreshMenu(format, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(increase))
+      XCTAssertFalse(controller.validateUserInterfaceItem(decrease))
+    }
+  }
+
+  @MainActor
+  func testNativeHeadingStepRejectsStaleDraftBindingsAndInactiveWindows() async throws {
+    try await checkNativeSourceBlockMenuGuards(
+      menuTitle: "格式", title: "提升标题级别", command: "formatIncreaseHeading",
+      verification: "verifyFormats",
+      expected: "###### 乙正文\n\n尾段")
+  }
+
+  @MainActor
+  func testNativeVisualHeadingStepRejectsActionSentBeforeWindowLosesKey() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = true
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "正文  \r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherController, otherWeb) = try await loadedEditor(initialText: "另一份正文")
+    let window = DocumentWindow(contentViewController: controller)
+    let otherWindow = DocumentWindow(contentViewController: otherController)
+    window.isReleasedWhenClosed = false
+    otherWindow.isReleasedWhenClosed = false
+    otherWindow.editorIsKey = false
+    defer {
+      window.close()
+      otherWindow.close()
+      document.close()
+      otherDocument.close()
+    }
+    XCTAssertTrue(window.makeFirstResponder(web))
+    XCTAssertTrue(otherWindow.makeFirstResponder(otherWeb))
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let format = try XCTUnwrap(menu.item(withTitle: "格式")?.submenu)
+    let increase = try XCTUnwrap(format.item(withTitle: "提升标题级别"))
+    try await selectFirstParagraph(in: web, anchor: 2, head: 0)
+    _ = try await web.evaluateJavaScript(
+      """
+      const receiveHeading = window.darter.receive;
+      let heldHeading, heldPermission;
+      window.darter.receive = serialized => {
+        const message = JSON.parse(serialized);
+        if (message.command === 'formatIncreaseHeading') heldHeading = serialized;
+        else if (message.type === 'setBlockMathEditingAllowed') heldPermission = serialized;
+        else receiveHeading(serialized);
+      };
+      true;
+      """)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(increase))
+    controller.inkoraEditorAction(increase)
+    _ = try await waitForJavaScriptValue(in: web, script: "typeof heldHeading === 'string'") {
+      $0 as? Bool == true
+    }
+    window.editorIsKey = false
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    otherWindow.editorIsKey = true
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: otherWindow)
+    XCTAssertFalse(controller.validateUserInterfaceItem(increase))
+    _ = try await waitForJavaScriptValue(in: web, script: "typeof heldPermission === 'string'") {
+      $0 as? Bool == true
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      window.darter.receive = receiveHeading;
+      receiveHeading(heldHeading);
+      receiveHeading(heldPermission);
+      true;
+      """)
+    let original = try await requestSnapshot(from: controller)
+    let other = try await requestSnapshot(from: otherController)
+    XCTAssertEqual(original.text, raw)
+    XCTAssertEqual(original.revision, 0)
+    XCTAssertEqual(other.text, "另一份正文")
+    XCTAssertEqual(other.revision, 0)
   }
 
   @MainActor

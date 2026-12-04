@@ -4,10 +4,16 @@ export const BRIDGE_PROTOCOL_VERSION = 1 as const;
 export const TABLE_EDITOR_COMMANDS = Object.keys(TABLE_MENU_COMMANDS) as TableMenuCommand[];
 
 export const LIST_FORMAT_COMMANDS = ["formatTaskList", "formatIndentList", "formatOutdentList"] as const;
+export type HeadingStepCommand = "formatIncreaseHeading" | "formatDecreaseHeading";
+
+export function isHeadingStepCommand(command: string): command is HeadingStepCommand {
+  return command === "formatIncreaseHeading" || command === "formatDecreaseHeading";
+}
 
 export const SOURCE_BLOCK_FORMAT_COMMANDS = [
   "formatParagraph",
   "formatHeading1", "formatHeading2", "formatHeading3", "formatHeading4", "formatHeading5", "formatHeading6",
+  "formatIncreaseHeading", "formatDecreaseHeading",
   "formatOrderedList", "formatBulletList", ...LIST_FORMAT_COMMANDS, "formatQuote",
 ] as const;
 export type SourceBlockFormatCommand = typeof SOURCE_BLOCK_FORMAT_COMMANDS[number];

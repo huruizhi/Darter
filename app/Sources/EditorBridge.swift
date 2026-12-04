@@ -843,6 +843,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
         authorizeSelectionCommand(requestID) { command, _ in command == .insertFootnote }, nil)
       return
     }
+    if message.name == "darterHeadingStep" {
+      replyHandler(
+        authorizeSelectionCommand(requestID) { command, _ in command.isHeadingStep }, nil)
+      return
+    }
     if message.name == "darterClipboardImage" {
       guard let activeEditorCommand, activeEditorCommand.requestID == requestID,
         let didApprove = activeEditorCommand.request.payload.clipboardImageApproval,
