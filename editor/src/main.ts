@@ -483,6 +483,7 @@ function visualTableBinding(): string | undefined {
 type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
 const pendingSelectionAuthorizations = new Set<string>();
 const pendingClipboardLinkReads = new Set<string>();
+let footnoteAuthorizationGeneration = 0;
 
 function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
   executingCommand = true;
@@ -512,7 +513,9 @@ function matchesAuthorizedTableTarget(command: EditorCommandRequest): boolean {
 function matchesAuthorizedFootnoteTarget(command: EditorCommandRequest): boolean {
   const current = runtime;
   if (!current || !documentEditingAllowed || editorCommandsBlocked(current) || auxiliaryFocus(current) ||
-      current.mode !== "visual" || command.loadRequestID !== acceptedLoadRequestID) return false;
+      command.loadRequestID !== acceptedLoadRequestID) return false;
+  if (current.mode === "source" || command.sourceDraftBinding) return matchesSourceInsertion(command, "insertFootnote");
+  if (current.mode !== "visual") return false;
   const selection = current.directedSelection;
   return command.selectionAnchor === selection.selectionAnchor && command.selectionHead === selection.selectionHead;
 }
@@ -523,6 +526,7 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
   pendingSelectionAuthorizations.add(requestID);
   try {
     const footnote = command.command === "insertFootnote";
+    const footnoteGeneration = footnoteAuthorizationGeneration;
     const handlers = window.webkit?.messageHandlers;
     const native = footnote ? handlers?.darterFootnoteCommand : handlers?.darterTableCommand;
     const matches = footnote ? matchesAuthorizedFootnoteTarget : matchesAuthorizedTableTarget;
@@ -540,7 +544,8 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
       try { authorized = await native.postMessage(requestID) === true; }
       catch { authorized = false; }
     }
-    commitEditorCommand(command, () => authorized && runtime === current && matches(command) && !!apply?.());
+    commitEditorCommand(command, () => authorized && runtime === current &&
+      (!footnote || footnoteGeneration === footnoteAuthorizationGeneration) && matches(command) && !!apply?.());
   } catch (error) {
     reportBridgeError(requestID, error);
   } finally {
@@ -604,13 +609,15 @@ function editorCommandState(verification?: CommandVerification) {
   const sourceTable = sourceCommandTarget("insertTable", verification?.verifySourceTable);
   const sourceMath = sourceCommandTarget("insertMathBlock", verification?.verifyMathBlock);
   const sourceMermaid = sourceCommandTarget("insertMermaid", verification?.verifyMermaid);
+  const sourceFootnote = sourceCommandTarget("insertFootnote", verification?.verifyFootnote);
   if (sourceRule) availableCommands.push("insertHorizontalRule");
   if (sourceLink) availableCommands.push("insertLink", "insertClipboardLink");
   if (sourceCode) availableCommands.push("insertCodeBlock");
   if (sourceTable) availableCommands.push("insertTable");
   if (sourceMath) availableCommands.push("insertMathBlock");
   if (sourceMermaid) availableCommands.push("insertMermaid");
-  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceMath ?? sourceMermaid;
+  if (sourceFootnote) availableCommands.push("insertFootnote");
+  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceMath ?? sourceMermaid ?? sourceFootnote;
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
     ? runtime.sourceShortcutBindingVersion?.() : undefined;
   const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
@@ -631,11 +638,14 @@ function editorCommandState(verification?: CommandVerification) {
   return { commands: { availableCommands, readingWidth, viewMode, sidebar }, sourceSelection, taskListActive };
 }
 
-type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" | "insertMermaid";
+type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" |
+  "insertMathBlock" | "insertMermaid" | "insertFootnote";
 
-function isSourceDraftInsertion(command: EditorCommand): command is SourceDraftInsertion {
+function isDirectSourceDraftInsertion(
+  command: EditorCommand,
+): command is Exclude<SourceDraftInsertion, "insertTable" | "insertFootnote"> {
   return command === "insertLink" || command === "insertHorizontalRule" ||
-    command === "insertCodeBlock" || command === "insertTable" || command === "insertMathBlock" || command === "insertMermaid";
+    command === "insertCodeBlock" || command === "insertMathBlock" || command === "insertMermaid";
 }
 
 function sourceCommandTarget(command: SourceDraftInsertion, verify = false) {
@@ -1295,6 +1305,8 @@ window.darter = {
           break;
         case "setBlockMathEditingAllowed":
           if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
+            // Native also sends this notification on key-window loss with unchanged writability.
+            footnoteAuthorizationGeneration += 1;
             if (documentEditingAllowed !== command.blockMathEditingAllowed) tableInsertionPermissionGeneration += 1;
             documentEditingAllowed = command.blockMathEditingAllowed;
             runtime?.invalidateVisualTableProof?.();
@@ -1465,7 +1477,7 @@ window.darter = {
                 ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
             }
             if (command.command === "insertTable") return openNativeTableInsertion(command);
-            if (isSourceDraftInsertion(command.command) &&
+            if (isDirectSourceDraftInsertion(command.command) &&
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
               if (!matchesSourceInsertion(command, command.command)) return false;
               if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;

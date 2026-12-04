@@ -40,6 +40,7 @@ import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } fro
 import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
 import { planDraftCodeBlock, planDraftMathBlock, planDraftMermaid, planDraftTable } from "./source-draft-block";
+import { planDraftFootnote } from "./source-draft-footnote";
 import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -184,7 +185,7 @@ export interface EditorRuntime {
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
   sourceDraftBlockTarget?(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined;
-  applySourceDraftBlock?(command: Exclude<SourceDraftBlockCommand, "insertTable">): boolean;
+  applySourceDraftBlock?(command: Exclude<SourceDraftBlockCommand, "insertTable" | "insertFootnote">): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
@@ -238,13 +239,15 @@ export type RuntimeChangeListener = (
   kind?: RuntimeChangeKind,
 ) => void;
 
-type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" | "insertMermaid";
+type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" |
+  "insertMermaid" | "insertFootnote";
 const draftBlockPlanners = {
   insertHorizontalRule: planDraftHorizontalRule,
   insertCodeBlock: planDraftCodeBlock,
   insertTable: planDraftTable,
   insertMathBlock: planDraftMathBlock,
   insertMermaid: planDraftMermaid,
+  insertFootnote: planDraftFootnote,
 };
 
 class SourceAuthorityEditorRuntime implements EditorRuntime {
@@ -415,11 +418,20 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (plan) return target;
   }
 
-  applySourceDraftBlock(command: Exclude<SourceDraftBlockCommand, "insertTable">): boolean {
-    const proved = this.sourceDraftBlockTarget(command, false);
-    const plan = this.sourceDraftBlockProofs.get(command)?.plan;
-    const current = proved && this.sourceDraftTarget();
-    return !!current && !!plan && sameDraftTarget(proved, current) && this.applySourceDraftInsertion(current, plan);
+  applySourceDraftBlock(command: Exclude<SourceDraftBlockCommand, "insertTable" | "insertFootnote">): boolean {
+    return this.captureSourceDraftInsertion(command)?.() ?? false;
+  }
+
+  private captureSourceDraftInsertion(command: SourceDraftBlockCommand): (() => boolean) | undefined {
+    const target = this.sourceDraftBlockTarget(command, false);
+    const proof = this.sourceDraftBlockProofs.get(command);
+    const plan = proof?.plan;
+    if (!target || !plan) return;
+    return () => {
+      const current = this.sourceDraftTarget();
+      return !!current && this.sourceDraftBlockProofs.get(command) === proof &&
+        sameDraftTarget(target, current) && this.applySourceDraftInsertion(current, plan);
+    };
   }
 
   sourceLinkTarget(verify: boolean): SourceDraftCommandTarget | undefined {
@@ -1179,6 +1191,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   captureAuthorizedFootnoteInsertion(): (() => boolean) | undefined {
+    if (this.mode === "source") return this.captureSourceDraftInsertion("insertFootnote");
     const view = this.focusedVisualView;
     const plan = view && this.blockInsertionPlan(view, "insertFootnote", false);
     const target = plan?.footnote;

@@ -70,7 +70,7 @@ let savedGlobals = new Map<string, unknown>();
 const openedDoms: JSDOM[] = [];
 const jsdomErrors: unknown[] = [];
 
-async function bootMain(): Promise<Harness> {
+async function bootMain(authorizeFootnote = () => Promise.resolve(true)): Promise<Harness> {
   const dom = new JSDOM("<!doctype html><main id='app'></main>", {
     pretendToBeVisual: true,
     url: "https://editor.local/",
@@ -100,6 +100,7 @@ async function bootMain(): Promise<Harness> {
     messageHandlers: {
       darter: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
       darterTableCommand: { postMessage: (): Promise<boolean> => Promise.resolve(true) },
+      darterFootnoteCommand: { postMessage: authorizeFootnote },
     },
   };
   // 动态导入例外：main.ts 有模块级副作用（查询 #app、注册 window.darter、
@@ -1515,6 +1516,189 @@ it.each([
     type: "snapshotReady", text: expected, revision: 1,
   });
 });
+
+it("从分栏源码插入最小可用脚注编号，保留反向选区内容及相邻原文字节", async () => {
+  const h = await bootMain();
+  const documentID = "footnote";
+  const loadRequestID = "footnote-load";
+  const text = "\uFEFF中文段落[^1]\r\n# 保留  \n\n[^3]: 三";
+  const expected = "\uFEFF中文[^2]段落[^1]\r\n\r\n[^2]: \r\n\r\n# 保留  \n\n[^3]: 三";
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(1, 3, "backward");
+  h.receive({ type: "queryState", requestID: "footnote-query", verifyFootnote: true });
+  const { availableCommands, selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertFootnote");
+  expect([selectionAnchor, selectionHead]).toEqual([3, 1]);
+  expect(sourceDraftBinding).toMatchObject({ viewMode: "split", loadRequestID });
+  h.receive({ type: "executeCommand", requestID: "footnote-insert", command: "insertFootnote",
+    documentID, revision: 0, loadRequestID, selectionAnchor, selectionHead, sourceDraftBinding });
+  await vi.waitFor(() => {
+    expect(area.value).toBe(expected.replaceAll("\r\n", "\n"));
+  });
+  const caret = area.value.indexOf("[^2]: ") + "[^2]: ".length;
+  expect([area.selectionStart, area.selectionEnd]).toEqual([caret, caret]);
+  const preview = h.dom.window.document.querySelector(".source-split-preview")!;
+  expect(preview.querySelector(".footnote-reference[data-footnote-label='2']")).not.toBeNull();
+  expect(preview.querySelector(".footnote-definition[data-footnote-label='2']")).not.toBeNull();
+  expect(h.lastRevision()).toBe(0);
+  h.receive({ type: "createSnapshot", requestID: "uncommitted-footnote-snapshot", documentID, revision: 0 });
+  expect(h.sent.find(m => m.requestID === "uncommitted-footnote-snapshot")).toMatchObject({ code: "editor_not_ready" });
+  h.receive({ type: "executeCommand", requestID: "footnote-undo", command: "undo", documentID, revision: 0 });
+  expect(area.value).toBe(text.replaceAll("\r\n", "\n"));
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([1, 3, "backward"]);
+  h.receive({ type: "executeCommand", requestID: "footnote-redo", command: "redo", documentID, revision: 0 });
+  expect([area.selectionStart, area.selectionEnd]).toEqual([caret, caret]);
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "footnote-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1, text: expected });
+});
+
+it("脚注编号和撤销使用已有源码草稿，取消后仍是当前原文", async () => {
+  const h = await bootMain();
+  const documentID = "edited-footnote";
+  const loadRequestID = "edited-footnote-load";
+  const text = "当前原文\n";
+  const draft = "中文段落[^1]\n\n[^3]: 三";
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.value = draft;
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  area.setSelectionRange(0, 2, "forward");
+  h.receive({ type: "queryState", requestID: "edited-footnote-query", verifyFootnote: true });
+  const { selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID: "edited-footnote-insert", command: "insertFootnote",
+    documentID, revision: 0, loadRequestID, selectionAnchor, selectionHead, sourceDraftBinding });
+  await vi.waitFor(() => expect(area.value).toBe("中文[^2]段落[^1]\n\n[^2]: \n\n[^3]: 三"));
+  h.receive({ type: "executeCommand", requestID: "edited-footnote-undo", command: "undo", documentID, revision: 0 });
+  expect(area.value).toBe(draft);
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([0, 2, "forward"]);
+  h.sourceCancel().click();
+  h.receive({ type: "createSnapshot", requestID: "canceled-footnote-snapshot", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text });
+});
+
+it.each([
+  ["", 0, "[^1]\n\n[^1]: "],
+  ["\uFEFF", 1, "\uFEFF[^1]\n\n[^1]: "],
+  ["\r\n  \r\n", 2, "\r\n [^1] \r\n\r\n[^1]: \r\n"],
+  ["前段\r\n\r\n后段", 3, "前段\r\n\r\n[^1]\r\n\r\n[^1]: \r\n\r\n后段"],
+  ["甲行\r\n乙行\n\n尾段", 1, "甲[^1]行\r\n乙行\n\n[^1]: \n\n尾段"],
+  ["正文\n\n`[^1]`", 2, "正文[^1]\n\n[^1]: \n\n`[^1]`"],
+])("源码脚注支持空段并只避让已解析标签 %j", async (text, offset, expected) => {
+  const h = await bootMain();
+  const documentID = "source-footnote";
+  const loadRequestID = "source-footnote-load";
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(offset, offset);
+  h.receive({ type: "queryState", requestID: "source-footnote-query", verifyFootnote: true });
+  const { availableCommands, selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertFootnote");
+  h.receive({ type: "executeCommand", requestID: "source-footnote-insert", command: "insertFootnote",
+    documentID, revision: 0, loadRequestID, selectionAnchor, selectionHead, sourceDraftBinding });
+  await vi.waitFor(() => expect(area.value).toBe(expected.replaceAll("\r\n", "\n")));
+  expect(area.selectionStart).toBe(area.value.indexOf("[^1]: ") + 6);
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "source-footnote-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1, text: expected });
+});
+
+it.each([
+  ["正文 `代码` 尾", 5, 5],
+  ["正文 `代码` 尾", 1, 9],
+  ["正文 [链接](./x) 尾", 5, 5],
+  ["正文 [链接](./x) 尾", 1, 14],
+  ["正文 [^1] 尾", 5, 5],
+  ["正文 [^1] 尾", 1, 8],
+  ["正文 ![图](./x) 尾", 5, 5],
+  ["正文\n\n后段", 1, 5],
+  ["正文\n\n[^1]: 保护", 12, 12],
+  ["正文\n\n[^坏]: 诊断", 1, 1],
+  ["正文\n\n    缩进代码", 1, 1],
+  ["正文\r末段", 1, 1],
+  ["```\n代码\n```", 5, 5],
+  ["| 表 |\n| - |\n| 格 |", 14, 14],
+  ["# 标题", 3, 3],
+  ["> 引用", 3, 3],
+  ["- 列表", 3, 3],
+  [": 不是脚注定义", 0, 0],
+])("源码脚注拒绝不安全选区 %j (%i → %i)", async (text, start, end) => {
+  const authorize = vi.fn(async () => true);
+  const h = await bootMain(authorize);
+  const documentID = "unsafe-footnote";
+  const loadRequestID = "unsafe-footnote-load";
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const original = area.value;
+  area.setSelectionRange(start, end);
+  h.receive({ type: "queryState", requestID: "unsafe-footnote-query", verifyFootnote: true });
+  const state = h.sent.at(-1)!.state!;
+  expect(state.availableCommands).not.toContain("insertFootnote");
+  h.receive({ type: "executeCommand", requestID: "unsafe-footnote-insert", command: "insertFootnote",
+    documentID, revision: 0, loadRequestID, selectionAnchor: start, selectionHead: end,
+    sourceDraftBinding: state.sourceDraftBinding });
+  expect(h.sent.find(m => m.requestID === "unsafe-footnote-insert")).toMatchObject({ code: "command_rejected" });
+  expect(authorize).not.toHaveBeenCalled();
+  expect(area.value).toBe(original);
+});
+
+it.each(["draft", "selection", "preview", "composition", "permission", "window"] as const)(
+  "源码脚注授权等待期间拒绝 %s 变化", async change => {
+    let resolve!: (allowed: boolean) => void;
+    const reply = new Promise<boolean>(finish => { resolve = finish; });
+    const authorize = vi.fn(() => reply);
+    const h = await bootMain(authorize);
+    const documentID = "pending-footnote";
+    const loadRequestID = "pending-footnote-load";
+    const text = "正文";
+    h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text });
+    h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+    const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    area.setSelectionRange(0, 1, "forward");
+    h.receive({ type: "queryState", requestID: "pending-footnote-query", verifyFootnote: true });
+    const { selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+    const requestID = "pending-footnote-insert";
+    const command = { type: "executeCommand", requestID, command: "insertFootnote",
+      documentID, revision: 0, loadRequestID, selectionAnchor, selectionHead, sourceDraftBinding };
+    h.receive({ ...command, requestID: "missing-footnote-binding", sourceDraftBinding: undefined });
+    expect(h.sent.at(-1)).toMatchObject({ code: "command_rejected" });
+    h.receive(command);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(requestID);
+    if (change === "draft") {
+      for (const value of ["改稿", text]) {
+        area.value = value;
+        area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+      }
+      area.setSelectionRange(0, 1, "forward");
+    } else if (change === "selection") {
+      area.setSelectionRange(0, 1, "backward");
+    } else if (change === "preview") {
+      h.dom.window.document.querySelector<HTMLElement>(".source-split-preview")!.focus();
+    } else if (change === "composition") {
+      area.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    } else {
+      const permission = { type: "setBlockMathEditingAllowed", documentID, loadRequestID };
+      if (change === "permission") {
+        h.receive({ ...permission, requestID: "revoke-footnote", blockMathEditingAllowed: false });
+      }
+      // Native also republishes an unchanged writable state when the window loses key.
+      h.receive({ ...permission, requestID: "refresh-footnote", blockMathEditingAllowed: true });
+    }
+    resolve(true);
+    await vi.waitFor(() => {
+      expect(h.sent.find(m => m.requestID === requestID)).toMatchObject({ code: "command_rejected" });
+    });
+    expect(area.value).toBe(text);
+    expect(h.lastRevision()).toBe(0);
+    h.receive(command);
+    expect(authorize).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {
   const h = await bootMain();

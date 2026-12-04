@@ -17,6 +17,15 @@ export type CanonicalTokenEvidence = {
   readonly inheritedReferences?: EffectiveReferences;
 };
 export type Issue = { code: string; start: number; end: number; message: string };
+
+export function nextFootnoteLabel(spans: readonly AcceptedOpaqueInline[]): string {
+  const occupied = new Set(spans.filter(span => span.kind === "footnote")
+    .map(span => /^\[\^(\d+)\]/.exec(span.raw)?.[1]));
+  let number = 1;
+  while (occupied.has(String(number))) number++;
+  return String(number);
+}
+
 const tokenizer = new MarkdownIt('commonmark', { html: true }).enable(['table', 'strikethrough']);
 installReferenceCapture(tokenizer);
 installProtectedSyntax(tokenizer);
