@@ -44,7 +44,7 @@ enum BridgeEditorCommand: String, Codable {
   case tableAddColumnBefore, tableAddColumnAfter, tableDeleteColumn
   case tableAlignLeft, tableAlignCenter, tableAlignRight, tableAlignNone
   case tableAlignAllLeft, tableAlignAllCenter, tableAlignAllRight, tableFormat, tableDelete
-  case formatBold, formatItalic, formatStrike, formatInlineCode
+  case formatBold, formatItalic, formatStrike, formatInlineCode, formatClearInline
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
   case formatOrderedList, formatBulletList, formatQuote
@@ -87,7 +87,7 @@ enum BridgeEditorCommand: String, Codable {
 
   var isVisualFormat: Bool {
     switch self {
-    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode: true
+    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .formatClearInline: true
     default: isSourceBlockFormat
     }
   }
@@ -109,7 +109,9 @@ enum BridgeEditorCommand: String, Codable {
 
   var isSourceInlineFormat: Bool {
     switch self {
-    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .removeLink: true
+    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .formatClearInline,
+      .removeLink:
+      true
     default: false
     }
   }

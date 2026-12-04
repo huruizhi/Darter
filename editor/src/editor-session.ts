@@ -56,6 +56,7 @@ export interface EditorStateOptions {
   requestLink?: LinkRequest;
   proveFormat?: FormatProof;
   removeLink?: Command;
+  clearInline?: Command;
 }
 
 const historyKeymap = keymap({
@@ -94,7 +95,7 @@ function createEditorState(
       createBlockInputRules(),
       createInlineInputRules(),
       createBlockKeymap(options.proveFormat),
-      createInlineKeymap(options.requestLink, options.proveFormat, options.removeLink),
+      createInlineKeymap(options.requestLink, options.proveFormat, options.removeLink, options.clearInline),
       createPastePlugin(),
     ],
   });

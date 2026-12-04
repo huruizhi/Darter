@@ -149,7 +149,7 @@ describe("Bridge protocol v1 contracts", () => {
     ).toThrow("Invalid editor command");
   });
 
-  it.each(["formatBold", "removeLink"])("requires safe directed selection endpoints for %s", command => {
+  it.each(["formatBold", "formatClearInline", "removeLink"])("requires safe directed selection endpoints for %s", command => {
     const decode = (selectionAnchor: unknown, selectionHead: unknown) => decodeNativeCommand(JSON.stringify({
       protocolVersion: 1, type: "executeCommand", requestID: "format-1",
       documentID: "doc-1", revision: 8, command, selectionAnchor, selectionHead,

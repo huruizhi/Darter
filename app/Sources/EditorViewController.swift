@@ -559,6 +559,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     if command == .removeLink, !hasWritableDocument {
       return false
     }
+    if command == .formatClearInline,
+      !hasWritableDocument || webView?.inputContext?.client.hasMarkedText() == true
+    {
+      return false
+    }
     if sourceShortcut, command.isSourceInlineFormat,
       editorState.sourceDraftBinding == nil || webView?.inputContext?.client.hasMarkedText() == true
     {
@@ -715,6 +720,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         && editorState?.sourceDraftBinding != nil)
     let clipboardLink = command == .insertClipboardLink
     let removesLink = command == .removeLink
+    let clearsInline = command == .formatClearInline
     let sourceInline = sourceDraftCommand && command.isSourceInlineFormat
     let sourceLink = sourceDraftCommand && (command == .insertLink || clipboardLink)
     let sourceCode = sourceDraftCommand && command == .insertCodeBlock
@@ -731,14 +737,14 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       command.requiresTableAuthorization || command == .insertFootnote || visualListFormat
       || sourceBlockFormat
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
-    let guardsInlineWritePermission = removesLink || sourceInline
+    let guardsInlineWritePermission = removesLink || sourceInline || clearsInline
     let guardsWindow =
       command.isTableOperation || sourceDraftCommand || command == .insertFootnote || clipboardLink
-      || insertsTable || insertsInlineMath || removesLink || visualListFormat
+      || insertsTable || insertsInlineMath || removesLink || clearsInline || visualListFormat
     let bindsMenuOrigin =
       command.isTableOperation || command.requiresWritableInsertion
       || (sourceDraftCommand && !sourceShortcut) || clipboardLink
-      || (removesLink && !sourceShortcut) || visualListFormat
+      || ((removesLink || clearsInline) && !sourceShortcut) || visualListFormat
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
     let menuWindow = webView?.window
@@ -755,7 +761,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState(
-      verifyFormats: visualListFormat || sourceBlockFormat || (sourceInline && !removesLink),
+      verifyFormats: visualListFormat || clearsInline || sourceBlockFormat
+        || (sourceInline && !removesLink),
       verifyTables: command.isTableOperation, verifyInlineMath: insertsInlineMath,
       verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule,
@@ -767,7 +774,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
-        command.isVisualFormat && !visualListFormat && !sourceBlockFormat && !sourceInline
+        command.isVisualFormat && !visualListFormat && !clearsInline && !sourceBlockFormat
+          && !sourceInline
           ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
@@ -844,12 +852,13 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
             {
               return false
             }
-            if visualListFormat || insertsInlineMath || sourceInline || sourceBlockFormat,
+            if visualListFormat || insertsInlineMath || sourceInline || sourceBlockFormat
+              || clearsInline,
               self.document?.canEditOriginalNow() != true
             {
               return false
             }
-            if sourceInline || sourceBlockFormat,
+            if sourceInline || sourceBlockFormat || clearsInline,
               self.webView?.inputContext?.client.hasMarkedText() == true
             {
               return false
