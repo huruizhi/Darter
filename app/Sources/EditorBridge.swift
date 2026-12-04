@@ -278,6 +278,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   private var editorCommandQueue: [EditorCommandRequest] = []
   private var activeEditorCommand: ActiveEditorCommand?
   private var tableInsertionConfirmation: TableInsertionConfirmation?
+  private var inlineMathConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private var clipboardLinkConfirmation: (requestID: String, isCurrent: () -> Bool)?
   private var approvedClipboardImageRequestID: String?
   private let maximumSnapshotAttempts = 3
@@ -477,6 +478,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
   func requestState(
     verifyFormats: Bool = false,
     verifyTables: Bool = false,
+    verifyInlineMath: Bool = false,
     verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false,
     verifySourceLink: Bool = false,
@@ -494,7 +496,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     sendImmediately(
       .queryState(
         requestID: requestID, observeCommands: true, verifyFormats: verifyFormats,
-        verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
+        verifyTables: verifyTables, verifyInlineMath: verifyInlineMath,
+        verifyMathBlock: verifyMathBlock,
         verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
         verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
         verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote)
@@ -752,6 +755,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
       let requestID = message.body as? String
     else {
       replyHandler(false, nil)
+      return
+    }
+    if message.name == "darterInlineMath" {
+      replyHandler(
+        message.webView === webView && inlineMathConfirmation?.requestID == requestID
+          && inlineMathConfirmation?.isCurrent() == true, nil)
       return
     }
     if message.name == "darterSourceLink" {
@@ -1260,6 +1269,22 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     activeEditorCommand = ActiveEditorCommand(
       requestID: requestID, request: request,
       editingPermissionGeneration: documentEditingPermissionGeneration)
+    if case .selectionCommand(.insertInlineMath, _, _, _, _, let isCurrent) = request.payload,
+      let loadRequestID = acceptedLoadRequestID
+    {
+      // The modal can outlive the command acknowledgement. Keep its dispatch binding for confirmation.
+      inlineMathConfirmation = (
+        requestID,
+        { [weak self] in
+          guard let self, self.canPresentDocument, self.acceptedLoadRequestID == loadRequestID,
+            self.pendingLoadRequestID == loadRequestID,
+            self.revisionTracker.documentID == commandDocumentID,
+            self.revisionTracker.latestRevision == commandRevision
+          else { return false }
+          return isCurrent()
+        }
+      )
+    }
     scheduleEditorCommandTimeout(for: requestID)
     sendImmediately(
       request.payload.command(

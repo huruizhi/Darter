@@ -1,6 +1,29 @@
 import XCTest
 
 final class BridgeProtocolTests: XCTestCase {
+  func testInlineMathQueryAndDirectedSelectionRoundTrip() throws {
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let ordinary = BridgeNativeCommand.queryState(requestID: "ordinary")
+    let verify = BridgeNativeCommand.queryState(requestID: "verify-inline", verifyInlineMath: true)
+    XCTAssertNil(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(ordinary)).verifyInlineMath)
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(verify)).verifyInlineMath,
+      true)
+    let action = BridgeNativeCommand.execute(
+      requestID: "inline", documentID: "doc", revision: 5, command: .insertInlineMath,
+      selectionAnchor: 48, selectionHead: 42,
+      sourceDraftBinding: .init(loadRequestID: "source", draftVersion: 4, viewMode: .split))
+    try action.validate()
+    XCTAssertEqual(
+      try decoder.decode(BridgeNativeCommand.self, from: encoder.encode(action)), action)
+    XCTAssertThrowsError(
+      try BridgeNativeCommand.execute(
+        requestID: "unbound", documentID: "doc", revision: 5, command: .insertInlineMath
+      ).validate())
+  }
+
   func testTableAvailabilityIsOptInAndCommandsRequireAPairedDirectedSelection() throws {
     let plain = BridgeNativeCommand.queryState(requestID: "plain", observeCommands: true)
     let table = BridgeNativeCommand.queryState(requestID: "tables", verifyTables: true)

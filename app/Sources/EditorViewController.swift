@@ -161,6 +161,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterSourceLink")
     configuration.userContentController.addScriptMessageHandler(
+      bridge, contentWorld: .page, name: "darterInlineMath")
+    configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterClipboardLink")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterTableInsertion")
@@ -560,7 +562,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     {
       return false
     }
-    if command.requiresWritableBlockInsertion || command.isTableOperation || sourceShortcut
+    if command.requiresWritableInsertion || command.isTableOperation || sourceShortcut
       || command == .insertClipboardLink || command == .insertTable || command.isListFormat,
       !hasWritableDocument
     {
@@ -622,7 +624,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func refreshEditorCommands(
-    verifyFormats: Bool = false, verifyTables: Bool = false, verifyMathBlock: Bool = false,
+    verifyFormats: Bool = false, verifyTables: Bool = false, verifyInlineMath: Bool = false,
+    verifyMathBlock: Bool = false,
     verifyHorizontalRule: Bool = false, verifySourceLink: Bool = false,
     verifySourceCodeBlock: Bool = false, verifySourceTable: Bool = false,
     verifyMermaid: Bool = false, verifyFootnote: Bool = false,
@@ -633,7 +636,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     bridge.requestState(
-      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyMathBlock: verifyMathBlock,
+      verifyFormats: verifyFormats, verifyTables: verifyTables, verifyInlineMath: verifyInlineMath,
+      verifyMathBlock: verifyMathBlock,
       verifyHorizontalRule: verifyHorizontalRule, verifySourceLink: verifySourceLink,
       verifySourceCodeBlock: verifySourceCodeBlock, verifySourceTable: verifySourceTable,
       verifyMermaid: verifyMermaid, verifyFootnote: verifyFootnote
@@ -696,9 +700,10 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       bridge?.executeEditorCommand(command, isCurrent: isCurrent)
       return
     }
+    let insertsInlineMath = command == .insertInlineMath
     let sourceInsertion =
       isSourceShortcutCommand(command, at: editorState)
-      || ((command == .insertMathBlock || command == .insertMermaid)
+      || ((insertsInlineMath || command == .insertMathBlock || command == .insertMermaid)
         && editorState?.sourceDraftBinding != nil)
     let clipboardLink = command == .insertClipboardLink
     let removesLink = command == .removeLink
@@ -711,15 +716,15 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let windowGeneration = editorCommandWindowGeneration
     let insertsTable = command == .insertTable
     let listFormat = command.isListFormat
-    let tableFileURL = insertsTable ? document?.fileURL : nil
+    let originFileURL = insertsTable || insertsInlineMath ? document?.fileURL : nil
     let needsCommitAuthorization =
       command.requiresTableAuthorization || command == .insertFootnote || listFormat
     let permissionGeneration = bridge?.documentEditingPermissionGeneration
     let guardsWindow =
       command.isTableOperation || sourceInsertion || command == .insertFootnote || clipboardLink
-      || insertsTable || removesLink || listFormat
+      || insertsTable || insertsInlineMath || removesLink || listFormat
     let bindsMenuOrigin =
-      command.isTableOperation || command.requiresWritableBlockInsertion
+      command.isTableOperation || command.requiresWritableInsertion
       || (sourceInsertion && !sourceShortcut) || clipboardLink || removesLink || listFormat
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
     let menuOrigin = bindsMenuOrigin ? editorState : nil
@@ -738,7 +743,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     let epoch = documentEpoch
     bridge?.requestState(
       verifyFormats: listFormat,
-      verifyTables: command.isTableOperation, verifyMathBlock: command == .insertMathBlock,
+      verifyTables: command.isTableOperation, verifyInlineMath: insertsInlineMath,
+      verifyMathBlock: command == .insertMathBlock,
       verifyHorizontalRule: command == .insertHorizontalRule, verifySourceLink: sourceLink,
       verifySourceCodeBlock: sourceCode, verifySourceTable: sourceTable,
       verifyMermaid: command == .insertMermaid, verifyFootnote: command == .insertFootnote
@@ -757,7 +763,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
           self.editorCommandWindowGeneration == windowGeneration
         else { return }
       }
-      if insertsTable || removesLink,
+      if insertsTable || removesLink || insertsInlineMath,
         self.bridge?.documentEditingPermissionGeneration != permissionGeneration
       {
         return
@@ -777,7 +783,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         {
           return
         }
-        if command.requiresWritableBlockInsertion || sourceInsertion || clipboardLink {
+        if command.requiresWritableInsertion || sourceInsertion || clipboardLink {
           guard !hadMenuWindow || menuWindow != nil, self.webView?.window === menuWindow,
             state.viewMode == origin.viewMode,
             state.sourceDraftBinding == origin.sourceDraftBinding
@@ -816,15 +822,19 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
               return false
             }
             if guardsWindow, self.editorCommandWindowGeneration != windowGeneration { return false }
-            if insertsTable, self.document?.fileURL != tableFileURL { return false }
-            if needsCommitAuthorization || removesLink,
+            if insertsTable || insertsInlineMath, self.document?.fileURL != originFileURL {
+              return false
+            }
+            if needsCommitAuthorization || removesLink || insertsInlineMath,
               self.bridge?.documentEditingPermissionGeneration != permissionGeneration
             {
               return false
             }
-            if listFormat, self.document?.canEditOriginalNow() != true { return false }
+            if listFormat || insertsInlineMath, self.document?.canEditOriginalNow() != true {
+              return false
+            }
             if !insertsTable,
-              command.requiresWritableBlockInsertion || command.isTableOperation
+              command.requiresWritableInsertion || command.isTableOperation
                 || sourceInsertion || clipboardLink || removesLink,
               !self.hasWritableDocument
             {

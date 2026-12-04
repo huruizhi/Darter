@@ -429,12 +429,16 @@ final class EditorWebViewTests: XCTestCase {
       insert.items.map { $0.isSeparatorItem ? "" : $0.title },
       [
         "表格", "", "图片…", "从剪贴板插入图片…", "链接…", "从剪贴板插入链接…", "移除链接", "",
-        "代码块", "数学公式块…", "水平分隔线", "Mermaid 图表", "脚注",
+        "代码块", "行内数学公式…", "数学公式块…", "水平分隔线", "Mermaid 图表", "脚注",
       ])
     XCTAssertEqual(insert.item(withTitle: "从剪贴板插入图片…")?.keyEquivalent, "")
     let clipboardLink = try XCTUnwrap(insert.item(withTitle: "从剪贴板插入链接…"))
     XCTAssertTrue(clipboardLink.keyEquivalent.isEmpty)
     XCTAssertEqual(clipboardLink.representedObject as? String, "insertClipboardLink")
+    let inlineMath = try XCTUnwrap(insert.item(withTitle: "行内数学公式…"))
+    XCTAssertTrue(inlineMath.keyEquivalent.isEmpty)
+    XCTAssertTrue(inlineMath.keyEquivalentModifierMask.isEmpty)
+    XCTAssertEqual(inlineMath.representedObject as? String, "insertInlineMath")
     XCTAssertEqual(insert.item(withTitle: "数学公式块…")?.keyEquivalent, "")
     XCTAssertEqual(
       insert.item(withTitle: "数学公式块…")?.representedObject as? String, "insertMathBlock")
@@ -1953,6 +1957,220 @@ final class EditorWebViewTests: XCTestCase {
     let stillHeld = try await web.evaluateJavaScript("typeof window.heldTableAction === 'string'")
     XCTAssertEqual(stillHeld as? Bool, false)
     try await assertUnchanged()
+  }
+
+  @MainActor
+  func testNativeInlineMathMenuEditsSelectedFormulaAndChecksOriginalPermissions() async throws {
+    let raw = "前 x^2 后  \r\n\r\n__保留__\n"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+    try Data(raw.utf8).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    document.fileURL = url
+    document.attachSidebarEditor(controller)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "行内数学公式…"))
+    let action = try XCTUnwrap(item.action)
+
+    func open(expected: String) async throws {
+      await refreshMenu(insert, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelector('.block-source-editor--formula textarea')?.value"
+      ) { $0 as? String == expected }
+    }
+    func click(_ title: String) async throws {
+      _ = try await web.evaluateJavaScript(
+        """
+        [...document.querySelectorAll('.block-source-editor--formula button')]
+          .find(button => button.textContent === '\(title)').click();
+        """)
+    }
+    try await selectFirstParagraph(in: web, anchor: 5, head: 2)
+    try await open(expected: "$x^2$")
+    try await click("取消")
+    let original = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(original.text.utf8), Data(raw.utf8))
+    XCTAssertEqual(original.revision, 0)
+    let restored = try await web.evaluateJavaScript(
+      "[getSelection().anchorOffset, getSelection().focusOffset]")
+    XCTAssertEqual(restored as? [Int], [5, 2])
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+
+    try await open(expected: "$x^2$")
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+    try await click("应用")
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('.block-source-status')?.textContent"
+    ) { ($0 as? String)?.contains("草稿已保留") == true }
+    XCTAssertFalse(document.isDocumentEdited)
+    try await click("取消")
+    let rejected = try await requestSnapshot(from: controller)
+    XCTAssertEqual(rejected.revision, 0)
+    XCTAssertEqual(Data(rejected.text.utf8), Data(raw.utf8))
+    document.refreshFileState()
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    document.refreshFileState()
+
+    try await open(expected: "$x^2$")
+    try await click("应用")
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('#editor math msup')"
+    ) {
+      $0 as? Bool == true
+    }
+    let committed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(
+      Data(committed.text.utf8), Data(raw.replacingOccurrences(of: "x^2", with: "$x^2$").utf8))
+    XCTAssertEqual(committed.revision, 1)
+
+    _ = try await web.evaluateJavaScript(
+      """
+      const paragraph = document.querySelector('#editor p');
+      getSelection().setBaseAndExtent(paragraph, 2, paragraph, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      """)
+    try await open(expected: "$x^2$")
+    let canDelete = try await web.evaluateJavaScript(
+      "!!document.querySelector('.block-source-delete')")
+    XCTAssertEqual(canDelete as? Bool, true)
+    try await click("取消")
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let undone = try await requestSnapshot(from: controller)
+    XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+    let undoneSelection = try await web.evaluateJavaScript(
+      "[getSelection().anchorOffset, getSelection().focusOffset]")
+    XCTAssertEqual(undoneSelection as? [Int], [5, 2])
+    XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
+  }
+
+  @MainActor
+  func testNativeSplitInlineMathMenuRequiresActiveSourceAndSettledComposition() async throws {
+    let raw = "前 😀 x^2 后  \r\n\r\n尾段\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "行内数学公式…"))
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-split').click();
+      const field = document.querySelector('textarea#editor');
+      const at = field.value.indexOf('x^2');
+      field.setSelectionRange(at, at + 3, 'backward');
+      document.querySelector('.source-split-preview').focus();
+      """)
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    controller.inkoraEditorAction(item)
+    _ = try await web.evaluateJavaScript(
+      """
+      field.focus();
+      field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      """)
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    controller.inkoraEditorAction(item)
+    let unchanged = try await web.evaluateJavaScript("field.value")
+    XCTAssertEqual(unchanged as? String, raw.replacingOccurrences(of: "\r\n", with: "\n"))
+    _ = try await web.evaluateJavaScript(
+      "field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));")
+    for _ in 0..<40 {
+      await refreshMenu(insert, using: menus, in: controller)
+      if controller.validateUserInterfaceItem(item) { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    controller.inkoraEditorAction(item)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.source-split-preview math msup')"
+    ) { $0 as? Bool == true }
+    let wrapped = try await web.evaluateJavaScript("field.value")
+    XCTAssertEqual(
+      wrapped as? String,
+      raw.replacingOccurrences(of: "x^2", with: "$x^2$").replacingOccurrences(
+        of: "\r\n", with: "\n"))
+    XCTAssertEqual(document.bridgeRevision, 0)
+    controller.inkoraUndo(nil)
+    try await waitForEditorCommand(.redo, enabled: true, in: controller)
+    let reverted = try await web.evaluateJavaScript(
+      "field.value.indexOf('$') === -1 && field.selectionDirection === 'backward' && field.selectionStart === at && field.selectionEnd === at + 3"
+    )
+    XCTAssertEqual(reverted as? Bool, true)
+    controller.inkoraRedo(nil)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.source-split-preview math msup')"
+    ) { $0 as? Bool == true }
+    _ = try await web.evaluateJavaScript("document.querySelector('.source-draft-cancel').click()")
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertEqual(Data(snapshot.text.utf8), Data(raw.utf8))
+  }
+
+  @MainActor
+  func testNativeInlineMathDialogCannotCommitAfterSwitchingWindows() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "本窗口正文\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let (otherDocument, otherController, _) = try await loadedEditor(initialText: "其他窗口\n")
+    let window = DocumentWindow(contentViewController: controller)
+    let otherWindow = DocumentWindow(contentViewController: otherController)
+    window.isReleasedWhenClosed = false
+    otherWindow.isReleasedWhenClosed = false
+    defer {
+      window.close()
+      otherWindow.close()
+      document.close()
+      otherDocument.close()
+    }
+    window.editorIsKey = true
+    XCTAssertTrue(window.makeFirstResponder(web))
+    try await selectFirstParagraph(in: web, anchor: 1, head: 1)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let insert = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(insert.item(withTitle: "行内数学公式…"))
+    await refreshMenu(insert, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    controller.inkoraEditorAction(item)
+    let dialog = "document.querySelector('.block-source-editor--formula')"
+    _ = try await waitForJavaScriptValue(in: web, script: "!!\(dialog)") { $0 as? Bool == true }
+    let preset = try await web.evaluateJavaScript(
+      "[document.activeElement.value, document.activeElement.selectionStart, document.activeElement.selectionEnd]"
+    )
+    XCTAssertEqual(preset as? NSArray, ["$x$", 1, 2])
+    window.editorIsKey = false
+    otherWindow.editorIsKey = true
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    otherWindow.editorIsKey = false
+    window.editorIsKey = true
+    _ = try await web.evaluateJavaScript(
+      "\(dialog).querySelector('.block-source-actions button:last-child').click()")
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "\(dialog)?.querySelector('.block-source-status')?.textContent"
+    ) { ($0 as? String)?.contains("草稿已保留") == true }
+    _ = try await web.evaluateJavaScript(
+      "\(dialog).querySelector('.block-source-actions button:first-of-type').click()")
+    let first = try await requestSnapshot(from: controller)
+    let other = try await requestSnapshot(from: otherController)
+    XCTAssertEqual(first.text, raw)
+    XCTAssertEqual(other.text, "其他窗口\n")
+    XCTAssertEqual(first.revision, 0)
+    XCTAssertEqual(other.revision, 0)
   }
 
   @MainActor

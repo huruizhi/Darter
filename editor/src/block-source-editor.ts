@@ -1,8 +1,9 @@
-import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
+import { DOMSerializer } from "prosemirror-model";
 import type { EditorState } from "prosemirror-state";
 import { TextAreaEditorKernel } from "./editor-kernel";
+import { proveInlineMathReplacement, type InlineMathTarget } from "./inline-math-source";
 import { eolForLine } from "./native-source-edit";
-import { parse, type Range } from "./source-document";
+import { parse } from "./source-document";
 import { buildSourceLedger, sourceToVisual } from "./source-ledger";
 import { mapRawRangeToTextarea, readRawSelection } from "./source-navigation";
 import { isWellFormed } from "./source-replacement";
@@ -12,22 +13,26 @@ import "./block-source-editor.css";
 
 interface SourceBlock {
   readonly raw: string;
-  readonly doc: PMNode;
+  readonly parsed: ReturnType<typeof parse>;
   readonly index: number;
-  readonly range: Range;
-  readonly formula?: { start: number; end: number };
+  readonly start: number;
+  readonly end: number;
+  readonly formula?: InlineMathTarget;
 }
 
 export function captureSourceBlock(raw: string, state: EditorState,
-  formula?: { pos: number; start: number; end: number }, blockPos?: number): SourceBlock | undefined {
+  formula?: InlineMathTarget, blockPos?: number): SourceBlock | undefined {
   const parsed = parse(raw);
   if (parsed.issues.length || !parsed.doc.eq(state.doc)) return undefined;
   const position = formula?.pos ?? blockPos ?? state.selection.from;
   const index = state.doc.resolve(position).index(0);
   const range = parsed.ranges[index];
+  if (!range && !parsed.ranges.length && formula?.initial !== undefined) {
+    return { raw, parsed, index, start: formula.start, end: formula.end, formula };
+  }
   if (!range || (formula ? formula.start < range.start || formula.end > range.end
     : blockPos !== undefined ? range.pos !== blockPos : state.selection.to > range.pos + range.size)) return undefined;
-  return { raw, doc: parsed.doc, index, range, formula };
+  return { raw, parsed, index, start: range.start, end: range.end, formula };
 }
 
 interface BlockSourceControls {
@@ -39,6 +44,7 @@ interface BlockSourceControls {
 interface BlockSourceActions {
   readonly draft: (raw: string, selection: RawSelection) => void;
   readonly apply: (raw: string, selection: RawSelection) => boolean;
+  readonly authorize?: () => Promise<boolean>;
   readonly cancel: () => void;
   readonly composition: (active: boolean) => void;
 }
@@ -47,18 +53,20 @@ function blockPreview(raw: string, block: SourceBlock, source: string) {
   if (!isWellFormed(source) || /\r(?!\n)/.test(source)) return undefined;
   const parsed = parse(raw);
   if (parsed.issues.length) return undefined;
-  // Removing the whole formula can also remove its enclosing paragraph.
-  if (block.formula && source === "") return { parsed };
+  if (block.formula) {
+    // Removing an existing formula can also remove its enclosing paragraph.
+    if (source === "") return block.formula.initial === undefined ? { parsed } : undefined;
+    if (!proveInlineMathReplacement(block.parsed, parsed, block.formula, source)) return undefined;
+    return { parsed, range: parsed.ranges[block.index] };
+  }
   const range = parsed.ranges[block.index];
-  const edited = block.formula ?? block.range;
-  const adjustedEnd = block.range.end + source.length - (edited.end - edited.start);
-  if (!range || range.start < block.range.start ||
+  const beforeDoc = block.parsed.doc;
+  const adjustedEnd = block.start + source.length;
+  if (!range || range.start < block.start ||
       range.end > adjustedEnd ||
-      parsed.doc.childCount !== block.doc.childCount) return undefined;
-  if (block.formula && !parsed.opaqueSpans.some(span => span.kind === "inline_math" &&
-      span.sourceStart === edited.start && span.sourceEnd === edited.start + source.length)) return undefined;
+      parsed.doc.childCount !== beforeDoc.childCount) return undefined;
   for (let index = 0; index < parsed.doc.childCount; index++) {
-    if (index !== block.index && !parsed.doc.child(index).eq(block.doc.child(index))) return undefined;
+    if (index !== block.index && !parsed.doc.child(index).eq(beforeDoc.child(index))) return undefined;
   }
   return { parsed, range, node: parsed.doc.child(block.index) };
 }
@@ -72,8 +80,8 @@ export function mountBlockSourceEditor(
   const document = parent.ownerDocument;
   const window = document.defaultView!;
   const { raw } = block;
-  const range = block.formula ?? block.range;
-  const original = raw.slice(range.start, range.end);
+  const range = block.formula ?? block;
+  const original = block.formula?.initial ?? raw.slice(range.start, range.end);
   const dialog = document.createElement("dialog");
   dialog.className = "block-source-editor";
   dialog.setAttribute("aria-label", block.formula ? "编辑行内公式" : "编辑当前块的 Markdown");
@@ -110,7 +118,8 @@ export function mountBlockSourceEditor(
   cancelButton.textContent = "取消";
   const footer = document.createElement("div");
   footer.className = "block-source-actions";
-  const deleteButton = block.formula ? document.createElement("button") : undefined;
+  const deleteButton = block.formula && block.formula.initial === undefined
+    ? document.createElement("button") : undefined;
   if (deleteButton) {
     deleteButton.type = "button";
     deleteButton.className = "block-source-delete";
@@ -122,7 +131,7 @@ export function mountBlockSourceEditor(
 
   const draft = () => {
     const input = kernel.getText();
-    const source = block.formula && input === "$$" ? "" : input;
+    const source = deleteButton && input === "$$" ? "" : input;
     const removingFormula = !!block.formula && source === "";
     const candidate = raw.slice(0, range.start) + source + raw.slice(range.end);
     const current = removingFormula ? undefined : readRawSelection(source, area.value,
@@ -133,6 +142,10 @@ export function mountBlockSourceEditor(
     } };
   };
   let timer: number | undefined;
+  let compositionTimer: number | undefined;
+  let draftGeneration = 0;
+  let awaitingAuthorization = false;
+  const inputPending = () => block.formula ? kernel.composingOrSettling : kernel.composing;
   let lastPreview: ReturnType<typeof blockPreview>;
   let displayedSource: string | undefined;
   const refreshPreview = () => {
@@ -148,7 +161,7 @@ export function mountBlockSourceEditor(
       renderInlineMath(formula, current.source);
       preview.append(formula);
     } else if (lastPreview?.node) {
-      const dom = DOMSerializer.fromSchema(block.doc.type.schema).serializeNode(lastPreview.node, { document });
+      const dom = DOMSerializer.fromSchema(block.parsed.doc.type.schema).serializeNode(lastPreview.node, { document });
       preview.append(dom);
       // The draft renderer is read-only and does not activate document links.
       preview.querySelectorAll("a[href]").forEach(anchor => anchor.removeAttribute("href"));
@@ -156,14 +169,11 @@ export function mountBlockSourceEditor(
     status.textContent = lastPreview
       ? (current.removingFormula ? "应用后删除公式" : "")
       : (block.formula ? "请用一对 $ 包住公式" : "修改需保留一个完整块，且不能改变邻近块。");
-    applyButton.disabled = kernel.composing || !lastPreview;
+    applyButton.disabled = inputPending() || awaitingAuthorization || !lastPreview;
     return current;
   };
-  const apply = (): boolean => {
-    if (kernel.composing) return false;
-    const current = refreshPreview();
-    if (!lastPreview) return false;
-    const { parsed, range: updatedRange } = lastPreview;
+  const commit = (current: ReturnType<typeof draft>, proof: NonNullable<typeof lastPreview>): boolean => {
+    const { parsed, range: updatedRange } = proof;
     const ledger = buildSourceLedger(current.candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence);
     const mapped = ledger.ok && sourceToVisual(ledger.ledger, current.selection.anchor, current.selection.head,
       { collapsedAffinity: current.selection.affinity }).ok;
@@ -175,23 +185,60 @@ export function mountBlockSourceEditor(
     status.textContent = "块源码无法应用，草稿已保留。";
     return false;
   };
-  const cancel = (): void => { if (!kernel.composing) actions.cancel(); };
+  const apply = (): boolean => {
+    if (inputPending() || awaitingAuthorization) return false;
+    const current = refreshPreview();
+    const proof = lastPreview;
+    if (!proof) return false;
+    if (!actions.authorize) return commit(current, proof);
+    const generation = draftGeneration;
+    awaitingAuthorization = true;
+    applyButton.disabled = true;
+    const finish = (authorized: boolean) => {
+      awaitingAuthorization = false;
+      if (!dialog.isConnected) return;
+      const latest = refreshPreview();
+      applyButton.disabled = inputPending() || !lastPreview;
+      if (authorized && !inputPending() && generation === draftGeneration && latest.source === current.source &&
+          dialog.contains(document.activeElement)) {
+        commit(latest, proof);
+      } else if (!authorized) {
+        status.textContent = "当前文档无法应用公式，草稿已保留。";
+      }
+    };
+    void actions.authorize().then(finish, () => finish(false));
+    return true;
+  };
+  const cancel = (): void => { if (!inputPending()) actions.cancel(); };
   const unsubscribe = kernel.onChange(() => {
+    draftGeneration++;
     const current = draft();
     actions.draft(current.candidate, current.selection);
     window.clearTimeout(timer);
     timer = window.setTimeout(refreshPreview, 65);
   });
   const unsubscribeComposition = kernel.onCompositionChange(active => {
-    if (active) window.clearTimeout(timer);
-    applyButton.disabled = active || !lastPreview;
-    if (deleteButton) deleteButton.disabled = active;
-    actions.composition(active);
-    if (!active) refreshPreview();
+    window.clearTimeout(compositionTimer);
+    if (active) {
+      draftGeneration++;
+      window.clearTimeout(timer);
+      applyButton.disabled = true;
+      if (deleteButton) deleteButton.disabled = true;
+      actions.composition(true);
+      return;
+    }
+    const settle = () => {
+      actions.composition(false);
+      if (deleteButton) deleteButton.disabled = false;
+      refreshPreview();
+      applyButton.disabled = awaitingAuthorization || !lastPreview;
+    };
+    if (block.formula) compositionTimer = window.setTimeout(settle, Math.ceil(kernel.compositionSettlingMilliseconds) + 1);
+    else settle();
   });
   applyButton.addEventListener("click", apply);
   deleteButton?.addEventListener("click", () => {
-    if (kernel.composing) return;
+    if (inputPending()) return;
     kernel.setText("");
     apply();
   });
@@ -199,7 +246,7 @@ export function mountBlockSourceEditor(
   dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
   dialog.addEventListener("keydown", event => {
     event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229 || kernel.composing) return;
+    if (event.isComposing || event.keyCode === 229 || inputPending()) return;
     if (event.key === "Escape") {
       event.preventDefault();
       cancel();
@@ -222,6 +269,7 @@ export function mountBlockSourceEditor(
     apply,
     destroy: () => {
       window.clearTimeout(timer);
+      window.clearTimeout(compositionTimer);
       unsubscribe();
       unsubscribeComposition();
       dialog.remove();

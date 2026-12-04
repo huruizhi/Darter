@@ -42,6 +42,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     insertMenu.addItem(.separator())
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
+    addEditorAction("行内数学公式…", .insertInlineMath, to: insertMenu, modifiers: [])
     addEditorAction("数学公式块…", .insertMathBlock, to: insertMenu, modifiers: [])
     addEditorAction("水平分隔线", .insertHorizontalRule, to: insertMenu, modifiers: [])
     addEditorAction("Mermaid 图表", .insertMermaid, to: insertMenu, modifiers: [])
@@ -213,7 +214,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     controller.refreshEditorCommands(
       verifyFormats: menu === formatMenu,
       verifyTables: menu === tableMenu || menu === tableAlignmentMenu,
-      verifyMathBlock: menu === insertMenu, verifyHorizontalRule: menu === insertMenu,
+      verifyInlineMath: menu === insertMenu, verifyMathBlock: menu === insertMenu,
+      verifyHorizontalRule: menu === insertMenu,
       verifySourceLink: menu === insertMenu, verifySourceCodeBlock: menu === insertMenu,
       verifySourceTable: menu === tableMenu,
       verifyMermaid: menu === insertMenu, verifyFootnote: menu === insertMenu

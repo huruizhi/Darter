@@ -11,7 +11,7 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 - 文档相关命令携带非空 `documentID` 和非负、JavaScript safe integer `revision`。
 - 正文只出现在 `loadDocument.text`、`snapshotReady.text` 与 `markSaved.text`，必须作为 JSON string 原样传输。
 
-原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink` 和 `darterFormulaCopy` 分别对链接面板和公式另存请求回复布尔值。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。正文、修订和草稿状态仍通过 v1 命令与事件同步。
+原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink` 和 `darterFormulaCopy` 分别对链接面板和公式另存请求回复布尔值。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。`darterInlineMath` 按原生命令请求 ID 授权行内公式动作及可视对话框的提交。正文、修订和草稿状态仍通过 v1 命令与事件同步。
 
 ## Revision 不变量
 
@@ -66,7 +66,7 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 }
 ```
 
-基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。分栏中执行 `sourceMode` 只关闭预览，保留源码草稿和有向选区。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`removeLink`、`insertCodeBlock`、`insertMathBlock`、`insertHorizontalRule`、`insertMermaid`、`find`、`showReplace`、`findNext`、`findPrevious`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
+基础历史命令为 `undo`、`redo`。修改已接受原文时增加一次 revision，源码草稿内的历史操作保留当前 revision。扩展动作通过可选的 `state.availableCommands` 协商。`splitMode` 切换整篇源码的只读预览分栏，`blockSource` 打开块源码面板，`sourceMode` 和 `visualMode` 切换编辑面。分栏中执行 `sourceMode` 只关闭预览，保留源码草稿和有向选区。源码沿用 `applySource` 和 `cancelSource`，内容改变时才发布 revision。其余扩展动作包括 `insertTable`、`insertLink`、`removeLink`、`insertCodeBlock`、`insertInlineMath`、`insertMathBlock`、`insertHorizontalRule`、`insertMermaid`、`find`、`showReplace`、`findNext`、`findPrevious`、`toggleOutline`、`readingWidth760`、`readingWidth900`。Native 只向 Web 发送对方声明支持的动作。
 
 每条命令校验当前document/revision/requestID，成功用相同requestID的`stateChanged`确认。`insertTable`还必须携带同次queryState取得的`selectionAnchor/selectionHead`；Web逐项比较当前有向raw选区，同版本caret移动也拒绝，不能改投新光标。模式、导航、布局以及no-op源码提交不增加revision，不写history/dirty；插表、有效源码提交等已接受内容变化恰好增加一次。拒绝返回`command_rejected`，不静默忽略。所有扩展动作在Web执行时重新检查composition、模式、草稿及相关文本控件焦点；能力列表是即时资格提示，不是绕过守卫的许可。
 
@@ -81,6 +81,8 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 「水平分隔线」使用 `insertHorizontalRule`。展开「插入」菜单及派发动作时发送可选的 `queryState(verifyHorizontalRule: true)` 验证落点，普通状态消息复用当前选区已有的证明。该动作共用同一磁盘写权限、焦点、修订和有向原文选区检查。成功时一次提交分隔线与必需的换行，光标留在分隔线后，撤销恢复原字节及有向选区。
 
 源码和分栏的左侧编辑区通过 `stateChanged.state.sourceDraftBinding` 提供可选的 `loadRequestID`、`draftVersion` 和 `viewMode`。此时 `selectionAnchor`、`selectionHead` 是同次采样的草稿 UTF-16 有向偏移。Native 核对菜单采样与派发前查询，将绑定连同文档、当前原文修订和选区一并传回 `executeCommand`。Web 执行前核对加载身份、草稿版本、焦点、模式、选区、写权限和组合输入状态。源码水平线写入活动草稿并更新分栏预览，撤销和重做留在草稿历史内。显式提交后才更新当前原文修订。
+
+展开「插入」菜单和派发 `insertInlineMath` 时，以 `queryState(verifyInlineMath: true)` 验证有向选区。可视模式打开局部行内公式对话框，确认时解析候选原文，核对目标 `SYN-D009` 片段的精确范围和其余投影，再由 Native 核对原窗口、文档、修订及磁盘写权限。取消保留原文、选区和历史。源码与分栏源码侧沿用草稿绑定，解析证明确立后直接写入一次草稿历史并更新分栏预览。折叠光标插入 `$x$` 并选中 `x`。
 
 源码 `insertCodeBlock` 沿用这份草稿绑定。展开插入菜单和派发前发送 `queryState(verifySourceCodeBlock: true)`，验证选区及其触及的最后一个顶层块外侧落点。已有代码内部、保护范围和无法确认的边界拒绝动作。解析器确认闭合的顶层围栏允许在闭合行右端的折叠光标处向后插入，包括文件没有末尾换行的情况。一次草稿编辑插入闭合围栏，保留选中原文，并将光标移到围栏正文。
 

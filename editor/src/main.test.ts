@@ -283,6 +283,146 @@ it("原生 ⌘F 打开单行查找，最右侧唯一侧栏按钮展开左侧大�
   expect(css).toMatch(/\.native-chrome[\s\S]*\.search-toggle\s*\{\s*display:\s*none/s);
 });
 
+it("可视行内公式取消保留原文和反向选区，确认仅提交一步历史", async () => {
+  const h = await bootMain();
+  const documentID = "inline-math-visual";
+  const raw = "前 x^2 后  \r\n\r\n__保留__  \n";
+  h.receive({ type: "loadDocument", requestID: "inline-math-load", documentID, revision: 0, text: raw });
+  const editor = () => h.editorHost().querySelector<HTMLElement>("#editor")!;
+  const setSelection = (anchor: number, head: number) => {
+    const view = editor();
+    view.focus();
+    const text = view.querySelector("p")!.firstChild!;
+    h.dom.window.getSelection()!.setBaseAndExtent(text, anchor, text, head);
+    document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  };
+  const open = (id: string) => {
+    h.receive({ type: "queryState", requestID: "query-" + id, verifyInlineMath: true });
+    const { availableCommands, selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+    expect(availableCommands).toContain("insertInlineMath");
+    h.receive({ type: "executeCommand", requestID: id, command: "insertInlineMath", documentID,
+      revision: h.lastRevision(), selectionAnchor, selectionHead });
+    return h.editorHost().querySelector<HTMLTextAreaElement>(".block-source-editor--formula textarea")!;
+  };
+  let snapshotCount = 0;
+  const snapshot = (revision: number, text: string) => {
+    h.receive({ type: "createSnapshot", requestID: "inline-math-snapshot-" + ++snapshotCount, documentID, revision });
+    expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text });
+  };
+  const button = (name: string) =>
+    [...h.editorHost().querySelectorAll<HTMLButtonElement>(".block-source-editor--formula button")]
+      .find(element => element.textContent === name)!;
+  setSelection(5, 2);
+  const draft = open("cancel");
+  expect(draft.value).toBe("$x^2$");
+  button("取消").click();
+  snapshot(0, raw);
+  expect(h.dom.window.getSelection()).toMatchObject({ anchorOffset: 5, focusOffset: 2 });
+
+  const invalid = open("invalid");
+  for (const value of ["$$", "", "$ x$", "$x$ 和 $y$"]) {
+    invalid.value = value;
+    invalid.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+    button("应用").click();
+    expect(button("应用").disabled).toBe(true);
+    expect(h.lastRevision()).toBe(0);
+  }
+  invalid.value = "$y_1$";
+  invalid.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  await vi.waitFor(() => expect(button("应用").disabled).toBe(false));
+  button("应用").click();
+  snapshot(1, raw.replace("x^2", "$y_1$"));
+  expect(editor().querySelector("math msub")).not.toBeNull();
+  h.receive({ type: "executeCommand", requestID: "undo-formula", command: "undo", documentID, revision: 1 });
+  snapshot(2, raw);
+  expect(h.dom.window.getSelection()).toMatchObject({ anchorOffset: 5, focusOffset: 2 });
+  expect(h.sent.at(-2)?.state?.canUndo).toBe(false);
+
+  setSelection(2, 2);
+  const collapsed = open("collapsed");
+  expect([collapsed.value, collapsed.selectionStart, collapsed.selectionEnd]).toEqual(["$x$", 1, 2]);
+  button("取消").click();
+  snapshot(2, raw);
+});
+
+it.each(["source", "split"] as const)("行内公式在 %s 中仅写入活动草稿并保留字节和有向历史", async mode => {
+  const h = await bootMain();
+  const documentID = "inline-math-source";
+  const raw = "\uFEFF前😀 x^2 后  \r\n\n__保留__  \r\n";
+  h.receive({ type: "loadDocument", requestID: "inline-math-load", documentID, revision: 0, text: raw });
+  h.receive({ type: "executeCommand", requestID: "enter-draft", documentID, revision: 0,
+    command: mode === "split" ? "splitMode" : "sourceMode" });
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.focus();
+  const from = area.value.indexOf("x^2");
+  const to = from + 3;
+  area.setSelectionRange(from, to, "backward");
+
+  h.receive({ type: "queryState", requestID: "inline-math-target", verifyInlineMath: true });
+  const { sourceDraftBinding, selectionAnchor, selectionHead, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertInlineMath");
+  expect(sourceDraftBinding).toMatchObject({ loadRequestID: "inline-math-load", viewMode: mode });
+  h.receive({ type: "executeCommand", requestID: "insert-inline-math", command: "insertInlineMath",
+    documentID, revision: 0, sourceDraftBinding, selectionAnchor, selectionHead });
+  const fieldSelection = () => [area.selectionStart, area.selectionEnd, area.selectionDirection];
+  expect(fieldSelection()).toEqual([from + 1, to + 1, "backward"]);
+  expect(h.lastRevision()).toBe(0);
+  if (mode === "split") expect(h.editorHost().querySelector(".source-split-preview math msup")).not.toBeNull();
+  h.receive({ type: "executeCommand", requestID: "undo-inline-math", command: "undo", documentID, revision: 0 });
+  expect(area.value).toBe(raw.replaceAll("\r\n", "\n"));
+  expect(fieldSelection()).toEqual([from, to, "backward"]);
+  h.receive({ type: "executeCommand", requestID: "redo-inline-math", command: "redo", documentID, revision: 0 });
+  expect(fieldSelection()).toEqual([from + 1, to + 1, "backward"]);
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "inline-math-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw.replace("x^2", "$x^2$") });
+});
+
+it.each([
+  ["  x", 1, 3],
+  ["x  ", 0, 2],
+  ["一行\n二行", 1, 4],
+  ["前 $ 美元 后", 2, 6],
+  ["前 `code` 后", 4, 4],
+  ["前 [文字](https://example.test) 后", 4, 5],
+  ["前 [[别名]] 后", 5, 5],
+  ["前 $x$ 后", 3, 3],
+  ["价格 10 20", 3, 6],
+  ["价格 1020", 3, 5],
+  ["前 \\ 后", 3, 3],
+  ["前 ==不支持== 后", 0, 1],
+])("源码行内公式拒绝不安全落点 %s (%i, %i)", async (raw, from, to) => {
+  const h = await bootMain();
+  h.receive({ type: "loadDocument", requestID: "inline-math-load", documentID: "inline-math", revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(from, to);
+  h.receive({ type: "queryState", requestID: "inline-math-query", verifyInlineMath: true });
+  expect(h.sent.at(-1)?.state?.availableCommands).not.toContain("insertInlineMath");
+  expect(area.value).toBe(raw);
+});
+
+it.each([
+  ["", 0, "$x$", [1, 2]],
+  ["前后", 1, "前$x$后", [2, 3]],
+  ["标题\n====", 2, "标题$x$\n====", [3, 4]],
+])("源码行内公式在 %j 的光标处插入并精确选中 x", async (raw, at, expected, offsets) => {
+  const h = await bootMain();
+  const documentID = "inline-math-caret";
+  h.receive({ type: "loadDocument", requestID: "inline-math-load", documentID, revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(at, at);
+  h.receive({ type: "queryState", requestID: "inline-math-target", verifyInlineMath: true });
+  const { sourceDraftBinding, selectionAnchor, selectionHead, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("insertInlineMath");
+  h.receive({ type: "executeCommand", requestID: "insert-inline-math", command: "insertInlineMath",
+    documentID, revision: 0, sourceDraftBinding, selectionAnchor, selectionHead });
+  expect(area.value).toBe(expected);
+  expect([area.selectionStart, area.selectionEnd]).toEqual(offsets);
+  expect(h.lastRevision()).toBe(0);
+});
+
 it.each([
   { command: "formatBold", key: "b", formatted: "**中文**正文" },
   { command: "formatItalic", key: "i", formatted: "*中文*正文" },
@@ -1355,7 +1495,7 @@ it.each(["insertMathBlock", "insertHorizontalRule"])("%s 没有可证明的顶�
 });
 
 it.each([
-  ...["formatBold", "insertLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid"]
+  ...["formatBold", "insertLink", "insertCodeBlock", "insertInlineMath", "insertMathBlock", "insertHorizontalRule", "insertMermaid"]
     .map(command => ({ command, raw: "中文正文\r\n", selector: "p" })),
   ...["formatTaskList", "formatIndentList", "formatOutdentList"]
     .map(command => ({ command, raw: "- 父项\r\n  - 邻项\n  - [X] 中文正文  \r\n", selector: "li[data-task-state] p" })),
@@ -1369,7 +1509,8 @@ it.each([
     expect(h.sent.find(message => message.requestID === id)).toMatchObject({ type: "editorError", code: expected });
   };
   const unavailable = (id: string) => {
-    h.receive({ type: "queryState", requestID: id, verifyFormats: true, verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
+    h.receive({ type: "queryState", requestID: id, verifyFormats: true, verifyInlineMath: true,
+      verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
     expect(h.sent.at(-1)?.state).toMatchObject({ availableCommands: expect.not.arrayContaining([command]) });
   };
   attempt("no-document", "editor_not_ready");
@@ -1381,7 +1522,7 @@ it.each([
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
   h.receive({ type: "queryState", requestID: "guard-target", observeCommands: true, verifyFormats: true,
-    verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
+    verifyInlineMath: true, verifyMathBlock: true, verifyHorizontalRule: true, verifyMermaid: true });
   expect(h.sent.at(-1)?.state).toMatchObject({ ...binding, availableCommands: expect.arrayContaining([command]) });
   attempt("wrong-document", "stale_revision", { documentID: "previous" });
   attempt("wrong-revision", "stale_revision", { revision: 1 });
@@ -1392,7 +1533,7 @@ it.each([
   attempt("pending-selection");
   selection.setBaseAndExtent(text, 2, text, 0);
   document.dispatchEvent(new h.dom.window.Event("selectionchange"));
-  if (command.startsWith("format") && command !== "formatBold") {
+  if ((command.startsWith("format") && command !== "formatBold") || command === "insertInlineMath") {
     const permission = { type: "setBlockMathEditingAllowed", documentID: "format", loadRequestID: "guard-load" };
     h.receive({ ...permission, requestID: "guard-revoke", blockMathEditingAllowed: false });
     unavailable("permission-availability");
@@ -1418,6 +1559,7 @@ it.each([
   const sourceVerification = {
     verifyHorizontalRule: command === "insertHorizontalRule",
     verifySourceLink: command === "insertLink",
+    verifyInlineMath: command === "insertInlineMath",
     verifyMathBlock: command === "insertMathBlock",
     verifyMermaid: command === "insertMermaid",
   };
@@ -1463,6 +1605,11 @@ it.each([
     command: "insertMathBlock",
     verification: { verifyMathBlock: true },
     expected: "\uFEFF甲段\r\n\r\n$$\r\n\r\n$$\r\n\n乙段\r\n",
+  },
+  {
+    command: "insertInlineMath",
+    verification: { verifyInlineMath: true },
+    expected: "\uFEFF$甲$段\r\n\n乙段\r\n",
   },
   {
     command: "insertMermaid",

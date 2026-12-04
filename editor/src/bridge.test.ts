@@ -10,7 +10,7 @@ import {
 
 describe("Bridge protocol v1 contracts", () => {
   it.each(["verifyFormats", "verifyHorizontalRule", "verifySourceLink", "verifySourceCodeBlock",
-    "verifySourceTable", "verifyMermaid", "verifyFootnote"])("accepts an optional boolean for %s", field => {
+    "verifySourceTable", "verifyMermaid", "verifyFootnote", "verifyInlineMath"])("accepts an optional boolean for %s", field => {
     const query = { protocolVersion: 1, type: "queryState", requestID: "format-menu" };
     expect(decodeNativeCommand(JSON.stringify({ ...query, [field]: true })))
       .toEqual({ ...query, [field]: true });
