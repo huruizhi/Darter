@@ -1,25 +1,17 @@
 import { EditorState } from "prosemirror-state";
 import type { LinkAttrs } from "./inline-formatting";
 import { normalizeMarkdownLink, parse, schema } from "./source-document";
-import { buildSourceLedger, sourceToVisual } from "./source-ledger";
+import { sourceToVisual } from "./source-ledger";
+import type { SourceDraftInlineContext } from "./source-draft-inline";
 import type { DirectedSelection } from "./source-search";
 import { escapeEditableText } from "./visual-replacement";
 
-export function sourceDraftLinkContext(raw: string) {
-  try {
-    const parsed = parse(raw);
-    if (parsed.issues.length) return;
-    const built = buildSourceLedger(raw, parsed.doc, parsed.ranges, parsed.tokenEvidence);
-    if (built.ok) return { raw, doc: parsed.doc, ledger: built.ledger };
-  } catch {
-    // Source that cannot be attributed to the canonical projection has no safe target.
-  }
-}
+export { sourceDraftInlineContext as sourceDraftLinkContext } from "./source-draft-inline";
 
 export type SourceDraftLinkPlan = (attrs: LinkAttrs) => { raw: string; caret: number } | undefined;
 
 export function sourceDraftLinkPlan(
-  context: ReturnType<typeof sourceDraftLinkContext>, selection: DirectedSelection,
+  context: SourceDraftInlineContext | undefined, selection: DirectedSelection,
 ): SourceDraftLinkPlan | undefined {
   if (!context) return;
   const { raw, doc, ledger } = context;

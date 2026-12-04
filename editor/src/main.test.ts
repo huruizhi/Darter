@@ -1417,6 +1417,7 @@ it.each([
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
   const sourceVerification = {
+    verifyFormats: command === "formatBold",
     verifyHorizontalRule: command === "insertHorizontalRule",
     verifySourceLink: command === "insertLink",
     verifyMathBlock: command === "insertMathBlock",
@@ -1700,6 +1701,85 @@ it.each(["draft", "selection", "preview", "composition", "permission", "window"]
   },
 );
 
+it("分栏源码的粗体菜单保留反向选区和草稿历史，并立即更新预览", async () => {
+  const h = await bootMain();
+  const documentID = "source-inline";
+  const raw = "\uFEFF前 中文 后\r\n\r\n尾段  \n";
+  h.receive({ type: "loadDocument", requestID: "load-inline", documentID, revision: 0, text: raw });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(3, 5, "backward");
+  h.receive({ type: "queryState", requestID: "query-inline", verifyFormats: true });
+  const { selectionAnchor, selectionHead, sourceDraftBinding, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("formatBold");
+  h.receive({ type: "executeCommand", requestID: "bold-inline", command: "formatBold", documentID, revision: 0,
+    selectionAnchor, selectionHead, sourceDraftBinding });
+  expect(area.value).toBe("\uFEFF前 **中文** 后\n\n尾段  \n");
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([5, 7, "backward"]);
+  expect(h.dom.window.document.querySelector(".source-split-preview strong")?.textContent).toBe("中文");
+  h.receive({ type: "executeCommand", requestID: "undo-inline", command: "undo", documentID, revision: 0 });
+  expect(area.value).toBe(raw.replaceAll("\r\n", "\n"));
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([3, 5, "backward"]);
+  h.sourceCancel().click();
+  h.receive({ type: "createSnapshot", requestID: "canceled-inline", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
+it("源码行内命令拒绝过期草稿、权限代次变化、组合输入和预览焦点", async () => {
+  const h = await bootMain();
+  const documentID = "inline-guards";
+  const loadRequestID = "inline-guards-load";
+  const revision = 0;
+  const raw = "正文和 [链接](./目标)\r\n";
+  h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision, text: raw });
+  const dom = h.dom.window;
+  dom.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  let request = 0;
+  const query = () => {
+    h.receive({ type: "queryState", requestID: `inline-query-${request++}`, verifyFormats: true, verifySourceLink: true });
+    return h.sent.at(-1)!.state!;
+  };
+  const command = "formatBold";
+  const execute = ({ selectionAnchor, selectionHead, sourceDraftBinding }: ReturnType<typeof query>) => {
+    const requestID = `inline-execute-${request++}`;
+    h.receive({ type: "executeCommand", requestID, command, documentID, revision,
+      selectionAnchor, selectionHead, sourceDraftBinding });
+    expect(h.sent.find(message => message.requestID === requestID)).toMatchObject({ code: "command_rejected" });
+  };
+  area.setSelectionRange(1, 1);
+  expect(query().availableCommands).not.toContain(command);
+  area.setSelectionRange(0, 2, "backward");
+  const beforeTyping = query();
+  expect(beforeTyping.availableCommands).toContain(command);
+  area.value = "新段和 [链接](./目标)\n";
+  area.dispatchEvent(new dom.InputEvent("input", { bubbles: true }));
+  area.setSelectionRange(0, 2, "backward");
+  const beforePermission = query();
+  expect(beforePermission.availableCommands).toContain(command);
+  execute(beforeTyping);
+
+  for (const allowed of [false, true]) {
+    h.receive({ type: "setBlockMathEditingAllowed", requestID: `inline-permission-${allowed}`,
+      documentID, loadRequestID, blockMathEditingAllowed: allowed });
+    expect(query().availableCommands?.includes(command)).toBe(allowed);
+  }
+  execute(beforePermission);
+  const beforeComposition = query();
+  area.dispatchEvent(new dom.CompositionEvent("compositionstart", { bubbles: true }));
+  expect(query().availableCommands).not.toContain(command);
+  execute(beforeComposition);
+  area.dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true }));
+  await settle();
+  const beforePreview = query();
+  expect(beforePreview.availableCommands).toContain(command);
+  dom.document.querySelector<HTMLElement>(".source-split-preview")!.focus();
+  expect(query().availableCommands).not.toContain(command);
+  execute(beforePreview);
+  expect(area.value).toBe("新段和 [链接](./目标)\n");
+  expect(h.lastRevision()).toBe(revision);
+});
+
 it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {
   const h = await bootMain();
   const documentID = "source-link";
@@ -1803,8 +1883,9 @@ it.each([
 it("源码链接只在显式查询时证明落点，普通选区事件无需读取原文偏移", async () => {
   const h = await bootMain();
   const linkDraft = await import("./source-draft-link");
+  const inlineDraft = await import("./source-draft-inline");
   const navigation = await import("./source-navigation");
-  const build = vi.spyOn(linkDraft, "sourceDraftLinkContext");
+  const build = vi.spyOn(inlineDraft, "sourceDraftInlineContext");
   const plan = vi.spyOn(linkDraft, "sourceDraftLinkPlan");
   const read = vi.spyOn(navigation, "readRawSelection");
   try {
@@ -1830,6 +1911,7 @@ it("源码链接只在显式查询时证明落点，普通选区事件无需读�
     h.receive({ type: "queryState", requestID: "verify-source-link-query", verifySourceLink: true });
     const verified = h.sent.at(-1)!.state!;
     expect(verified.availableCommands).toContain("insertLink");
+    expect(build).toHaveBeenCalledTimes(1);
     expect(plan).toHaveBeenCalledTimes(1);
     read.mockClear();
     h.receive({ type: "queryState", requestID: "warm-source-link-query" });

@@ -21,6 +21,7 @@ import {
   type EditorRuntimeStatus,
   type RuntimeChangeKind,
 } from "./editor-runtime";
+import { isSourceDraftInlineCommand, sourceDraftInlineCommands, type SourceDraftInlineCommand } from "./source-draft-inline";
 import type { LinkAttrs } from "./inline-formatting";
 import type { TableInsertionAuthorization } from "./table-size-dialog";
 import { requiresTableAuthorization } from "./table-commands";
@@ -514,7 +515,7 @@ function matchesAuthorizedFootnoteTarget(command: EditorCommandRequest): boolean
   const current = runtime;
   if (!current || !documentEditingAllowed || editorCommandsBlocked(current) || auxiliaryFocus(current) ||
       command.loadRequestID !== acceptedLoadRequestID) return false;
-  if (current.mode === "source" || command.sourceDraftBinding) return matchesSourceInsertion(command, "insertFootnote");
+  if (current.mode === "source" || command.sourceDraftBinding) return matchesSourceDraftCommand(command, "insertFootnote");
   if (current.mode !== "visual") return false;
   const selection = current.directedSelection;
   return command.selectionAnchor === selection.selectionAnchor && command.selectionHead === selection.selectionHead;
@@ -573,7 +574,7 @@ async function receiveClipboardLinkCommand(command: EditorCommandRequest): Promi
     if (!owner || runtime !== owner || !loadRequestID || acceptedLoadRequestID !== loadRequestID ||
         command.documentID !== activeDocumentID || command.revision !== activeRevision ||
         !documentEditingAllowed || editorCommandsBlocked(owner) || auxiliaryFocus(owner)) return false;
-    if (owner.mode === "source" || command.sourceDraftBinding) return matchesSourceInsertion(command, "insertLink");
+    if (owner.mode === "source" || command.sourceDraftBinding) return matchesSourceDraftCommand(command, "insertLink");
     const selection = owner.directedSelection;
     return selection.selectionAnchor === command.selectionAnchor && selection.selectionHead === command.selectionHead &&
       availableEditorCommands().includes("insertClipboardLink");
@@ -617,7 +618,14 @@ function editorCommandState(verification?: CommandVerification) {
   if (sourceMath) availableCommands.push("insertMathBlock");
   if (sourceMermaid) availableCommands.push("insertMermaid");
   if (sourceFootnote) availableCommands.push("insertFootnote");
-  const target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceMath ?? sourceMermaid ?? sourceFootnote;
+  let target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceMath ?? sourceMermaid ?? sourceFootnote;
+  for (const command of sourceDraftInlineCommands) {
+    const inlineTarget = sourceCommandTarget(command, command === "removeLink"
+      ? verification?.verifySourceLink : verification?.verifyFormats);
+    if (!inlineTarget) continue;
+    availableCommands.push(command);
+    target ??= inlineTarget;
+  }
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
     ? runtime.sourceShortcutBindingVersion?.() : undefined;
   const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
@@ -648,14 +656,17 @@ function isDirectSourceDraftInsertion(
     command === "insertCodeBlock" || command === "insertMathBlock" || command === "insertMermaid";
 }
 
-function sourceCommandTarget(command: SourceDraftInsertion, verify = false) {
+function sourceCommandTarget(command: SourceDraftInsertion | SourceDraftInlineCommand, verify = false) {
   if (!runtime || auxiliaryFocus(runtime) || editorCommandsBlocked(runtime)) return;
+  if (isSourceDraftInlineCommand(command)) return runtime.sourceDraftInlineTarget?.(command, verify);
   return command === "insertLink" ? runtime.sourceLinkTarget?.(verify) : runtime.sourceDraftBlockTarget?.(command, verify);
 }
 
-function matchesSourceInsertion(command: EditorCommandRequest, insertion: SourceDraftInsertion): boolean {
+function matchesSourceDraftCommand(
+  command: EditorCommandRequest, action: SourceDraftInsertion | SourceDraftInlineCommand,
+): boolean {
   const binding = command.sourceDraftBinding;
-  const target = sourceCommandTarget(insertion);
+  const target = sourceCommandTarget(action);
   return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
     binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
     command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head;
@@ -696,7 +707,7 @@ function openNativeTableInsertion(command: EditorCommandRequest): boolean {
     }
   };
   if (owner.mode === "source" || command.sourceDraftBinding) {
-    return matchesSourceInsertion(command, "insertTable") &&
+    return matchesSourceDraftCommand(command, "insertTable") &&
       (owner.requestSourceTable?.(confirmInsertion) ?? false);
   }
   return availableEditorCommands().includes("insertTable") &&
@@ -1308,6 +1319,7 @@ window.darter = {
             // Native also sends this notification on key-window loss with unchanged writability.
             footnoteAuthorizationGeneration += 1;
             if (documentEditingAllowed !== command.blockMathEditingAllowed) tableInsertionPermissionGeneration += 1;
+            runtime?.invalidateSourceCommandTarget?.();
             documentEditingAllowed = command.blockMathEditingAllowed;
             runtime?.invalidateVisualTableProof?.();
             updateModeControls();
@@ -1477,9 +1489,14 @@ window.darter = {
                 ? (runtime?.undo() ?? false) : (runtime?.redo() ?? false));
             }
             if (command.command === "insertTable") return openNativeTableInsertion(command);
+            if (isSourceDraftInlineCommand(command.command) &&
+                (runtime?.mode === "source" || command.sourceDraftBinding)) {
+              return matchesSourceDraftCommand(command, command.command) &&
+                (runtime?.applySourceDraftInline?.(command.command) ?? false);
+            }
             if (isDirectSourceDraftInsertion(command.command) &&
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
-              if (!matchesSourceInsertion(command, command.command)) return false;
+              if (!matchesSourceDraftCommand(command, command.command)) return false;
               if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
               return runtime?.applySourceDraftBlock?.(command.command) ?? false;
             }
