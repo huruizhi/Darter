@@ -318,21 +318,9 @@ type TableSourceCell = { start: number; end: number; anchor: number };
 
 function tablePipeOffsets(text: string): number[] {
   const offsets: number[] = [];
-  let codeDelimiter = "";
   for (let index = 0; index < text.length; index++) {
-    if (text[index] === "`") {
-      let end = index + 1;
-      while (text[end] === "`") end++;
-      const run = text.slice(index, end);
-      if (!codeDelimiter) codeDelimiter = run;
-      else if (run === codeDelimiter) codeDelimiter = "";
-      index = end - 1;
-      continue;
-    }
-    if (text[index] !== "|" || codeDelimiter) continue;
-    let slashes = 0;
-    for (let before = index - 1; before >= 0 && text[before] === "\\"; before--) slashes++;
-    if (slashes % 2 === 0) offsets.push(index);
+    // Match markdown-it's escapedSplit before inline parsing, including in code spans.
+    if (text[index] === "|" && text[index - 1] !== "\\") offsets.push(index);
   }
   return offsets;
 }

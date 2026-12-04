@@ -42,7 +42,8 @@ import { planDraftHorizontalRule } from "./horizontal-rule-source";
 import { planDraftCodeBlock, planDraftMathBlock, planDraftMermaid, planDraftTable } from "./source-draft-block";
 import { planDraftFootnote } from "./source-draft-footnote";
 import { planDraftInlineMath, type InlineMathTarget } from "./inline-math-source";
-import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
+import { sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
+import { planSourceDraftInline, sourceDraftInlineContext, type SourceDraftInlineCommand, type SourceDraftInlinePlan } from "./source-draft-inline";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
 import type { Node as PMNode } from "prosemirror-model";
@@ -186,8 +187,11 @@ export interface EditorRuntime {
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
+  invalidateSourceCommandTarget?(): void;
   sourceDraftInsertionTarget?(command: SourceDraftInsertionCommand, verify: boolean): SourceDraftCommandTarget | undefined;
   applySourceDraftInsertion?(command: Exclude<SourceDraftInsertionCommand, "insertTable" | "insertFootnote">): boolean;
+  sourceDraftInlineTarget?(command: SourceDraftInlineCommand, verify: boolean): SourceDraftCommandTarget | undefined;
+  applySourceDraftInline?(command: SourceDraftInlineCommand): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
@@ -271,7 +275,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     target: SourceDraftCommandTarget;
     plan: DraftInsertionPlan | undefined;
   }>();
-  private draftLinkContext?: { raw: string; context: ReturnType<typeof sourceDraftLinkContext> };
+  private readonly sourceDraftInlineProofs = new Map<SourceDraftInlineCommand, {
+    target: SourceDraftCommandTarget;
+    plan: SourceDraftInlinePlan | undefined;
+  }>();
+  private draftInlineContext?: { raw: string; context: ReturnType<typeof sourceDraftInlineContext> };
   private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
   private openingSourcePanel = false;
   private textArea: HTMLTextAreaElement | undefined;
@@ -350,10 +358,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private invalidateSourceCommandTarget(): void {
+  invalidateSourceCommandTarget(): void {
     this.sourceDraftVersion += 1;
     this.sourceSelectionRead = undefined;
     this.sourceDraftInsertionProofs.clear();
+    this.sourceDraftInlineProofs.clear();
     this.sourceLinkProof = undefined;
   }
 
@@ -390,7 +399,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const cached = this.sourceSelectionRead;
     if (cached?.raw === raw && cached.value === value) return cached.result;
     const result = readRawSelection(raw, value, ...selection);
-    if (!result.ok && (this.sourceDraftInsertionProofs.size || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
+    if (!result.ok && (this.sourceDraftInsertionProofs.size || this.sourceDraftInlineProofs.size || this.sourceLinkProof)) {
+      this.invalidateSourceCommandTarget();
+    }
     this.sourceSelectionRead = { raw, value, result };
     return result;
   }
@@ -435,8 +446,33 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return () => {
       const current = this.sourceDraftTarget();
       return !!current && this.sourceDraftInsertionProofs.get(command) === proof &&
-        sameDraftTarget(target, current) && this.writeSourceDraftInsertion(current, plan);
+        sameDraftTarget(target, current) && this.applySourceDraftEdit(current, plan);
     };
+  }
+
+  sourceDraftInlineTarget(command: SourceDraftInlineCommand, verify: boolean): SourceDraftCommandTarget | undefined {
+    if (!verify && !this.sourceDraftInlineProofs.has(command)) return;
+    const target = this.sourceShortcutBindingVersion() === undefined ? undefined : this.sourceDraftTarget();
+    if (!target) return;
+    const proof = this.sourceDraftInlineProofs.get(command);
+    if (sameDraftTarget(proof?.target, target)) return proof?.plan ? target : undefined;
+    if (!verify) return;
+    const plan = planSourceDraftInline(this.inlineContextFor(target.raw), target.selection, command);
+    this.sourceDraftInlineProofs.set(command, { target, plan });
+    if (plan) return target;
+  }
+
+  applySourceDraftInline(command: SourceDraftInlineCommand): boolean {
+    const target = this.sourceDraftInlineTarget(command, false);
+    const plan = this.sourceDraftInlineProofs.get(command)?.plan;
+    return !!target && !!plan && this.applySourceDraftEdit(target, plan);
+  }
+
+  private inlineContextFor(raw: string) {
+    if (this.draftInlineContext?.raw !== raw) {
+      this.draftInlineContext = { raw, context: sourceDraftInlineContext(raw) };
+    }
+    return this.draftInlineContext.context;
   }
 
   sourceLinkTarget(verify: boolean): SourceDraftCommandTarget | undefined {
@@ -449,10 +485,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const target = this.sourceDraftTarget();
     if (!target) return;
     if (!sameDraftTarget(this.sourceLinkProof?.target, target)) {
-      if (this.draftLinkContext?.raw !== target.raw) {
-        this.draftLinkContext = { raw: target.raw, context: sourceDraftLinkContext(target.raw) };
-      }
-      const plan = sourceDraftLinkPlan(this.draftLinkContext.context, target.selection);
+      const plan = sourceDraftLinkPlan(this.inlineContextFor(target.raw), target.selection);
       this.sourceLinkProof = { target, plan: plan?.({ href: "./link" }) ? plan : undefined };
     }
     return this.sourceLinkProof?.plan ? target : undefined;
@@ -475,7 +508,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         try {
           normalizedLinkAttrs(attrs);
           const insertion = plan(attrs);
-          if (insertion && this.writeSourceDraftInsertion(target, insertion)) {
+          if (insertion && this.applySourceDraftEdit(target, insertion)) {
             return { ok: true, value: { changed: true } };
           }
           return { ok: false, message: "链接地址或标题无法安全写入当前源码" };
@@ -489,14 +522,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private writeSourceDraftInsertion(
-    target: SourceDraftCommandTarget, plan: DraftInsertionPlan,
+  private applySourceDraftEdit(
+    target: SourceDraftCommandTarget, plan: DraftInsertionPlan | SourceDraftInlinePlan,
   ): boolean {
     if (!this.sourceKernel || !this.textArea) return false;
-    const selection = {
-      ...("caret" in plan ? { anchor: plan.caret, head: plan.caret } : plan.selection),
-      affinity: "right" as const,
-    };
+    const selection = "selection" in plan ? { ...plan.selection, affinity: target.selection.affinity } :
+      { anchor: plan.caret, head: plan.caret, affinity: "right" as const };
     if (!this.session.updateDraft(plan.raw, selection)) return false;
     this.sourceDraftPast.push({ raw: target.raw, selection: target.selection });
     this.sourceDraftFuture.length = 0;
@@ -1359,7 +1390,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         apply: size => {
           const plan = size.columns === DEFAULT_TABLE_SIZE.columns && size.rows === DEFAULT_TABLE_SIZE.rows
             ? proof.plan : planDraftTable(target.raw, target.selection, size);
-          return !!plan && this.writeSourceDraftInsertion(target, plan);
+          return !!plan && this.applySourceDraftEdit(target, plan);
         },
         closed: restoreFocus => {
           this.tableDialog = undefined;
@@ -2136,7 +2167,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private destroySurface(): void {
     this.sourceTextareaSelection = undefined;
-    this.draftLinkContext = undefined;
+    this.draftInlineContext = undefined;
     this.linkRemovalProof = undefined;
     this.resetSourceDraftHistory();
     this.sourcePreview?.destroy();

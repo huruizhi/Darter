@@ -266,6 +266,16 @@ function delimiterAt(text: string, start: number, delimiter: string): number {
   return -1;
 }
 
+function codeCloser(text: string, start: number, to: number, width: number): number {
+  for (let at = text.indexOf('`', start); at >= 0 && at < to;) {
+    let end = at + 1;
+    while (end < to && text[end] === '`') end++;
+    if (end - at === width) return at;
+    at = text.indexOf('`', end);
+  }
+  return -1;
+}
+
 function scanLinkTail(text: string, pos: number): { end: number; hrefStart: number; hrefEnd: number; titleStart?: number; titleEnd?: number; href: string; title: string | null } | undefined {
   if (text[pos] !== '(') return undefined;
   let cursor = pos + 1;
@@ -369,7 +379,7 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
       let openerEnd = i + 1;
       while (openerEnd < to && text[openerEnd] === '`') openerEnd++;
       const marker = text.slice(i, openerEnd);
-      const close = delimiterAt(text, openerEnd, marker);
+      const close = codeCloser(text, openerEnd, to, marker.length);
       if (close >= 0 && close < to) {
         addHidden(state, input, i, openerEnd, 'delimiter', 'code-open', owner);
         let contentStart = openerEnd;
@@ -397,6 +407,9 @@ function scanInline(state: ScanState, input: InlineInput, from = 0, to = input.t
         i = close + marker.length;
         continue;
       }
+      scanPlain(state, input, i, openerEnd, role, 'text', owner);
+      i = openerEnd;
+      continue;
     }
 
     // Inline image/link. Bracket ownership is lexical; destination text can

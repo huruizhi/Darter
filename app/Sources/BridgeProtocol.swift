@@ -99,6 +99,13 @@ enum BridgeEditorCommand: String, Codable {
   var isListFormat: Bool {
     self == .formatTaskList || self == .formatIndentList || self == .formatOutdentList
   }
+
+  var isSourceInlineFormat: Bool {
+    switch self {
+    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .removeLink: true
+    default: false
+    }
+  }
 }
 
 enum BridgeEditorViewMode: String, Codable {

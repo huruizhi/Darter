@@ -4,6 +4,15 @@ final class EditorViewMenu: NSMenu {}
 
 @MainActor
 final class EditorCommandMenus: NSObject, NSMenuDelegate {
+  static let inlineFormatShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] =
+    [
+      ("粗体", .formatBold, "b", [.command]),
+      ("斜体", .formatItalic, "i", [.command]),
+      ("删除线", .formatStrike, "X", [.command, .shift]),
+      ("行内代码", .formatInlineCode, "e", [.command]),
+    ]
+  static let removeLinkShortcut: (String, BridgeEditorCommand, String, NSEvent.ModifierFlags) =
+    ("移除链接", .removeLink, "K", [.command, .shift])
   static let listFormatShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] = [
     ("任务列表", .formatTaskList, "x", [.command, .option]),
     ("增加列表缩进", .formatIndentList, "]", [.command]),
@@ -38,7 +47,8 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     addEditorAction("从剪贴板插入图片…", .insertClipboardImage, to: insertMenu, modifiers: [])
     addEditorAction("链接…", .insertLink, to: insertMenu, key: "k")
     addEditorAction("从剪贴板插入链接…", .insertClipboardLink, to: insertMenu, modifiers: [])
-    addEditorAction("移除链接", .removeLink, to: insertMenu, key: "K", modifiers: [.command, .shift])
+    let (unlinkTitle, unlink, unlinkKey, unlinkModifiers) = Self.removeLinkShortcut
+    addEditorAction(unlinkTitle, unlink, to: insertMenu, key: unlinkKey, modifiers: unlinkModifiers)
     insertMenu.addItem(.separator())
     addEditorAction(
       "代码块", .insertCodeBlock, to: insertMenu, key: "c", modifiers: [.command, .option])
@@ -126,11 +136,10 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
 
   private func installFormatMenu(in mainMenu: NSMenu) {
     let menu = NSMenu(title: "格式")
-    addEditorAction("粗体", .formatBold, to: menu, key: "b")
-    addEditorAction("斜体", .formatItalic, to: menu, key: "i")
     // AppKit matches the shifted characters produced by these key equivalents.
-    addEditorAction("删除线", .formatStrike, to: menu, key: "X", modifiers: [.command, .shift])
-    addEditorAction("行内代码", .formatInlineCode, to: menu, key: "e")
+    for (title, command, key, modifiers) in Self.inlineFormatShortcuts {
+      addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
+    }
     menu.addItem(.separator())
     let textStyles: [(String, BridgeEditorCommand)] = [
       ("正文", .formatParagraph), ("一级标题", .formatHeading1), ("二级标题", .formatHeading2),
