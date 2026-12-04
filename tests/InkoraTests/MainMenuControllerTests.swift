@@ -261,6 +261,7 @@ final class MainMenuControllerTests: XCTestCase {
     for entry in [
       "文件", "新建\t⌘N", "另存为…\t⇧⌘S", "清除行内格式\t⌘\\",
       "切换源码分栏预览\t⇧F6", "提交源码草稿\t⌥⌘↩",
+      "提升标题级别\t⌥⌘]", "降低标题级别\t⌥⌘[",
     ] {
       XCTAssertTrue(textView.string.contains(entry), entry)
     }

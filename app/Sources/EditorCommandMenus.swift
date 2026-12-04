@@ -23,6 +23,11 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     textStyles.enumerated().map { index, style in
       (style.0, style.1, String(index), [.command, .option])
     }
+  static let headingStepShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] =
+    [
+      ("提升标题级别", .formatIncreaseHeading, "]", [.command, .option]),
+      ("降低标题级别", .formatDecreaseHeading, "[", [.command, .option]),
+    ]
   static let listFormatShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] = [
     ("任务列表", .formatTaskList, "x", [.command, .option]),
     ("增加列表缩进", .formatIndentList, "]", [.command]),
@@ -158,7 +163,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
     }
     menu.addItem(.separator())
-    for (title, command, key, modifiers) in Self.textStyleShortcuts {
+    for (title, command, key, modifiers) in Self.textStyleShortcuts + Self.headingStepShortcuts {
       addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
     }
     menu.addItem(.separator())

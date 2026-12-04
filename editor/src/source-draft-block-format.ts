@@ -1,7 +1,7 @@
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
-import { indentListItem, outdentListItem, selectedListItemDepth, toggleTaskList } from "./block-editing";
-import type { SourceBlockFormatCommand } from "./bridge";
+import { indentListItem, outdentListItem, selectedListItemDepth, steppedHeadingLevel, toggleTaskList } from "./block-editing";
+import { isHeadingStepCommand, type SourceBlockFormatCommand } from "./bridge";
 import { applyNativePatches, eolForLine, topLevelBlockContentEnd, type NativePatch, type SourcePosition } from "./native-source-edit";
 import { sameListContent } from "./list-gap-projection";
 import { parseWithTextblockEvidence as parseFormatSource, schema } from "./source-document";
@@ -11,7 +11,7 @@ import type { DirectedSelection } from "./source-search";
 import { lineTable, type AcceptedListMarker } from "./source-token-provenance";
 import { planNativeTransaction } from "./source-transaction";
 
-export type SourceBlockFormatPlan = { raw: string; selection: DirectedSelection };
+export type SourceBlockFormatPlan = { raw: string; selection: DirectedSelection; patches: NativePatch[] };
 type Lines = ReturnType<typeof lineTable>;
 type BlockFormatTarget = {
   level?: number;
@@ -46,7 +46,8 @@ function blankBlockCandidates(command: SourceBlockFormatCommand) {
     case "formatQuote": return [{ insert: "> ", node: schema.nodes.blockquote.create(null, paragraph) }];
     case "formatParagraph": case "formatIndentList": case "formatOutdentList": return [];
     default: {
-      const level = headingLevels[command];
+      const level = isHeadingStepCommand(command) ? steppedHeadingLevel(0, command) : headingLevels[command];
+      if (level === undefined) return [];
       return [{ insert: "#".repeat(level) + " ", node: schema.nodes.heading.create({ level }) }];
     }
   }
@@ -62,7 +63,8 @@ function blankBlockFormat(raw: string, selection: DirectedSelection, parsed: Par
     plan(command: SourceBlockFormatCommand): SourceBlockFormatPlan | undefined {
       try {
         for (const { insert, node } of blankBlockCandidates(command)) {
-          const candidate = applyNativePatches(raw, [{ from: at, to: at, insert }]);
+          const patches = [{ from: at, to: at, insert }];
+          const candidate = applyNativePatches(raw, patches);
           const after = parseFormatSource(candidate);
           if (after.issues.length || after.ranges.length !== parsed.ranges.length + 1 || !after.doc.child(index).eq(node) ||
               !buildSourceLedger(candidate, after.doc, after.ranges, after.tokenEvidence).ok) continue;
@@ -73,7 +75,7 @@ function blankBlockFormat(raw: string, selection: DirectedSelection, parsed: Par
             return next.start === range.start + delta && next.end === range.end + delta && parsed.doc.child(i).eq(after.doc.child(nextIndex));
           })) continue;
           const caret = at + insert.length;
-          return { raw: candidate, selection: { ...selection, anchor: caret, head: caret } };
+          return { raw: candidate, selection: { ...selection, anchor: caret, head: caret }, patches };
         }
       } catch {
         // A syntactically ambiguous blank line cannot host a new block.
@@ -91,7 +93,7 @@ function quotePrefix(line: Lines[number]): string {
   return /^(?:\uFEFF)?((?: {0,3}>[\t ]?)+)/.exec(line.text)?.[1] ?? "";
 }
 
-function headingPatches(raw: string, ownedLines: Lines, block: PMNode, level: number): BlockFormatPatch[] | undefined {
+function headingPatches(raw: string, ownedLines: Lines, block: PMNode, level: number, headingStep: boolean): BlockFormatPatch[] | undefined {
   const first = ownedLines[0];
   const start = lineBodyStart(first);
   const tail = raw.slice(start, first.contentEnd);
@@ -127,7 +129,10 @@ function headingPatches(raw: string, ownedLines: Lines, block: PMNode, level: nu
   }
   const opening = /^(#{1,6})([\t ]*|$)/.exec(tail);
   if (!opening || opening[1].length !== block.attrs.level) return;
-  if (level) return [{ from: start, to: start + opening[1].length, insert: hashes }];
+  if (level) {
+    const insert = headingStep && tail === opening[1] ? hashes + " " : hashes;
+    return [{ from: start, to: start + opening[1].length, insert }];
+  }
   const afterOpening = opening[0].length;
   if (!block.content.size) {
     const closing = /^#+(?=[\t ]*$)/.exec(tail.slice(afterOpening));
@@ -141,6 +146,25 @@ function headingPatches(raw: string, ownedLines: Lines, block: PMNode, level: nu
     patches.push({ from: closeStart, to: closeStart + closing[0].length, insert: "" });
   }
   return patches;
+}
+
+function headingBoundaryEscape(raw: string, line: Lines[number], block: PMNode, level: number,
+  patches: BlockFormatPatch[]): BlockFormatPatch | undefined {
+  let offset: number | undefined;
+  if (level && (block.type === schema.nodes.paragraph || block.attrs.style === "setext" && level > 2)) {
+    // A literal final hash run would become ATX closing syntax.
+    const start = lineBodyStart(line);
+    const closing = /(?:^|[\t ])(#+)[\t ]*$/.exec(raw.slice(start, line.contentEnd));
+    if (closing) offset = start + closing.index + closing[0].indexOf("#");
+  } else if (!level && block.attrs.style === "atx" && block.content.size > 0) {
+    // Removing the ATX prefix can expose punctuation as a new block marker.
+    const start = patches[0].to;
+    const tail = raw.slice(start, patches[1]?.from ?? line.contentEnd);
+    const ordered = /^\d{1,9}(?=[.)](?:[\t ]|$))/.exec(tail);
+    if (ordered) offset = start + ordered[0].length;
+    else if (/^[#>+*`~_\[-]/.test(tail)) offset = start;
+  }
+  if (offset !== undefined) return { from: offset, to: offset, insert: "\\", keepCaretBefore: true };
 }
 
 function offsetAfterPatches(offset: number, patches: readonly NativePatch[], affinity: "left" | "right"): number {
@@ -248,7 +272,7 @@ export function sourceDraftBlockFormatTarget(raw: string, selection: DirectedSel
         offset > other || patches.some(patch => patch.from === offset && patch.keepCaretBefore) ? "left" : "right");
       const anchor = mapEndpoint(selection.anchor, selection.head);
       const head = mapEndpoint(selection.head, selection.anchor);
-      return { raw: candidate, selection: { ...selection, anchor, head } };
+      return { raw: candidate, selection: { ...selection, anchor, head }, patches };
     }
 
     function replaceBlock(replacement: PMNode): PMNode | undefined {
@@ -312,9 +336,10 @@ export function sourceDraftBlockFormatTarget(raw: string, selection: DirectedSel
       }
     }
 
+    const currentLevel = block?.type === schema.nodes.heading ? Number(block.attrs.level) :
+      block?.type === schema.nodes.paragraph ? 0 : undefined;
     return {
-      level: block?.type === schema.nodes.heading ? Number(block.attrs.level) :
-        block?.type === schema.nodes.paragraph && !depth ? 0 : undefined,
+      level: currentLevel === 0 && depth ? undefined : currentLevel,
       taskListActive: depth > 0 && state.selection.$from.node(depth).attrs.task === true,
       plan(command: SourceBlockFormatCommand): SourceBlockFormatPlan | undefined {
         try {
@@ -332,8 +357,10 @@ export function sourceDraftBlockFormatTarget(raw: string, selection: DirectedSel
           }
           if (command !== "formatTaskList" && command !== "formatIndentList" && command !== "formatOutdentList") {
             if (!block || !blockLines) return;
-            const level = headingLevels[command];
-            const patches = headingPatches(raw, blockLines, block, level);
+            const stepping = isHeadingStepCommand(command);
+            const level = stepping ? steppedHeadingLevel(currentLevel, command) : headingLevels[command];
+            if (level === undefined) return;
+            const patches = headingPatches(raw, blockLines, block, level, stepping);
             if (!patches) return;
             const setext = block.attrs.style === "setext" || block.type === schema.nodes.paragraph && blockLines.length > 1;
             const style = setext && level <= 2 ? "setext" : "atx";
@@ -343,17 +370,34 @@ export function sourceDraftBlockFormatTarget(raw: string, selection: DirectedSel
             if (!expected) return;
             const matches = (after: ParsedDraft) => after.doc.eq(expected);
             const direct = prove(patches, matches);
-            if (direct || level || block.attrs.style !== "atx") return direct;
+            if (direct) return direct;
+            const line = blockLines[0];
+            const escape = stepping && headingBoundaryEscape(raw, line, block, level, patches);
+            const escaped = escape && [...patches, escape];
+            const withEscape = escaped ? prove(escaped, matches) : undefined;
+            if (withEscape || level || block.attrs.style !== "atx") return withEscape;
             if (!block.content.size) {
               const withoutEmpty = state.tr.delete($from.before(), $from.after()).doc;
               return prove(patches, after => after.doc.eq(withoutEmpty));
             }
-            const line = blockLines[0];
-            if (line.end === line.contentEnd) return;
-            // A heading can be adjacent to a paragraph without a blank line.
-            // A new separator preserves their distinct contents after conversion.
-            const separator = raw.slice(line.contentEnd, line.end) + quotePrefix(line);
-            return prove([...patches, { from: line.contentEnd, to: line.contentEnd, insert: separator, keepCaretBefore: true }], matches);
+            // ATX headings can interrupt paragraphs on either side. Add only
+            // the separators needed to keep the surrounding blocks distinct.
+            const quote = quotePrefix(line);
+            const eol = eolForLine(raw, line.contentEnd);
+            const trailing = { from: line.contentEnd, to: line.contentEnd, insert: eol + quote, keepCaretBefore: true };
+            const hasTrailingLine = line.end > line.contentEnd;
+            for (const delimiters of escaped ? [patches, escaped] : [patches]) {
+              const afterOnly = hasTrailingLine ? prove([...delimiters, trailing], matches) : undefined;
+              if (afterOnly || !stepping) return afterOnly;
+              const [opening, ...rest] = delimiters;
+              const leading = { from: line.start, to: line.start, insert: quote + eol };
+              const before = line.start === opening.from
+                ? [{ ...opening, insert: leading.insert + opening.insert }, ...rest]
+                : [leading, ...delimiters];
+              const separated = prove(before, matches) ?? (hasTrailingLine ? prove([...before, trailing], matches) : undefined);
+              if (separated) return separated;
+            }
+            return;
           }
           let transaction: Transaction | undefined;
           listCommands[command](state, tr => { transaction = tr; });

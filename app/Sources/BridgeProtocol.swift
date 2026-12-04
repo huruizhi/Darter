@@ -47,6 +47,7 @@ enum BridgeEditorCommand: String, Codable {
   case formatBold, formatItalic, formatStrike, formatInlineCode, formatClearInline
   case formatParagraph, formatHeading1, formatHeading2, formatHeading3, formatHeading4,
     formatHeading5, formatHeading6
+  case formatIncreaseHeading, formatDecreaseHeading
   case formatOrderedList, formatBulletList, formatQuote
   case formatTaskList, formatIndentList, formatOutdentList
 
@@ -96,7 +97,8 @@ enum BridgeEditorCommand: String, Codable {
     switch self {
     case .formatParagraph, .formatHeading1, .formatHeading2, .formatHeading3, .formatHeading4,
       .formatHeading5,
-      .formatHeading6, .formatOrderedList, .formatBulletList, .formatQuote,
+      .formatHeading6, .formatIncreaseHeading, .formatDecreaseHeading,
+      .formatOrderedList, .formatBulletList, .formatQuote,
       .formatTaskList, .formatIndentList, .formatOutdentList:
       true
     default: false
@@ -105,6 +107,10 @@ enum BridgeEditorCommand: String, Codable {
 
   var isListFormat: Bool {
     self == .formatTaskList || self == .formatIndentList || self == .formatOutdentList
+  }
+
+  var isHeadingStep: Bool {
+    self == .formatIncreaseHeading || self == .formatDecreaseHeading
   }
 
   var isSourceInlineFormat: Bool {

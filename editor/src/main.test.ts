@@ -583,6 +583,132 @@ async function bootFormatRegression(raw: string) {
   return { state, select, execute, format, replaceSelectedText, snapshot, linkEditor: h.linkEditor };
 }
 
+it("可视标题升降保留 Setext 下划线与行内写法，并逐步撤销、重做", async () => {
+  const body = "\uFEFF__中文__ &amp; 正文  ";
+  const suffix = "\r\n\n__保留__  \r\n";
+  const raw = body + "\r\n====\t" + suffix;
+  const h = await bootFormatRegression(raw);
+  h.select("h1 strong", 2, 0);
+  const { selectionAnchor, selectionHead, availableCommands } = h.state();
+  expect(availableCommands).toContain("formatDecreaseHeading");
+  expect(availableCommands).not.toContain("formatIncreaseHeading");
+  expect(h.execute("formatDecreaseHeading")).toMatchObject({ state: { revision: 1 } });
+  const h2 = body + "\r\n----\t" + suffix;
+  expect(h.snapshot()).toMatchObject({ text: h2 });
+  expect(h.execute("formatDecreaseHeading")).toMatchObject({ state: { revision: 2 } });
+  const h3 = "\uFEFF### " + body.slice(1) + "\r\n\t" + suffix;
+  expect(h.snapshot()).toMatchObject({ text: h3 });
+  const after = h.state();
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: h2 });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: raw });
+  expect(h.state()).toMatchObject({ selectionAnchor, selectionHead, canUndo: false });
+  h.execute("redo");
+  h.execute("redo");
+  expect(h.snapshot()).toMatchObject({ text: h3 });
+  expect(h.state()).toMatchObject({ selectionAnchor: after.selectionAnchor, selectionHead: after.selectionHead });
+});
+
+it("空正文提升后光标位于标题标记之后，降低空标题后仍可继续输入", async () => {
+  const h = await bootFormatRegression("");
+  h.select("p", 0, 0);
+  expect(h.execute("formatIncreaseHeading")).toMatchObject({ state: { revision: 1 } });
+  expect(h.snapshot()).toMatchObject({ text: "###### " });
+  expect(h.state()).toMatchObject({ selectionAnchor: 7, selectionHead: 7 });
+  expect(h.execute("formatDecreaseHeading")).toMatchObject({ state: { revision: 2 } });
+  expect(h.snapshot()).toMatchObject({ text: " " });
+  expect(h.state()).toMatchObject({ selectionAnchor: 1, selectionHead: 1 });
+});
+
+it.each([
+  ["## 正文", "h2", "# 正文", 2],
+  ["######", "h6", "##### ", 6],
+  ["  正文", "p", "  ###### 正文", 9],
+] as const)("可视文首块 %j 从首个可见位置提升", async (raw, selector, expected, caret) => {
+  const h = await bootFormatRegression(raw);
+  h.select(selector, 0, 0);
+  expect(h.execute("formatIncreaseHeading")).toMatchObject({
+    state: { revision: 1, selectionAnchor: caret, selectionHead: caret },
+  });
+  expect(h.snapshot()).toMatchObject({ text: expected });
+});
+
+it.each([[2, 0, "backward"], [0, 2, "forward"]] as const)(
+  "可视提升标题后切到源码，选区 %s → %s 不包含前缀",
+  async (anchor, head, direction) => {
+    const h = await bootFormatRegression("正文");
+    h.select("p", anchor, head);
+    expect(h.execute("formatIncreaseHeading")).toMatchObject({
+      state: { revision: 1, selectionAnchor: anchor + 7, selectionHead: head + 7 },
+    });
+    h.execute("sourceMode");
+    expect(h.state()).toMatchObject({ viewMode: "source" });
+    const area = document.querySelector<HTMLTextAreaElement>("textarea#editor")!;
+    expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([7, 9, direction]);
+  },
+);
+
+it("可视降低标题时选中的字面列表标记保留在反向选区", async () => {
+  const raw = "###### - 标题  \r\n";
+  const h = await bootFormatRegression(raw);
+  h.select("h6", 4, 0);
+  expect(h.execute("formatDecreaseHeading")).toMatchObject({
+    state: { revision: 1, selectionAnchor: 5, selectionHead: 0 },
+  });
+  expect(h.snapshot()).toMatchObject({ text: "\\- 标题  \r\n" });
+  h.execute("undo");
+  expect(h.snapshot()).toMatchObject({ text: raw });
+  expect(h.state()).toMatchObject({ selectionAnchor: 11, selectionHead: 7 });
+});
+
+it("分栏标题升降和草稿撤销实时更新可定位的大纲", async () => {
+  const h = await bootMain();
+  const documentID = "split-heading-outline";
+  const raw = "\uFEFF保留  \r\n\n## 标题\r\n\n后续  ";
+  h.receive({ type: "loadDocument", requestID: "split-heading-load", documentID, revision: 0, text: raw });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(area.value.indexOf("标题"), area.value.indexOf("标题") + 2, "backward");
+  h.receive({ type: "queryState", requestID: "split-heading-proof", verifyFormats: true });
+  const { sourceDraftBinding, selectionAnchor, selectionHead } = h.sent.at(-1)!.state!;
+  h.receive({ type: "executeCommand", requestID: "split-heading-step", documentID, revision: 0,
+    command: "formatDecreaseHeading", sourceDraftBinding, selectionAnchor, selectionHead });
+
+  expect(h.editorHost().querySelector(".source-split-preview h3")?.textContent).toBe("标题");
+  await vi.waitFor(() => expect(h.headingButtons()[0]?.classList.contains("analysis-panel-level-3")).toBe(true));
+  h.headingButtons()[0].click();
+  expect(area.selectionStart).toBe(area.value.indexOf("### 标题"));
+  h.receive({ type: "executeCommand", requestID: "split-heading-undo", documentID, revision: 0, command: "undo" });
+  await vi.waitFor(() => expect(h.headingButtons()[0]?.classList.contains("analysis-panel-level-2")).toBe(true));
+  expect(area.selectionDirection).toBe("backward");
+  h.receive({ type: "executeCommand", requestID: "split-heading-redo", documentID, revision: 0, command: "redo" });
+  await vi.waitFor(() => expect(h.headingButtons()[0]?.classList.contains("analysis-panel-level-3")).toBe(true));
+  h.sourceMode().click();
+  await vi.waitFor(() => expect(h.headingButtons()[0]?.classList.contains("analysis-panel-level-2")).toBe(true));
+  const offsetBeforeClick = area.selectionStart;
+  h.headingButtons()[0].click();
+  expect(area.selectionStart).toBe(offsetBeforeClick);
+  h.sourceCancel().click();
+  await vi.waitFor(() => expect(h.headingButtons()[0]?.classList.contains("analysis-panel-level-2")).toBe(true));
+  h.receive({ type: "createSnapshot", requestID: "split-heading-snapshot", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
+it.each([
+  ["```js\n代码\n```", "pre code", "pre code"],
+  ["| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |", "td", "td"],
+  ["段落\n\n# 标题", "h1", "p"],
+])("可视标题升降拒绝无法转换的块或选区 %j", async (raw, anchor, head) => {
+  const h = await bootFormatRegression(raw);
+  h.select(anchor, 1, 0, head);
+  for (const command of ["formatIncreaseHeading", "formatDecreaseHeading"]) {
+    expect(h.state().availableCommands).not.toContain(command);
+    expect(h.execute(command)).toMatchObject({ code: "command_rejected" });
+  }
+  expect(h.snapshot()).toMatchObject({ text: raw, revision: 0 });
+});
+
 it.each(["菜单桥接", "快捷键"])("%s 移除光标下链接并精确撤销和重做", async via => {
   const suffix = "\r\n\r\n__保留__  \n";
   const raw = '\uFEFF前 [中文](<./目标> \'标)题\') 后' + suffix;
@@ -2022,6 +2148,17 @@ it.each([
   ["formatHeading4", "正文", "#### 正文", "h4"],
   ["formatHeading5", "正文", "##### 正文", "h5"],
   ["formatHeading6", "正文", "###### 正文", "h6"],
+  ["formatIncreaseHeading", "__正文__ &amp; ", "###### __正文__ &amp; ", "h6"],
+  ["formatDecreaseHeading", "__正文__  \r\n====\t", "__正文__  \r\n----\t", "h2"],
+  ["formatDecreaseHeading", "__正文__  \r\n----\t", "### __正文__  \r\n\t", "h3"],
+  ["formatDecreaseHeading", "###### 正文 ###  ", "正文  ", "p"],
+  ["formatDecreaseHeading", "前段\r\n###### 正文", "前段\r\n\r\n正文", "p"],
+  ["formatDecreaseHeading", "前段\n###### 正文\r\n后段", "前段\n\r\n正文\r\n\r\n后段", "p"],
+  ["formatIncreaseHeading", "正文 ##  ", "###### 正文 \\##  ", "h6"],
+  ["formatDecreaseHeading", "###### - 正文", "\\- 正文", "p"],
+  ["formatDecreaseHeading", "###### 1. 正文", "1\\. 正文", "p"],
+  ["formatIncreaseHeading", "- 首段\r\n\r\n  正文", "- 首段\r\n\r\n  ###### 正文", "li h6"],
+  ["formatDecreaseHeading", "- 首段\r\n\r\n  ###### 正文", "- 首段\r\n\r\n  正文", "li p"],
   ["formatParagraph", "### 正文 ###  ", "正文  ", "p"],
   ["formatParagraph", "## 正文\r\n下段", "正文\r\n\r\n下段", "p"],
   ["formatParagraph", "> ## 正文\n> 下段", "> 正文\n> \n> 下段", "blockquote p"],
@@ -2039,7 +2176,7 @@ it.each([
   ["formatIndentList", "+ 父项\r\n  + 子项\n  + [X] 正文", "+ 父项\r\n  + 子项\n    + [X] 正文", "ul ul ul li"],
   ["formatOutdentList", "1. 父项\r\n   1. [X] 正文", "1. 父项\r\n1. [X] 正文", "ol li:nth-child(2)"],
   ["formatQuote", "正文  \r\n次行\t", "> 正文  \r\n> 次行\t", "blockquote"],
-] as const)("源码格式 %s 只改目标定界符", async (command, initial, transformed, selector) => {
+] as const)("源码格式 %s 只改 %j 的目标定界符", async (command, initial, transformed, selector) => {
   const h = await bootMain();
   const documentID = "source-block-format";
   const raw = `\uFEFF${initial}\r\n\n尾段  \r\n`;
@@ -2098,6 +2235,8 @@ it.each([
   ["# ###", 3, "formatParagraph", ""],
   ["## \t", 0, "formatParagraph", " \t"],
   ["##  \r\n\r\n后段", 0, "formatParagraph", "  \r\n\r\n后段"],
+  ["前段\r\n###### 正文", 11, "formatDecreaseHeading", "前段\r\n\r\n正文"],
+  ["######", 6, "formatIncreaseHeading", "##### "],
   ["- [X] 正文", 2, "formatTaskList", "- 正文"],
 ])("源码光标可在已归属的块前缀和空行应用格式 %j @ %d", async (raw, offset, command, expected) => {
   const h = await bootMain();

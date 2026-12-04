@@ -31,14 +31,15 @@ import { Plugin, TextSelection, type Selection, type Transaction, type Command }
 import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { withFormatProof, type FormatProof } from "./format-proof";
+import type { HeadingStepCommand } from "./bridge";
 import { inkoraSchema } from "./schema";
 
-export function setHeading(level: number): Command {
+export function setHeading(level: number, style: "atx" | "setext" = "atx"): Command {
   if (!Number.isInteger(level) || level < 1 || level > 6) {
     throw new RangeError("Heading level must be an integer from 1 through 6");
   }
   const heading = inkoraSchema.nodes.heading;
-  const attrs = { level, style: "atx" };
+  const attrs = { level, style };
   const hasLevel = (node: PMNode) => node.type === heading && node.attrs.level === level;
   return (state, dispatch) => {
     const { ranges } = state.selection;
@@ -68,6 +69,30 @@ export function setHeading(level: number): Command {
 }
 
 export const setParagraph: Command = setBlockType(inkoraSchema.nodes.paragraph);
+
+export function steppedHeadingLevel(level: number | undefined, command: HeadingStepCommand): number | undefined {
+  if (level === undefined) return;
+  if (command === "formatIncreaseHeading") return level === 0 ? 6 : level > 1 ? level - 1 : undefined;
+  if (level !== 0) return level === 6 ? 0 : level + 1;
+}
+
+export const headingStepMeta = "inkoraHeadingStep";
+
+export function stepHeading(command: HeadingStepCommand): Command {
+  return (state, dispatch, view) => {
+    const { selection } = state;
+    const { $from, $to } = selection;
+    if (!(selection instanceof TextSelection) || !$from.sameParent($to)) return false;
+    const { parent } = $from;
+    const { heading, paragraph } = state.schema.nodes;
+    const current = parent.type === heading ? Number(parent.attrs.level) : parent.type === paragraph ? 0 : undefined;
+    const level = steppedHeadingLevel(current, command);
+    if (level === undefined) return false;
+    const style = parent.attrs.style === "setext" && level <= 2 ? "setext" : "atx";
+    const convert = level === 0 ? setParagraph : setHeading(level, style);
+    return convert(state, dispatch && (transaction => dispatch(transaction.setMeta(headingStepMeta, command))), view);
+  };
+}
 
 export function setCodeBlock(language: string | null = null): Command {
   return setBlockType(inkoraSchema.nodes.code_block, { language });

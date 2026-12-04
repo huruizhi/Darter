@@ -4,6 +4,7 @@ import {
   decodeNativeCommand,
   EditorProtocolSession,
   encodeEditorMessage,
+  isHeadingStepCommand,
   isListFormatCommand,
   isSourceBlockFormatCommand,
   isVisualFormatCommand,
@@ -15,6 +16,7 @@ import {
   type EditorCommand,
   type EditorViewMode,
   type NativeCommand,
+  type VisualFormatCommand,
 } from "./bridge";
 import {
   createEditorRuntime,
@@ -77,6 +79,7 @@ declare global {
         darterTableInsertionCommit?: { postMessage(requestID: string): Promise<TableInsertionAuthorization> };
         darterTableCommand?: { postMessage(requestID: string): Promise<boolean> };
         darterFootnoteCommand?: { postMessage(requestID: string): Promise<boolean> };
+        darterHeadingStep?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
       };
@@ -433,6 +436,11 @@ type CommandVerification = Pick<Extract<NativeCommand, { type: "queryState" }>,
 
 const sidebarCommands: readonly EditorCommand[] = ["toggleOutline", "showOutlineView", "showFolderView", "findInFolder"];
 
+function allowsVisualFormat(command: VisualFormatCommand): boolean {
+  return documentEditingAllowed ||
+    !(command === "formatClearInline" || isListFormatCommand(command) || isHeadingStepCommand(command));
+}
+
 function availableEditorCommands({
   verifyFormats = false, verifyTables = false, verifyMathBlock = false, verifyHorizontalRule = false, verifyMermaid = false,
   verifyFootnote = false, verifyInlineMath = false,
@@ -469,8 +477,7 @@ function availableEditorCommands({
     if (documentEditingAllowed) commands.push("insertTable");
   }
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
-  commands.push(...current.availableVisualFormats(verifyFormats).filter(command =>
-    documentEditingAllowed || (command !== "formatClearInline" && !isListFormatCommand(command))),
+  commands.push(...current.availableVisualFormats(verifyFormats).filter(allowsVisualFormat),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote, verifyInlineMath));
   if (documentEditingAllowed && commands.includes("insertLink")) commands.push("insertClipboardLink");
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
@@ -487,7 +494,7 @@ function visualTableBinding(): string | undefined {
 type EditorCommandRequest = Extract<NativeCommand, { type: "executeCommand" }>;
 const pendingSelectionAuthorizations = new Set<string>();
 const pendingClipboardLinkReads = new Set<string>();
-let footnoteAuthorizationGeneration = 0;
+let selectionAuthorizationGeneration = 0;
 
 function commitEditorCommand(command: EditorCommandRequest, apply: () => boolean): void {
   executingCommand = true;
@@ -532,6 +539,17 @@ function matchesInlineMathTarget(command: EditorCommandRequest): boolean {
   return command.selectionAnchor === selectionAnchor && command.selectionHead === selectionHead;
 }
 
+function matchesHeadingStepTarget(command: EditorCommandRequest): boolean {
+  const owner = runtime;
+  if (!owner || !documentEditingAllowed || editorCommandsBlocked(owner) || auxiliaryFocus(owner)) return false;
+  if (owner.mode === "source" || command.sourceDraftBinding) {
+    return matchesSourceDraftTarget(command, sourceBlockFormatProof()?.target);
+  }
+  if (owner.mode !== "visual") return false;
+  const selection = owner.directedSelection;
+  return command.selectionAnchor === selection.selectionAnchor && command.selectionHead === selection.selectionHead;
+}
+
 function applyInlineMathCommand(owner: EditorRuntime, command: EditorCommandRequest): boolean {
   if (owner.mode === "source") return owner.applySourceDraftInsertion?.("insertInlineMath") ?? false;
   const native = window.webkit?.messageHandlers?.darterInlineMath;
@@ -546,14 +564,17 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
   pendingSelectionAuthorizations.add(requestID);
   try {
     const footnote = command.command === "insertFootnote";
-    const footnoteGeneration = footnoteAuthorizationGeneration;
+    const authorizationGeneration = selectionAuthorizationGeneration;
+    const headingStep = isHeadingStepCommand(command.command);
     const inlineMath = command.command === "insertInlineMath";
     const handlers = window.webkit?.messageHandlers;
     const native = footnote ? handlers?.darterFootnoteCommand
+      : headingStep ? handlers?.darterHeadingStep
       : inlineMath ? handlers?.darterInlineMath : handlers?.darterTableCommand;
     const current = runtime;
     let apply: (() => boolean) | undefined;
     const matches = footnote ? matchesAuthorizedFootnoteTarget
+      : headingStep ? matchesHeadingStepTarget
       : inlineMath ? matchesInlineMathTarget : matchesAuthorizedTableTarget;
     const permissionGeneration = documentEditingPermissionGeneration;
     if (native && current && command.documentID === activeDocumentID && command.revision === activeRevision &&
@@ -561,6 +582,11 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
       if (footnote) apply = current.captureAuthorizedFootnoteInsertion?.();
       else if (inlineMath) apply = () => permissionGeneration === documentEditingPermissionGeneration &&
         applyInlineMathCommand(current, command);
+      else if (isHeadingStepCommand(command.command)) {
+        const heading = command.command;
+        apply = () => current.mode === "source" ? (current.applySourceBlockFormat?.(heading) ?? false) :
+          current.applyVisualFormat(heading);
+      }
       else if (isTableEditorCommand(command.command)) apply = current.captureAuthorizedTableCommand?.(command.command);
     }
     let authorized = false;
@@ -571,7 +597,8 @@ async function receiveAuthorizedSelectionCommand(command: EditorCommandRequest):
       catch { authorized = false; }
     }
     commitEditorCommand(command, () => authorized && runtime === current &&
-      (!footnote || footnoteGeneration === footnoteAuthorizationGeneration) && matches(command) && !!apply?.());
+      (!(footnote || headingStep) || authorizationGeneration === selectionAuthorizationGeneration) &&
+      matches(command) && !!apply?.());
   } catch (error) {
     reportBridgeError(requestID, error);
   } finally {
@@ -794,7 +821,7 @@ function performEditorAction(command: EditorCommand): boolean {
   }
   if (isVisualFormatCommand(command)) {
     const current = runtime;
-    return !!current && (documentEditingAllowed || (command !== "formatClearInline" && !isListFormatCommand(command))) &&
+    return !!current && allowsVisualFormat(command) &&
       !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
@@ -876,7 +903,7 @@ const panel = new DocumentAnalysisPanel(app, (snapshot, target) => {
   if (snapshot.documentID !== activeDocumentID || snapshot.revision !== activeRevision) {
     return { ok: false, message: "大纲快照已过期，请等待刷新" };
   }
-  if (activeRuntime.getText() !== snapshot.raw) {
+  if (activeRuntime.outlineText !== snapshot.raw) {
     return { ok: false, message: "文档已变化，请等待大纲刷新" };
   }
   return activeRuntime.navigateToHeading(snapshot.raw, target);
@@ -1154,13 +1181,12 @@ function performSearchReplacement(request: SearchReplacementRequest): SearchRepl
 }
 
 // ---------------------------------------------------------------------------
-// 面板分析调度：只由真实 stateChanged 消息驱动，documentID/revision 来自
-// 既有协议字段，文本来自 runtime.getText()。分析失败与延迟均隔离在面板内，
-// 不产生额外协议消息、不阻断保存/编辑。
+// 统计使用当前原文，分栏大纲跟随预览草稿。更新面板不产生文档修订。
 // ---------------------------------------------------------------------------
 
 let analysisGeneration = 0;
 let analysisTimer: number | undefined;
+let lastOutlineText: string | undefined;
 
 function cancelPendingAnalysis(): void {
   analysisGeneration += 1;
@@ -1183,9 +1209,14 @@ function scheduleAnalysis(documentID: string, revision: number): void {
     if (!activeRuntime || activeRuntime.composing) return;
     try {
       const raw = activeRuntime.getText();
+      const outline = activeRuntime.outlineText;
       const analysis = activeRuntime.analyzeDocument(revision);
+      const draftOutline = outline === raw ? undefined : {
+        raw: outline, analysis: activeRuntime.analyzeDocument(revision, outline),
+      };
       if (generation !== analysisGeneration) return;
-      panel.update({ kind: "document", documentID, revision, epoch: loadEpoch, raw, analysis });
+      lastOutlineText = outline;
+      panel.update({ kind: "document", documentID, revision, epoch: loadEpoch, raw, analysis, draftOutline });
     } catch (error) {
       // 分析异常只落在面板错误态，绝不冒充 Bridge 错误或打断编辑。
       panel.update({
@@ -1281,8 +1312,7 @@ function postToNative(
   if (handler) {
     handler.postMessage(serialized);
   }
-  // 既有的每一条 stateChanged（load/markSaved/executeCommand/runtime 变更）
-  // 都携带真实 documentID/revision，是面板唯一的刷新信号源。
+  // stateChanged 携带当前文档身份与修订。分栏草稿也可按该身份刷新面板。
   if (message.type === "stateChanged") {
     // 插入菜单确认同一修订的能力时，正文和面板分析输入均未变化。
     if ((verification?.verifyTables || verification?.verifyInlineMath || verification?.verifyMathBlock || verification?.verifyHorizontalRule ||
@@ -1306,6 +1336,10 @@ function recordRuntimeChange(
   updateModeControls();
   if (kind === "status") {
     publishCommandAvailability();
+    if (activeDocumentID !== undefined && activeRevision !== undefined &&
+        runtime?.outlineText !== lastOutlineText) {
+      scheduleAnalysis(activeDocumentID, activeRevision);
+    }
     // Mode/projection changes can change the searchable surface without
     // changing document bytes or the Bridge revision.
     if (activeDocumentID !== undefined && activeRevision !== undefined && searchPanel.shouldSearch) {
@@ -1360,7 +1394,7 @@ window.darter = {
         case "setBlockMathEditingAllowed":
           if (session.acceptsBlockMathPermission(command, acceptedLoadRequestID)) {
             // Native also sends this notification on key-window loss with unchanged writability.
-            footnoteAuthorizationGeneration += 1;
+            selectionAuthorizationGeneration += 1;
             if (documentEditingAllowed !== command.blockMathEditingAllowed) documentEditingPermissionGeneration += 1;
             runtime?.invalidateSourceCommandTarget?.();
             documentEditingAllowed = command.blockMathEditingAllowed;
@@ -1520,6 +1554,7 @@ window.darter = {
             break;
           }
           if (command.command === "insertFootnote" || requiresTableAuthorization(command.command) ||
+              (isHeadingStepCommand(command.command) && window.webkit?.messageHandlers?.darterHeadingStep) ||
               (command.command === "insertInlineMath" && window.webkit?.messageHandlers?.darterInlineMath)) {
             void receiveAuthorizedSelectionCommand(command);
             break;
