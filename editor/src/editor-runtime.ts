@@ -41,6 +41,7 @@ import { mountSourceSplitPreview } from "./source-split-preview";
 import { planDraftHorizontalRule } from "./horizontal-rule-source";
 import { planDraftCodeBlock, planDraftMathBlock, planDraftMermaid, planDraftTable } from "./source-draft-block";
 import { planDraftFootnote } from "./source-draft-footnote";
+import { planDraftInlineMath, type InlineMathTarget } from "./inline-math-source";
 import { sourceDraftLinkContext, sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -135,6 +136,7 @@ export interface ClipboardLinkPrefill {
 
 export interface EditorRuntimeOptions {
   readonly allowsBlockMathEditing?: () => boolean;
+  readonly documentEditingPermissionGeneration?: () => number;
   readonly allowsLinkRemoval?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding, clipboard?: ClipboardLinkPrefill) => void;
@@ -184,8 +186,8 @@ export interface EditorRuntime {
   openBlockSource(): boolean;
   readonly sourcePreviewOpen: boolean;
   toggleSourcePreview(): boolean;
-  sourceDraftBlockTarget?(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined;
-  applySourceDraftBlock?(command: Exclude<SourceDraftBlockCommand, "insertTable" | "insertFootnote">): boolean;
+  sourceDraftInsertionTarget?(command: SourceDraftInsertionCommand, verify: boolean): SourceDraftCommandTarget | undefined;
+  applySourceDraftInsertion?(command: Exclude<SourceDraftInsertionCommand, "insertTable" | "insertFootnote">): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
@@ -196,8 +198,9 @@ export interface EditorRuntime {
   readonly taskListActive?: boolean;
   applyVisualFormat(command: VisualFormatCommand): boolean;
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
-    verifyFootnote: boolean): VisualInsertionCommand[];
-  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">,
+    verifyFootnote: boolean, verifyInlineMath: boolean): VisualInsertionCommand[];
+  requestVisualInlineMath?(authorize?: () => Promise<boolean>): boolean;
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote" | "insertInlineMath">,
     clipboard?: ClipboardLinkPrefill): boolean;
   captureAuthorizedFootnoteInsertion?(): (() => boolean) | undefined;
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[];
@@ -239,13 +242,15 @@ export type RuntimeChangeListener = (
   kind?: RuntimeChangeKind,
 ) => void;
 
-type SourceDraftBlockCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" |
-  "insertMermaid" | "insertFootnote";
-const draftBlockPlanners = {
+type SourceDraftInsertionCommand = "insertHorizontalRule" | "insertCodeBlock" | "insertTable" | "insertMathBlock" |
+  "insertMermaid" | "insertInlineMath" | "insertFootnote";
+type DraftInsertionPlan = { raw: string } & ({ caret: number } | { selection: DirectedSelection });
+const draftInsertionPlanners = {
   insertHorizontalRule: planDraftHorizontalRule,
   insertCodeBlock: planDraftCodeBlock,
   insertTable: planDraftTable,
   insertMathBlock: planDraftMathBlock,
+  insertInlineMath: planDraftInlineMath,
   insertMermaid: planDraftMermaid,
   insertFootnote: planDraftFootnote,
 };
@@ -262,9 +267,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private sourceDraftVersion = 0;
   private sourceTextareaSelection?: TextareaSelection;
   private sourceSelectionRead?: { raw: string; value: string; result: ReturnType<typeof readRawSelection> };
-  private readonly sourceDraftBlockProofs = new Map<SourceDraftBlockCommand, {
+  private readonly sourceDraftInsertionProofs = new Map<SourceDraftInsertionCommand, {
     target: SourceDraftCommandTarget;
-    plan: ReturnType<typeof planDraftHorizontalRule>;
+    plan: DraftInsertionPlan | undefined;
   }>();
   private draftLinkContext?: { raw: string; context: ReturnType<typeof sourceDraftLinkContext> };
   private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
@@ -348,7 +353,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private invalidateSourceCommandTarget(): void {
     this.sourceDraftVersion += 1;
     this.sourceSelectionRead = undefined;
-    this.sourceDraftBlockProofs.clear();
+    this.sourceDraftInsertionProofs.clear();
     this.sourceLinkProof = undefined;
   }
 
@@ -385,7 +390,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const cached = this.sourceSelectionRead;
     if (cached?.raw === raw && cached.value === value) return cached.result;
     const result = readRawSelection(raw, value, ...selection);
-    if (!result.ok && (this.sourceDraftBlockProofs.size || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
+    if (!result.ok && (this.sourceDraftInsertionProofs.size || this.sourceLinkProof)) this.invalidateSourceCommandTarget();
     this.sourceSelectionRead = { raw, value, result };
     return result;
   }
@@ -404,33 +409,33 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     };
   }
 
-  sourceDraftBlockTarget(command: SourceDraftBlockCommand, verify: boolean): SourceDraftCommandTarget | undefined {
-    if (!verify && !this.sourceDraftBlockProofs.has(command)) return;
+  sourceDraftInsertionTarget(command: SourceDraftInsertionCommand, verify: boolean): SourceDraftCommandTarget | undefined {
+    if (!verify && !this.sourceDraftInsertionProofs.has(command)) return;
     const version = this.sourceShortcutBindingVersion();
     if (version === undefined) return;
-    const proof = this.sourceDraftBlockProofs.get(command);
+    const proof = this.sourceDraftInsertionProofs.get(command);
     if (!verify) return proof?.target.draftVersion === version && proof.plan ? proof.target : undefined;
     const target = this.sourceDraftTarget();
     if (!target) return;
     if (sameDraftTarget(proof?.target, target)) return proof?.plan ? target : undefined;
-    const plan = draftBlockPlanners[command](target.raw, target.selection);
-    this.sourceDraftBlockProofs.set(command, { target, plan });
+    const plan = draftInsertionPlanners[command](target.raw, target.selection);
+    this.sourceDraftInsertionProofs.set(command, { target, plan });
     if (plan) return target;
   }
 
-  applySourceDraftBlock(command: Exclude<SourceDraftBlockCommand, "insertTable" | "insertFootnote">): boolean {
+  applySourceDraftInsertion(command: Exclude<SourceDraftInsertionCommand, "insertTable" | "insertFootnote">): boolean {
     return this.captureSourceDraftInsertion(command)?.() ?? false;
   }
 
-  private captureSourceDraftInsertion(command: SourceDraftBlockCommand): (() => boolean) | undefined {
-    const target = this.sourceDraftBlockTarget(command, false);
-    const proof = this.sourceDraftBlockProofs.get(command);
+  private captureSourceDraftInsertion(command: SourceDraftInsertionCommand): (() => boolean) | undefined {
+    const target = this.sourceDraftInsertionTarget(command, false);
+    const proof = this.sourceDraftInsertionProofs.get(command);
     const plan = proof?.plan;
     if (!target || !plan) return;
     return () => {
       const current = this.sourceDraftTarget();
-      return !!current && this.sourceDraftBlockProofs.get(command) === proof &&
-        sameDraftTarget(target, current) && this.applySourceDraftInsertion(current, plan);
+      return !!current && this.sourceDraftInsertionProofs.get(command) === proof &&
+        sameDraftTarget(target, current) && this.writeSourceDraftInsertion(current, plan);
     };
   }
 
@@ -470,7 +475,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         try {
           normalizedLinkAttrs(attrs);
           const insertion = plan(attrs);
-          if (insertion && this.applySourceDraftInsertion(target, insertion)) {
+          if (insertion && this.writeSourceDraftInsertion(target, insertion)) {
             return { ok: true, value: { changed: true } };
           }
           return { ok: false, message: "链接地址或标题无法安全写入当前源码" };
@@ -484,11 +489,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return true;
   }
 
-  private applySourceDraftInsertion(
-    target: SourceDraftCommandTarget, plan: { raw: string; caret: number },
+  private writeSourceDraftInsertion(
+    target: SourceDraftCommandTarget, plan: DraftInsertionPlan,
   ): boolean {
     if (!this.sourceKernel || !this.textArea) return false;
-    const selection = { anchor: plan.caret, head: plan.caret, affinity: "right" as const };
+    const selection = {
+      ...("caret" in plan ? { anchor: plan.caret, head: plan.caret } : plan.selection),
+      affinity: "right" as const,
+    };
     if (!this.session.updateDraft(plan.raw, selection)) return false;
     this.sourceDraftPast.push({ raw: target.raw, selection: target.selection });
     this.sourceDraftFuture.length = 0;
@@ -727,10 +735,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.openScopedSource();
   }
 
-  private openScopedSource(formula?: { pos: number; start: number; end: number },
-    footnote?: { referencePos: number; definitionPos: number; bodyStart: number }): boolean {
+  private openScopedSource(formula?: InlineMathTarget,
+    footnote?: { referencePos: number; definitionPos: number; bodyStart: number },
+    authorize?: () => Promise<boolean>): boolean {
     const view = this.view;
     if (!view || this.auxiliaryInputFocused || this.composing || view.composing || this.tableDialog) return false;
+    const permissionGeneration = this.options.documentEditingPermissionGeneration?.();
+    const canEditFormula = () => view.editable && this.options.allowsBlockMathEditing?.() !== false &&
+      permissionGeneration === this.options.documentEditingPermissionGeneration?.();
+    if (formula && !canEditFormula()) return false;
     const raw = this.session.currentRaw;
     const version = this.session.version;
     const block = captureSourceBlock(raw, this.session.state, formula, footnote?.definitionPos);
@@ -742,13 +755,15 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         : this.session.rawSelection;
       this.blockSource = mountBlockSourceEditor(this.parent, block, initial, {
         composition: active => this.setQueryComposition(owner, active),
+        authorize,
         draft: (candidate, selection) => {
           this.session.updateDraft(candidate, selection);
           this.onChange(this.status, "status");
         },
         apply: (candidate, selection) => {
           if (this.view !== view || this.composing || this.session.currentRaw !== raw ||
-              this.session.version !== version || (footnote && this.options.allowsBlockMathEditing?.() === false)) return false;
+              this.session.version !== version || (formula && !canEditFormula()) ||
+              (footnote && this.options.allowsBlockMathEditing?.() === false)) return false;
           if (!this.session.updateDraft(candidate, selection) || !this.session.applySource()) return false;
           this.headingEntry.clear();
           this.closeBlockSource();
@@ -1119,6 +1134,47 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return range;
   }
 
+  private provenInlineMathInsertion?: {
+    state: EditorState; version: number; selection: RawSelection; target: InlineMathTarget | undefined;
+  };
+
+  private inlineMathInsertionTarget(view: EditorView, verify: boolean): InlineMathTarget | undefined {
+    if (this.tableDialog || this.session.issues.length || this.options.allowsBlockMathEditing?.() === false) return;
+    const { state } = view;
+    const { version, rawSelection } = this.session;
+    const selection = state.selection;
+    const node = state.doc.nodeAt(selection.from);
+    const selectsFormula = node?.type.name === "protected_inline" && node.attrs.kind === "inline_math" &&
+      selection.to === selection.from + node.nodeSize;
+    if (!selectsFormula) {
+      if (!(selection instanceof TextSelection)) return;
+      const live = this.ownerWindow.getSelection();
+      const protectedEndpoint = (node: Node | null | undefined) => {
+        const element = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
+        return element?.closest("code, a, .protected-inline, .protected-block");
+      };
+      if (protectedEndpoint(live?.anchorNode) || protectedEndpoint(live?.focusNode)) return;
+    }
+    const previous = this.provenInlineMathInsertion;
+    if (previous?.state === state && previous.version === version && previous.selection === rawSelection) {
+      return previous.target;
+    }
+    if (!verify || !this.session.hasExactVisualSelection()) return;
+    let target: InlineMathTarget | undefined;
+    if (selectsFormula) {
+      const range = this.technicalRange(selection.from, node);
+      if (range?.sourceStart === Math.min(rawSelection.anchor, rawSelection.head) &&
+          range.sourceEnd === Math.max(rawSelection.anchor, rawSelection.head)) {
+        target = { pos: selection.from, size: node.nodeSize, start: range.sourceStart, end: range.sourceEnd };
+      }
+    } else {
+      const plan = planDraftInlineMath(this.session.currentRaw, rawSelection);
+      target = plan?.target;
+    }
+    this.provenInlineMathInsertion = { state, version, selection: rawSelection, target };
+    return target;
+  }
+
   private readonly blockInsertionProofs = new Map<"insertHorizontalRule" | "insertMermaid" | "insertFootnote", {
     state: EditorState; version: number; selection: RawSelection;
     plan: ReturnType<SourceAuthoritySession["captureHorizontalRuleInsertion"]>;
@@ -1154,13 +1210,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   availableVisualInsertions(verifyMathBlock: boolean, verifyHorizontalRule: boolean, verifyMermaid: boolean,
-    verifyFootnote: boolean): VisualInsertionCommand[] {
+    verifyFootnote: boolean, verifyInlineMath: boolean): VisualInsertionCommand[] {
     const view = this.focusedVisualView;
     if (!view) return [];
     const commands: VisualInsertionCommand[] = [];
     if (this.options.onLinkRequest && this.linkEditTarget(view.state) !== undefined) commands.push("insertLink");
     if (this.linkRemoval(view)) commands.push("removeLink");
     if (insertCodeBlock(view.state)) commands.push("insertCodeBlock");
+    if (this.inlineMathInsertionTarget(view, verifyInlineMath)) commands.push("insertInlineMath");
     if (this.mathInsertionTarget(view, verifyMathBlock)) commands.push("insertMathBlock");
     if (this.blockInsertionPlan(view, "insertHorizontalRule", verifyHorizontalRule)) commands.push("insertHorizontalRule");
     if (this.blockInsertionPlan(view, "insertMermaid", verifyMermaid)) commands.push("insertMermaid");
@@ -1168,7 +1225,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return commands;
   }
 
-  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote">,
+  requestVisualInlineMath(authorize?: () => Promise<boolean>): boolean {
+    const view = this.focusedVisualView;
+    const target = view && this.inlineMathInsertionTarget(view, false);
+    return !!target && this.openScopedSource(target, undefined, authorize);
+  }
+
+  applyVisualInsertion(command: Exclude<VisualInsertionCommand, "insertFootnote" | "insertInlineMath">,
     clipboard?: ClipboardLinkPrefill): boolean {
     const view = this.focusedVisualView;
     if (!view) return false;
@@ -1280,7 +1343,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   get sourceTableDialogOpen(): boolean { return this.mode === "source" && this.tableDialog !== undefined; }
 
   requestSourceTable(confirmInsertion: ConfirmTableInsertion): boolean {
-    const proof = this.sourceDraftBlockProofs.get("insertTable");
+    const proof = this.sourceDraftInsertionProofs.get("insertTable");
     const target = this.sourceDraftTarget();
     const area = this.textArea;
     if (!proof?.plan || !target || !area || this.tableDialog ||
@@ -1296,7 +1359,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         apply: size => {
           const plan = size.columns === DEFAULT_TABLE_SIZE.columns && size.rows === DEFAULT_TABLE_SIZE.rows
             ? proof.plan : planDraftTable(target.raw, target.selection, size);
-          return !!plan && this.applySourceDraftInsertion(target, plan);
+          return !!plan && this.writeSourceDraftInsertion(target, plan);
         },
         closed: restoreFocus => {
           this.tableDialog = undefined;
@@ -1916,7 +1979,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           const pos = getPos();
           const range = this.technicalRange(pos, node);
           if (pos !== undefined && range) {
-            this.openScopedSource({ pos, start: range.sourceStart, end: range.sourceEnd });
+            this.openScopedSource({ pos, size: node.nodeSize, start: range.sourceStart, end: range.sourceEnd });
           }
         });
         dom.append(formula);
@@ -1956,7 +2019,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
     area.addEventListener("blur", () => {
       // The panel takes focus from the bound textarea during this exact handoff.
-      if (this.openingSourcePanel) this.sourceDraftBlockProofs.clear();
+      if (this.openingSourcePanel) this.sourceDraftInsertionProofs.clear();
       else this.invalidateSourceCommandTarget();
     });
     const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);

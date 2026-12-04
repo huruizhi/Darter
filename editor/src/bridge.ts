@@ -15,7 +15,7 @@ export function isListFormatCommand(command: VisualFormatCommand): boolean {
   return LIST_FORMAT_COMMANDS.some(listCommand => listCommand === command);
 }
 const VISUAL_INSERTION_COMMANDS = [
-  "insertLink", "removeLink", "insertCodeBlock", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
+  "insertLink", "removeLink", "insertCodeBlock", "insertInlineMath", "insertMathBlock", "insertHorizontalRule", "insertMermaid", "insertFootnote",
 ] as const;
 export type VisualInsertionCommand = typeof VISUAL_INSERTION_COMMANDS[number];
 
@@ -190,6 +190,7 @@ export type NativeCommand = PresentationCommand
       verifyFormats?: boolean;
       verifyTables?: boolean;
       verifyMathBlock?: boolean;
+      verifyInlineMath?: boolean;
       verifyHorizontalRule?: boolean;
       verifySourceLink?: boolean;
       verifySourceCodeBlock?: boolean;
@@ -419,6 +420,9 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
       if (value.verifyTables !== undefined && typeof value.verifyTables !== "boolean") {
         throw new Error("Invalid verifyTables");
       }
+      if (value.verifyInlineMath !== undefined && typeof value.verifyInlineMath !== "boolean") {
+        throw new Error("Invalid verifyInlineMath");
+      }
       if (value.verifyMathBlock !== undefined && typeof value.verifyMathBlock !== "boolean") {
         throw new Error("Invalid verifyMathBlock");
       }
@@ -447,6 +451,7 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         ...(value.observeCommands !== undefined ? { observeCommands: value.observeCommands } : {}),
         ...(value.verifyFormats !== undefined ? { verifyFormats: value.verifyFormats } : {}),
         ...(value.verifyTables !== undefined ? { verifyTables: value.verifyTables } : {}),
+        ...(value.verifyInlineMath !== undefined ? { verifyInlineMath: value.verifyInlineMath } : {}),
         ...(value.verifyMathBlock !== undefined ? { verifyMathBlock: value.verifyMathBlock } : {}),
         ...(value.verifyHorizontalRule !== undefined ? { verifyHorizontalRule: value.verifyHorizontalRule } : {}),
         ...(value.verifySourceLink !== undefined ? { verifySourceLink: value.verifySourceLink } : {}),

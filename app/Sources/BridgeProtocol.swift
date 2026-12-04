@@ -36,7 +36,8 @@ enum BridgeEditorCommand: String, Codable {
   case findNext, findPrevious
   case showOutlineView, showFolderView, findInFolder
   case readingWidth760, readingWidth900
-  case insertLink, insertClipboardLink, removeLink, insertCodeBlock, insertMathBlock,
+  case insertLink, insertClipboardLink, removeLink, insertCodeBlock, insertInlineMath,
+    insertMathBlock,
     insertHorizontalRule,
     insertMermaid, insertFootnote
   case tableAddRowBefore, tableAddRowAfter, tableDeleteRow
@@ -59,13 +60,13 @@ enum BridgeEditorCommand: String, Codable {
   var requiresEditorCommandFocus: Bool {
     self == .insertLink || self == .insertClipboardLink || self == .removeLink
       || self == .insertCodeBlock
-      || requiresWritableBlockInsertion
+      || requiresWritableInsertion
       || isVisualFormat || isTableOperation
   }
 
-  var requiresWritableBlockInsertion: Bool {
+  var requiresWritableInsertion: Bool {
     self == .insertMathBlock || self == .insertHorizontalRule || self == .insertMermaid
-      || self == .insertFootnote
+      || self == .insertFootnote || self == .insertInlineMath
   }
 
   var requiresTableAuthorization: Bool {
@@ -268,6 +269,7 @@ struct BridgeNativeCommand: Codable, Equatable {
   let tableCommandBinding: String?
   let verifyFormats: Bool?
   let verifyTables: Bool?
+  let verifyInlineMath: Bool?
   let verifyMathBlock: Bool?
   let verifyHorizontalRule: Bool?
   let verifySourceLink: Bool?
@@ -305,7 +307,8 @@ struct BridgeNativeCommand: Codable, Equatable {
     observeCommands: Bool? = nil, loadRequestID: String? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil,
     verifyFormats: Bool? = nil,
-    verifyTables: Bool? = nil, verifyMathBlock: Bool? = nil, verifyHorizontalRule: Bool? = nil,
+    verifyTables: Bool? = nil, verifyInlineMath: Bool? = nil, verifyMathBlock: Bool? = nil,
+    verifyHorizontalRule: Bool? = nil,
     verifySourceLink: Bool? = nil, verifySourceCodeBlock: Bool? = nil,
     verifySourceTable: Bool? = nil,
     verifyMermaid: Bool? = nil, verifyFootnote: Bool? = nil,
@@ -339,6 +342,7 @@ struct BridgeNativeCommand: Codable, Equatable {
     self.tableCommandBinding = tableCommandBinding
     self.verifyFormats = verifyFormats
     self.verifyTables = verifyTables
+    self.verifyInlineMath = verifyInlineMath
     self.verifyMathBlock = verifyMathBlock
     self.verifyHorizontalRule = verifyHorizontalRule
     self.verifySourceLink = verifySourceLink
@@ -470,7 +474,8 @@ struct BridgeNativeCommand: Codable, Equatable {
 
   static func queryState(
     requestID: String, observeCommands: Bool = false, verifyFormats: Bool = false,
-    verifyTables: Bool = false, verifyMathBlock: Bool = false, verifyHorizontalRule: Bool = false,
+    verifyTables: Bool = false, verifyInlineMath: Bool = false, verifyMathBlock: Bool = false,
+    verifyHorizontalRule: Bool = false,
     verifySourceLink: Bool = false, verifySourceCodeBlock: Bool = false,
     verifySourceTable: Bool = false,
     verifyMermaid: Bool = false, verifyFootnote: Bool = false
@@ -494,6 +499,7 @@ struct BridgeNativeCommand: Codable, Equatable {
       observeCommands: observeCommands ? true : nil,
       verifyFormats: verifyFormats ? true : nil,
       verifyTables: verifyTables ? true : nil,
+      verifyInlineMath: verifyInlineMath ? true : nil,
       verifyMathBlock: verifyMathBlock ? true : nil,
       verifyHorizontalRule: verifyHorizontalRule ? true : nil,
       verifySourceLink: verifySourceLink ? true : nil,
