@@ -698,7 +698,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     }
     let sourceInsertion =
       isSourceShortcutCommand(command, at: editorState)
-      || ((command == .insertMathBlock || command == .insertMermaid)
+      || ((command == .insertMathBlock || command == .insertMermaid || command == .insertFootnote)
         && editorState?.sourceDraftBinding != nil)
     let clipboardLink = command == .insertClipboardLink
     let removesLink = command == .removeLink

@@ -1,6 +1,6 @@
 import { Fragment, Node as PMNode } from 'prosemirror-model';
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
-import { normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
+import { nextFootnoteLabel, normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
 import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
 import {
   buildSourceLedger,
@@ -1157,11 +1157,7 @@ export class SourceAuthoritySession {
       };
       if (!ordinaryEndpoint(mapped.anchor, visual.anchor) || !ordinaryEndpoint(mapped.head, visual.head)) return;
 
-      const occupied = new Set(parsed.opaqueSpans.filter(span => span.kind === 'footnote')
-        .map(span => /^\[\^(\d+)\]/.exec(span.raw)?.[1]));
-      let number = 1;
-      while (occupied.has(String(number))) number++;
-      const reference = `[^${number}]`;
+      const reference = `[^${nextFootnoteLabel(parsed.opaqueSpans)}]`;
       const definition = `${reference}: `;
       const at = Math.max(mapped.anchor, mapped.head);
       const end = raw.length;

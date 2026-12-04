@@ -2509,6 +2509,137 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeSourceFootnoteMenuKeepsDraftHistoryPreviewAndDiskBytes() async throws {
+    let raw = "中文段落[^1]\r\n# 保留  \n\n[^3]: 三"
+    let inserted = "中文[^2]段落[^1]\r\n\r\n[^2]: \r\n\r\n# 保留  \n\n[^3]: 三"
+    let display = inserted.replacingOccurrences(of: "\r\n", with: "\n")
+    let continued = inserted.replacingOccurrences(of: "[^2]: ", with: "[^2]: 续写")
+    let bom = Data([0xEF, 0xBB, 0xBF])
+    let original = bom + Data(raw.utf8)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString + ".md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try original.write(to: url)
+    let type = "net.daringfireball.markdown"
+    let document = InkoraDocument()
+    defer { document.close() }
+    try document.read(from: url, ofType: type)
+    document.fileURL = url
+    let controller = EditorViewController(
+      document: document, resourceBundle: Bundle(for: Self.self))
+    document.attachSidebarEditor(controller)
+    controller.loadViewIfNeeded()
+    let web = try XCTUnwrap(controller.view as? WKWebView)
+    _ = try await waitForSnapshot(from: controller)
+    let mainMenu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: mainMenu, editMenu: NSMenu())
+    let menu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
+    let item = try XCTUnwrap(menu.item(withTitle: "脚注"))
+    let action = try XCTUnwrap(item.action)
+    let selection = """
+      (() => {
+        const editor = document.querySelector('textarea#editor');
+        return [editor.selectionStart, editor.selectionEnd, editor.selectionDirection];
+      })()
+      """
+    let caret = try XCTUnwrap(display.range(of: "[^2]: ")).upperBound
+    let offset = display[..<caret].utf16.count
+    let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+    func insertFootnote() async throws {
+      await refreshMenu(menu, using: menus, in: controller)
+      XCTAssertTrue(controller.validateUserInterfaceItem(item))
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == display
+      }
+      let selected = try await web.evaluateJavaScript(selection) as? NSArray
+      XCTAssertEqual(selected?.firstObject as? Int, offset)
+      XCTAssertEqual(selected?[1] as? Int, offset)
+      XCTAssertFalse(document.isDocumentEdited)
+      XCTAssertEqual(document.bridgeRevision, 0)
+      XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+    for (mode, direction) in [("source", "forward"), ("split", "backward")] {
+      _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-\(mode)').click()")
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "!!document.querySelector('textarea#editor')"
+      ) { $0 as? Bool == true }
+      if mode == "split" {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.source-split-preview').focus()")
+        await refreshMenu(menu, using: menus, in: controller)
+        XCTAssertFalse(controller.validateUserInterfaceItem(item))
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+      }
+      _ = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const area = document.querySelector('textarea#editor');
+          area.focus();
+          area.setSelectionRange(0, 2, '\(direction)');
+        })()
+        """)
+      try await insertFootnote()
+      if mode == "split" {
+        let preview = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const preview = document.querySelector('.source-split-preview');
+            return [
+              preview.querySelector(".footnote-reference[data-footnote-label='2'] button")?.textContent ?? '',
+              preview.querySelector(".footnote-definition[data-footnote-label='2'] .footnote-label")?.textContent ?? ''
+            ];
+          })()
+          """)
+        XCTAssertEqual(preview as? NSArray, ["2", "2."])
+      }
+      controller.inkoraUndo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == normalized
+      }
+      let restored = try await web.evaluateJavaScript(selection)
+      XCTAssertEqual(restored as? NSArray, [0, 2, direction])
+      try await waitForEditorCommand(.undo, enabled: false, in: controller)
+      try await waitForEditorCommand(.redo, enabled: true, in: controller)
+      controller.inkoraRedo(nil)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == display
+      }
+      let redone = try await web.evaluateJavaScript(selection) as? NSArray
+      XCTAssertEqual(redone?.firstObject as? Int, offset)
+      XCTAssertEqual(redone?[1] as? Int, offset)
+      let typed = try await web.evaluateJavaScript(
+        "document.execCommand('insertText', false, '续写')")
+      XCTAssertEqual(typed as? Bool, true)
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == continued.replacingOccurrences(of: "\r\n", with: "\n")
+      }
+      XCTAssertEqual(document.bridgeRevision, 0)
+      if mode == "source" {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.source-draft-cancel').click()")
+        let canceled = try await requestSnapshot(from: controller)
+        XCTAssertEqual(canceled.revision, 0)
+        XCTAssertEqual(Data(canceled.text.utf8), Data(raw.utf8))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+      } else {
+        try await applySourceDraft(in: web)
+      }
+    }
+    let committed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(committed.revision, 1)
+    XCTAssertEqual(Data(committed.text.utf8), Data(continued.utf8))
+    XCTAssertEqual(try Data(contentsOf: url), original)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      document.save(to: url, ofType: type, for: .saveOperation) { error in
+        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+      }
+    }
+    XCTAssertEqual(try Data(contentsOf: url), bom + Data(continued.utf8))
+  }
+
+  @MainActor
   func testNativeFootnoteMenuRejectsProtectedStaleComposingAndReadOnlyTargets() async throws {
     let raw =
       "普通正文 [链接](https://example.com) 和 `代码`、$x$ 尾\r\n\r\n| 表 |\r\n| - |\r\n| 格 |"
@@ -2658,7 +2789,19 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
-  private func exerciseQueuedFootnoteRevocation(becomesReadOnly: Bool) async throws {
+  func testNativeSourceFootnoteMenuRejectsQueuedActionAfterWindowLosesKey() async throws {
+    try await exerciseQueuedFootnoteRevocation(becomesReadOnly: false, sourceDraft: true)
+  }
+
+  @MainActor
+  func testNativeSourceFootnoteMenuRejectsQueuedActionAfterFileBecomesReadOnly() async throws {
+    try await exerciseQueuedFootnoteRevocation(becomesReadOnly: true, sourceDraft: true)
+  }
+
+  @MainActor
+  private func exerciseQueuedFootnoteRevocation(
+    becomesReadOnly: Bool, sourceDraft: Bool = false
+  ) async throws {
     final class DocumentWindow: NSWindow {
       var editorIsKey = true
       override var isKeyWindow: Bool { editorIsKey }
@@ -2678,6 +2821,10 @@ final class EditorWebViewTests: XCTestCase {
     window.isReleasedWhenClosed = false
     defer { window.close() }
     XCTAssertTrue(window.makeFirstResponder(web))
+    let otherWindow = DocumentWindow(contentViewController: NSViewController())
+    otherWindow.isReleasedWhenClosed = false
+    otherWindow.editorIsKey = false
+    defer { otherWindow.close() }
 
     let mainMenu = NSMenu()
     let menus = EditorCommandMenus()
@@ -2685,9 +2832,15 @@ final class EditorWebViewTests: XCTestCase {
     let menu = try XCTUnwrap(mainMenu.item(withTitle: "插入")?.submenu)
     let item = try XCTUnwrap(menu.item(withTitle: "脚注"))
     let action = try XCTUnwrap(item.action)
-    let directedSelection = """
+    let visualSelection = """
       [getSelection().anchorNode?.textContent, getSelection().anchorOffset,
         getSelection().focusNode?.textContent, getSelection().focusOffset]
+      """
+    let sourceSelection = """
+      (() => {
+        const area = document.querySelector('textarea#editor');
+        return [area.selectionStart, area.selectionEnd, area.selectionDirection];
+      })()
       """
     let draftClosed = "!document.querySelector('.block-source-editor')"
     func checkUnchanged() async throws -> Bool {
@@ -2699,14 +2852,27 @@ final class EditorWebViewTests: XCTestCase {
       XCTAssertFalse(controller.canPerformEditorCommand(.redo))
       XCTAssertEqual(try Data(contentsOf: url), Data(raw.utf8))
       guard closed == true else { return false }
-      let rejected = try await requestSnapshot(from: controller)
-      XCTAssertEqual(rejected.revision, 0)
-      XCTAssertEqual(Data(rejected.text.utf8), Data(raw.utf8))
-      let selection = try await web.evaluateJavaScript(directedSelection)
-      XCTAssertEqual(selection as? NSArray, ["甲乙正文", 2, "甲乙正文", 0])
+      if sourceDraft {
+        let text = try await web.evaluateJavaScript(editorTextScript)
+        XCTAssertEqual(text as? String, raw.replacingOccurrences(of: "\r\n", with: "\n"))
+        let selection = try await web.evaluateJavaScript(sourceSelection)
+        XCTAssertEqual(selection as? NSArray, [0, 2, "backward"])
+      } else {
+        let rejected = try await requestSnapshot(from: controller)
+        XCTAssertEqual(rejected.revision, 0)
+        XCTAssertEqual(Data(rejected.text.utf8), Data(raw.utf8))
+        let selection = try await web.evaluateJavaScript(visualSelection)
+        XCTAssertEqual(selection as? NSArray, ["甲乙正文", 2, "甲乙正文", 0])
+      }
       return true
     }
-    try await selectFirstParagraph(in: web, anchor: 2, head: 0)
+    if sourceDraft {
+      try await enterSourceMode(in: web)
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('textarea#editor').setSelectionRange(0, 2, 'backward')")
+    } else {
+      try await selectFirstParagraph(in: web, anchor: 2, head: 0)
+    }
     _ = try await web.evaluateJavaScript(
       """
       const receiveFootnote = window.darter.receive, footnoteMessages = [];
@@ -2740,6 +2906,7 @@ final class EditorWebViewTests: XCTestCase {
       XCTAssertEqual(document.fileState, .readOnly)
     } else {
       window.editorIsKey = false
+      otherWindow.editorIsKey = true
       NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
     }
     XCTAssertFalse(controller.validateUserInterfaceItem(item))
@@ -2752,6 +2919,7 @@ final class EditorWebViewTests: XCTestCase {
       document.refreshFileState()
       XCTAssertEqual(document.fileState, .current)
     } else {
+      otherWindow.editorIsKey = false
       window.editorIsKey = true
       XCTAssertTrue(window.makeFirstResponder(web))
     }
@@ -2761,13 +2929,25 @@ final class EditorWebViewTests: XCTestCase {
     guard try await checkUnchanged() else { return }
 
     XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
-    _ = try await waitForJavaScriptValue(in: web, script: "document.activeElement?.value") {
-      $0 as? String == "[^1]: "
+    let expected =
+      sourceDraft
+      ? "甲乙[^1]正文\r\n\r\n[^1]: \r\n\r\n末段  "
+      : "甲乙[^1]正文\r\n\r\n末段  \r\n\r\n[^1]: "
+    if sourceDraft {
+      _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+        $0 as? String == expected.replacingOccurrences(of: "\r\n", with: "\n")
+      }
+      XCTAssertEqual(document.bridgeRevision, 0)
+      try await applySourceDraft(in: web)
+    } else {
+      _ = try await waitForJavaScriptValue(in: web, script: "document.activeElement?.value") {
+        $0 as? String == "[^1]: "
+      }
+      _ = try await web.evaluateJavaScript(
+        "document.querySelector('.block-source-actions button').click()")
     }
-    _ = try await web.evaluateJavaScript(
-      "document.querySelector('.block-source-actions button').click()")
     let applied = try await requestSnapshot(from: controller)
-    XCTAssertEqual(Data(applied.text.utf8), Data("甲乙[^1]正文\r\n\r\n末段  \r\n\r\n[^1]: ".utf8))
+    XCTAssertEqual(Data(applied.text.utf8), Data(expected.utf8))
     XCTAssertEqual(applied.revision, 1)
     XCTAssertTrue(document.isDocumentEdited)
     XCTAssertTrue(controller.canPerformEditorCommand(.undo))
