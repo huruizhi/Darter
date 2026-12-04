@@ -94,7 +94,7 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码 `insertTable` 在展开表格子菜单和派发前使用 `queryState(verifySourceTable: true)` 验证顶层落点。选区完整覆盖已确认闭合的围栏时，从最后触及的块核对落点，选区可以止于闭合行右端。尺寸面板使用现有尺寸限制，总行数含表头。面板打开期间暂停草稿撤销和重做，也拒绝此前已派发的历史命令。成功后一次草稿编辑插入独立表格，分栏预览同步，光标落在首格。
 
-源码 `insertLink` 和 `removeLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码插入、行内格式和移除链接的快捷键提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
+源码 `insertLink` 和 `removeLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码插入、行内格式、移除链接及块级格式快捷键提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 
 源码模式及分栏源码侧的 `formatBold`、`formatItalic`、`formatStrike` 和 `formatInlineCode` 由 `queryState(verifyFormats: true)` 核验。它们和 `removeLink` 都必须证明候选草稿无解析诊断，并保留动作以外的语义投影和原文字节。每次成功执行计一次草稿历史，立即更新分栏预览，直到显式提交才增加当前原文修订。
 
@@ -161,9 +161,11 @@ Web 首先在隔离会话生成表格原文候选，再通过主框架的 `darte
 
 可选`observeCommands: true`由已安装新菜单的Native显式订阅。Web收到后才收起旧顶栏入口，并在资格变化时发送`commandsChanged`；未订阅的旧Native/Web组合继续保留原按钮，不广播新事件。Native ready后立即订阅，菜单展开及动作前仍重新采样。
 
-「格式」菜单展开时发送可选的 `verifyFormats: true`，为当前文档和有向选区验证格式项。普通查询和能力广播只携带当前编辑状态已有的格式证明。选区、原文或焦点使证明失效时，相关格式项禁用到下一次核验。执行源码格式动作时，Native 再次请求核验并携带草稿绑定。执行可视格式动作时，Web 校验实际请求的操作与选区。
+「格式」菜单展开时发送可选的 `verifyFormats: true`，为当前文档和有向选区验证格式项。普通查询和能力广播只携带当前编辑状态已有的格式证明。选区、原文或焦点使证明失效时，相关格式项禁用到下一次核验。Native 执行源码行内/块级格式或可视任务列表与缩进命令前也发送 `verifyFormats`，用返回的绑定派发实际动作；执行可视格式动作时，Web 校验实际请求的操作与选区。
 
-`formatTaskList`、`formatIndentList` 和 `formatOutdentList` 仅用于可写的可视正文。菜单与快捷键沿用同一执行入口，Native 重新验证点击或按键时的文档、修订和有向选区，Web 再核对焦点、组合输入状态和实际选区。可选的 `state.taskListActive` 为 `true` 时表示当前有向选区位于同一任务项中，供「任务列表」显示勾选。
+源码模式和分栏源码侧的正文、各级标题、列表及引用命令使用 `verifyFormats` 建立活动草稿的解析与账本证明。菜单与快捷键沿用同一执行入口，Native 复核文档、修订、加载代次、草稿版本和有向选区，Web 在执行前再次核对焦点、组合输入状态、写权限和实际选区。一次操作只更新草稿及分栏预览，并记录一步草稿历史。
+
+`state.taskListActive` 为 `true` 表示当前有向选区位于同一任务项中。`state.sourceHeadingLevel` 与 `sourceDraftBinding` 一起返回，正文为 `0`，标题为 `1` 至 `6`。「格式」菜单用这些值同步勾选态。
 
 ### 图片命令
 

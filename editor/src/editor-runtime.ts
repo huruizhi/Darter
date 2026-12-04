@@ -4,7 +4,8 @@ import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
-import { isListFormatCommand, TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
+import { isListFormatCommand, SOURCE_BLOCK_FORMAT_COMMANDS, TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS,
+  type SourceBlockFormatCommand, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
 import {
   indentListItem, insertCodeBlock, outdentListItem, selectedListItemDepth,
   setHeading, setParagraph, toggleTaskList, wrapBlockquote, wrapBulletList, wrapOrderedList,
@@ -44,6 +45,7 @@ import { planDraftFootnote } from "./source-draft-footnote";
 import { planDraftInlineMath, type InlineMathTarget } from "./inline-math-source";
 import { sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
 import { planSourceDraftInline, sourceDraftInlineContext, type SourceDraftInlineCommand, type SourceDraftInlinePlan } from "./source-draft-inline";
+import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
 import type { Node as PMNode } from "prosemirror-model";
@@ -107,6 +109,13 @@ type TextareaSelection = readonly [start: number, end: number, direction: HTMLTe
 type SourceDraftCommandTarget = SourceDraftSnapshot & {
   draftVersion: number;
   viewMode: "source" | "split";
+};
+
+type SourceBlockFormatProof = {
+  target: SourceDraftCommandTarget;
+  plans: ReadonlyMap<SourceBlockFormatCommand, SourceBlockFormatPlan>;
+  taskListActive: boolean;
+  headingLevel?: number;
 };
 
 function sameDraftTarget(left: SourceDraftCommandTarget | undefined, right: SourceDraftCommandTarget): boolean {
@@ -192,6 +201,9 @@ export interface EditorRuntime {
   applySourceDraftInsertion?(command: Exclude<SourceDraftInsertionCommand, "insertTable" | "insertFootnote">): boolean;
   sourceDraftInlineTarget?(command: SourceDraftInlineCommand, verify: boolean): SourceDraftCommandTarget | undefined;
   applySourceDraftInline?(command: SourceDraftInlineCommand): boolean;
+  sourceBlockFormats?(verify: boolean): SourceBlockFormatProof | undefined;
+  invalidateSourceBlockFormatProof?(): void;
+  applySourceBlockFormat?(command: SourceBlockFormatCommand): boolean;
   sourceLinkTarget?(verify: boolean): SourceDraftCommandTarget | undefined;
   sourceShortcutBindingVersion?(): number | undefined;
   requestSourceLink?(clipboard?: ClipboardLinkPrefill): boolean;
@@ -281,6 +293,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }>();
   private draftInlineContext?: { raw: string; context: ReturnType<typeof sourceDraftInlineContext> };
   private sourceLinkProof?: { target: SourceDraftCommandTarget; plan: SourceDraftLinkPlan | undefined };
+  private sourceBlockFormatProof?: SourceBlockFormatProof;
   private openingSourcePanel = false;
   private textArea: HTMLTextAreaElement | undefined;
   private sourceKernel: TextAreaEditorKernel | undefined;
@@ -364,6 +377,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.sourceDraftInsertionProofs.clear();
     this.sourceDraftInlineProofs.clear();
     this.sourceLinkProof = undefined;
+    this.sourceBlockFormatProof = undefined;
   }
 
   private editableSourceDraft(requireFocus: boolean) {
@@ -399,7 +413,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const cached = this.sourceSelectionRead;
     if (cached?.raw === raw && cached.value === value) return cached.result;
     const result = readRawSelection(raw, value, ...selection);
-    if (!result.ok && (this.sourceDraftInsertionProofs.size || this.sourceDraftInlineProofs.size || this.sourceLinkProof)) {
+    if (!result.ok && (this.sourceDraftInsertionProofs.size || this.sourceDraftInlineProofs.size || this.sourceLinkProof || this.sourceBlockFormatProof)) {
       this.invalidateSourceCommandTarget();
     }
     this.sourceSelectionRead = { raw, value, result };
@@ -475,6 +489,36 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return this.draftInlineContext.context;
   }
 
+  sourceBlockFormats(verify: boolean): SourceBlockFormatProof | undefined {
+    if (!verify && !this.sourceBlockFormatProof) return;
+    const version = this.sourceShortcutBindingVersion();
+    if (version === undefined) return;
+    if (this.sourceBlockFormatProof?.target.draftVersion === version) return this.sourceBlockFormatProof;
+    if (!verify) return;
+    const target = this.sourceDraftTarget();
+    if (!target) return;
+    const format = sourceDraftBlockFormatTarget(target.raw, target.selection);
+    const plans = new Map<SourceBlockFormatCommand, SourceBlockFormatPlan>();
+    if (format) for (const command of SOURCE_BLOCK_FORMAT_COMMANDS) {
+      const plan = format.plan(command);
+      if (plan) plans.set(command, plan);
+    }
+    this.sourceBlockFormatProof = { target, plans, taskListActive: format?.taskListActive === true, headingLevel: format?.level };
+    return this.sourceBlockFormatProof;
+  }
+
+  invalidateSourceBlockFormatProof(): void {
+    if (this.sourceBlockFormatProof) this.invalidateSourceCommandTarget();
+  }
+
+  applySourceBlockFormat(command: SourceBlockFormatCommand): boolean {
+    const proof = this.sourceBlockFormats(false);
+    const plan = proof?.plans.get(command);
+    const current = proof && this.sourceDraftTarget();
+    return !!current && !!plan && sameDraftTarget(proof.target, current) &&
+      this.applySourceDraftEdit(current, plan);
+  }
+
   sourceLinkTarget(verify: boolean): SourceDraftCommandTarget | undefined {
     if (!this.options.onSourceLinkRequest || (!verify && !this.sourceLinkProof)) return;
     const version = this.sourceShortcutBindingVersion();
@@ -523,7 +567,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private applySourceDraftEdit(
-    target: SourceDraftCommandTarget, plan: DraftInsertionPlan | SourceDraftInlinePlan,
+    target: SourceDraftCommandTarget, plan: DraftInsertionPlan | SourceDraftInlinePlan | SourceBlockFormatPlan,
   ): boolean {
     if (!this.sourceKernel || !this.textArea) return false;
     const selection = "selection" in plan ? { ...plan.selection, affinity: target.selection.affinity } :
@@ -2050,8 +2094,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     kernel.setText(this.session.draft?.raw ?? this.session.currentRaw);
     area.addEventListener("blur", () => {
       // The panel takes focus from the bound textarea during this exact handoff.
-      if (this.openingSourcePanel) this.sourceDraftInsertionProofs.clear();
-      else this.invalidateSourceCommandTarget();
+      if (this.openingSourcePanel) {
+        this.sourceDraftInsertionProofs.clear();
+        this.sourceDraftInlineProofs.clear();
+        this.sourceBlockFormatProof = undefined;
+      } else this.invalidateSourceCommandTarget();
     });
     const selectionAt = (raw: string) => this.readSourceTextareaSelection(raw, area);
     const syncSelection = () => {
@@ -2145,7 +2192,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.invalidateSourceCommandTarget();
     this.sourceKernel.setText(draft.raw);
     this.applySourceSelection(draft.raw, draft.selection);
-    this.sourcePreview?.update(draft.raw);
+    this.sourcePreview?.update(draft.raw, true);
     this.onChange(this.status, "status");
     return true;
   }

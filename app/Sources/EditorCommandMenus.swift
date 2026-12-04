@@ -13,11 +13,27 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
     ]
   static let removeLinkShortcut: (String, BridgeEditorCommand, String, NSEvent.ModifierFlags) =
     ("移除链接", .removeLink, "K", [.command, .shift])
+  private static let textStyles: [(String, BridgeEditorCommand)] = [
+    ("正文", .formatParagraph), ("一级标题", .formatHeading1), ("二级标题", .formatHeading2),
+    ("三级标题", .formatHeading3), ("四级标题", .formatHeading4), ("五级标题", .formatHeading5),
+    ("六级标题", .formatHeading6),
+  ]
+  static let textStyleShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] =
+    textStyles.enumerated().map { index, style in
+      (style.0, style.1, String(index), [.command, .option])
+    }
   static let listFormatShortcuts: [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] = [
     ("任务列表", .formatTaskList, "x", [.command, .option]),
     ("增加列表缩进", .formatIndentList, "]", [.command]),
     ("减少列表缩进", .formatOutdentList, "[", [.command]),
   ]
+  static let containerFormatShortcuts:
+    [(String, BridgeEditorCommand, String, NSEvent.ModifierFlags)] =
+      [
+        ("有序列表", .formatOrderedList, "&", [.command, .shift]),
+        ("无序列表", .formatBulletList, "*", [.command, .shift]),
+      ]
+      + listFormatShortcuts + [("引用", .formatQuote, ">", [.command, .shift])]
 
   private weak var formatMenu: NSMenu?
   private weak var tableMenu: NSMenu?
@@ -141,21 +157,13 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
     }
     menu.addItem(.separator())
-    let textStyles: [(String, BridgeEditorCommand)] = [
-      ("正文", .formatParagraph), ("一级标题", .formatHeading1), ("二级标题", .formatHeading2),
-      ("三级标题", .formatHeading3), ("四级标题", .formatHeading4), ("五级标题", .formatHeading5),
-      ("六级标题", .formatHeading6),
-    ]
-    for (key, (title, command)) in textStyles.enumerated() {
-      addEditorAction(title, command, to: menu, key: String(key), modifiers: [.command, .option])
-    }
-    menu.addItem(.separator())
-    addEditorAction("有序列表", .formatOrderedList, to: menu, key: "&", modifiers: [.command, .shift])
-    addEditorAction("无序列表", .formatBulletList, to: menu, key: "*", modifiers: [.command, .shift])
-    for (title, command, key, modifiers) in Self.listFormatShortcuts {
+    for (title, command, key, modifiers) in Self.textStyleShortcuts {
       addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
     }
-    addEditorAction("引用", .formatQuote, to: menu, key: ">", modifiers: [.command, .shift])
+    menu.addItem(.separator())
+    for (title, command, key, modifiers) in Self.containerFormatShortcuts {
+      addEditorAction(title, command, to: menu, key: key, modifiers: modifiers)
+    }
     let item = NSMenuItem(title: "格式", action: nil, keyEquivalent: "")
     item.submenu = menu
     formatMenu = menu

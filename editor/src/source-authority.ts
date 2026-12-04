@@ -2871,7 +2871,7 @@ export class SourceAuthoritySession {
     if (!count) return snapshot;
 
     const original = parse(snapshot.raw, snapshot.pendingMathFence, this.inheritedReferences,
-      new Set(destinations.keys()));
+      { imageHistoryTargets: new Set(destinations.keys()) });
     const owners = imageDestinationSources(snapshot.raw, original.tokenEvidence.tokens);
     if (owners.length !== count) throw Error('图片历史的图片原文与投影不一致');
     const definitions = new Map<string, ReturnType<typeof referenceDefinitions>[number]>();

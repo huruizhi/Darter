@@ -113,6 +113,31 @@ final class BridgeProtocolTests: XCTestCase {
     XCTAssertThrowsError(try stateEvent(mode: .source, version: -1).validate())
   }
 
+  func testSourceBlockFormatHeadingCheckRequiresDraftBinding() throws {
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let binding = BridgeSourceDraftCommandBinding(
+      loadRequestID: "load", draftVersion: 7, viewMode: .split)
+    func event(level: Int, binding: BridgeSourceDraftCommandBinding?) -> BridgeEditorEvent {
+      let state = BridgeEditorState(
+        documentID: "doc", revision: 5, dirty: false, canUndo: true, canRedo: false,
+        selectionAnchor: 12, selectionHead: 10, availableCommands: [.formatParagraph],
+        viewMode: .split, sourceHeadingLevel: level, sourceDraftBinding: binding)
+      return BridgeEditorEvent(
+        protocolVersion: 1, type: .stateChanged, requestID: "verify-formats", documentID: "doc",
+        revision: 5, state: state, text: nil, code: nil, action: nil, message: nil)
+    }
+    for level in [0, 6] {
+      let decoded = try decoder.decode(
+        BridgeEditorEvent.self, from: encoder.encode(event(level: level, binding: binding)))
+      try decoded.validate()
+      XCTAssertEqual(decoded.state?.sourceHeadingLevel, level)
+      XCTAssertEqual(decoded.state?.sourceDraftBinding, binding)
+    }
+    XCTAssertThrowsError(try event(level: 2, binding: nil).validate())
+    XCTAssertThrowsError(try event(level: 7, binding: binding).validate())
+  }
+
   func testPresentationCommandsAndAvailabilityRoundTripWithoutContentFields() throws {
     for name in [
       "sourceMode", "visualMode", "splitMode", "blockSource", "applySource", "cancelSource",

@@ -2,6 +2,7 @@ import { JSDOM } from "jsdom";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { analyzeDocument } from "./document-analysis";
+import { SOURCE_BLOCK_FORMAT_COMMANDS } from "./bridge";
 
 const originalDocument = globalThis.document;
 const originalWindow = globalThis.window;
@@ -19,6 +20,8 @@ interface SentMessage {
     selectionAnchor?: number;
     selectionHead?: number;
     sourceDraftBinding?: unknown;
+    taskListActive?: boolean;
+    sourceHeadingLevel?: number;
     tableCommandBinding?: string;
     availableCommands?: string[];
   };
@@ -1558,7 +1561,7 @@ it.each([
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
   area.setSelectionRange(0, 2, "backward");
   const sourceVerification = {
-    verifyFormats: command === "formatBold",
+    verifyFormats: command === "formatBold" || command === "formatTaskList",
     verifyHorizontalRule: command === "insertHorizontalRule",
     verifySourceLink: command === "insertLink",
     verifyInlineMath: command === "insertInlineMath",
@@ -1925,6 +1928,209 @@ it("源码行内命令拒绝过期草稿、权限代次变化、组合输入和�
   execute(beforePreview);
   expect(area.value).toBe("新段和 [链接](./目标)\n");
   expect(h.lastRevision()).toBe(revision);
+});
+
+it.each([
+  ["-", "[ ] "], ["*", "[ ] "], ["+", "[ ] "], ["007)", "[ ] "], ["3.", "[ ] "],
+  ["*", ""],
+])("分栏任务列表保留 %s 标记和混合换行，并可撤销重做", async (marker, checkbox) => {
+  const h = await bootMain();
+  const documentID = "source-task";
+  const originalCheckbox = checkbox ? "" : "[X] ";
+  const raw = `\uFEFF${marker} ${originalCheckbox}甲正文  \r\n\r\n保留  \n`;
+  const expected = `\uFEFF${marker} ${checkbox}甲正文  \r\n\r\n保留  \n`;
+  const document = h.dom.window.document;
+  h.receive({ type: "loadDocument", requestID: "load-task", documentID, revision: 0, text: raw });
+  document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = document.querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const start = area.value.indexOf("甲正文");
+  area.setSelectionRange(start, start + 2, "backward");
+  h.receive({ type: "queryState", requestID: "format-menu-task", verifyFormats: true });
+  const state = h.sent.at(-1)!.state!;
+  expect(state.availableCommands).toContain("formatTaskList");
+  expect(state.taskListActive ?? false).toBe(!checkbox);
+  const { selectionAnchor, selectionHead, sourceDraftBinding } = state;
+  h.receive({ type: "executeCommand", requestID: "toggle-source-task", command: "formatTaskList", documentID,
+    revision: 0, selectionAnchor, selectionHead, sourceDraftBinding });
+  const newStart = expected.indexOf("甲正文");
+  expect(area.value).toBe(expected.replaceAll("\r\n", "\n"));
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([newStart, newStart + 2, "backward"]);
+  expect(!!document.querySelector(".source-split-preview li[data-task-state]")).toBe(!!checkbox);
+  for (const [command, text, offset] of [["undo", raw, start], ["redo", expected, newStart]] as const) {
+    h.receive({ type: "executeCommand", requestID: command, command, documentID, revision: 0 });
+    expect(area.value).toBe(text.replaceAll("\r\n", "\n"));
+    expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([offset, offset + 2, "backward"]);
+  }
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "task-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1, text: expected });
+});
+
+it.each([
+  ["formatHeading1", "正文", "# 正文", "h1"],
+  ["formatHeading2", "  #\t正文 ###  ", "  ##\t正文 ###  ", "h2"],
+  ["formatHeading2", "正文  \r\n次行", "正文  \r\n次行\r\n---", "h2"],
+  ["formatHeading3", "正文\r\n====", "### 正文\r\n", "h3"],
+  ["formatHeading4", "正文", "#### 正文", "h4"],
+  ["formatHeading5", "正文", "##### 正文", "h5"],
+  ["formatHeading6", "正文", "###### 正文", "h6"],
+  ["formatParagraph", "### 正文 ###  ", "正文  ", "p"],
+  ["formatParagraph", "## 正文\r\n下段", "正文\r\n\r\n下段", "p"],
+  ["formatParagraph", "> ## 正文\n> 下段", "> 正文\n> \n> 下段", "blockquote p"],
+  ["formatParagraph", "正文\r\n---", "正文\r\n", "p"],
+  ["formatParagraph", "正文  \r\n=== \t", "正文  \r\n \t", "p"],
+  ["formatParagraph", "正文\r\n---\n下段", "正文\r\n\n下段", "p"],
+  ["formatBulletList", "正文", "- 正文", "ul li"],
+  ["formatBulletList", "正文\n\n- 后段", "+ 正文\n\n- 后段", "ul li"],
+  ["formatTaskList", "正文\n\n- 后段", "+ [ ] 正文\n\n- 后段", "li[data-task-state]"],
+  ["formatOrderedList", "正文\n\n1. 后段", "1) 正文\n\n1. 后段", "ol li"],
+  ["formatOrderedList", "+ [X] 正文", "1. [X] 正文", "ol li"],
+  ["formatOrderedList", "- 正文\r\n  - 子项", "1. 正文\r\n   - 子项", "ol li ul"],
+  ["formatBulletList", "3) 前项\r\n8) 正文\r\n9) 后项", "3) 前项\r\n- 正文\r\n9) 后项", "ul li"],
+  ["formatBulletList", "- 前项\n\n1. 正文\n\n- 后项", "- 前项\n\n+ 正文\n\n- 后项", "ul li"],
+  ["formatIndentList", "+ 父项\r\n  + 子项\n  + [X] 正文", "+ 父项\r\n  + 子项\n    + [X] 正文", "ul ul ul li"],
+  ["formatOutdentList", "1. 父项\r\n   1. [X] 正文", "1. 父项\r\n1. [X] 正文", "ol li:nth-child(2)"],
+  ["formatQuote", "正文  \r\n次行\t", "> 正文  \r\n> 次行\t", "blockquote"],
+] as const)("源码格式 %s 只改目标定界符", async (command, initial, transformed, selector) => {
+  const h = await bootMain();
+  const documentID = "source-block-format";
+  const raw = `\uFEFF${initial}\r\n\n尾段  \r\n`;
+  const expected = `\uFEFF${transformed}\r\n\n尾段  \r\n`;
+  const document = h.dom.window.document;
+  h.receive({ type: "loadDocument", requestID: "load-block", documentID, revision: 0, text: raw });
+  document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = document.querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const start = area.value.indexOf("正文");
+  area.setSelectionRange(start, start + 2, "backward");
+  h.receive({ type: "queryState", requestID: "format-menu-block", verifyFormats: true });
+  const { availableCommands, selectionAnchor, selectionHead, sourceDraftBinding } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain(command);
+  h.receive({ type: "executeCommand", requestID: "format-block", command, documentID, revision: 0,
+    selectionAnchor, selectionHead, sourceDraftBinding });
+  expect(h.sent.find(message => message.requestID === "format-block")).toMatchObject({
+    type: "stateChanged", state: { revision: 0, dirty: false },
+  });
+  expect(area.value).toBe(expected.replaceAll("\r\n", "\n"));
+  expect(area.value.slice(area.selectionStart, area.selectionEnd)).toBe("正文");
+  expect(area.selectionDirection).toBe("backward");
+  expect(document.querySelector(`.source-split-preview ${selector}`)).not.toBeNull();
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "block-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1, text: expected });
+});
+
+it.each([
+  "```js\r\n普通正文\n```", "> [!NOTE] 普通正文", "正文\n\n普通正文\n\n==诊断==", "a | b\n--- | ---\n普通正文 | c",
+])("不在诊断或受保护结构中执行源码格式 %j", async raw => {
+  const h = await bootMain();
+  const documentID = "source-format-refusal";
+  h.receive({ type: "loadDocument", requestID: "load-format-refusal", documentID, revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const start = area.value.indexOf("普通正文");
+  area.setSelectionRange(start, start + 2, "backward");
+  h.receive({ type: "queryState", requestID: "verify-format-refusal", verifyFormats: true });
+  const { sourceDraftBinding, selectionAnchor, selectionHead, availableCommands } = h.sent.at(-1)!.state!;
+  const blockFormatCommands: readonly string[] = SOURCE_BLOCK_FORMAT_COMMANDS;
+  expect(availableCommands?.filter(command => blockFormatCommands.includes(command))).toEqual([]);
+  h.receive({ type: "executeCommand", requestID: "execute-format-refusal", documentID, revision: 0,
+    command: "formatHeading2", sourceDraftBinding, selectionAnchor, selectionHead });
+  expect(h.sent.find(message => message.requestID === "execute-format-refusal")).toMatchObject({ code: "command_rejected" });
+  expect(area.value).toBe(raw.replaceAll("\r\n", "\n"));
+});
+
+it.each([
+  ["\uFEFF", 1, "formatHeading2", "\uFEFF## "],
+  ["", 0, "formatTaskList", "- [ ] "],
+  ["", 0, "formatQuote", "> "],
+  ["\n\n- 后段", 0, "formatTaskList", "+ [ ] \n\n- 后段"],
+  ["\uFEFF## 正文  \r\n", 1, "formatHeading1", "\uFEFF# 正文  \r\n"],
+  ["正文\n====\n", 5, "formatHeading2", "正文\n----\n"],
+  ["正文\r\n====", 5, "formatParagraph", "正文"],
+  ["# ###", 3, "formatParagraph", ""],
+  ["## \t", 0, "formatParagraph", " \t"],
+  ["##  \r\n\r\n后段", 0, "formatParagraph", "  \r\n\r\n后段"],
+  ["- [X] 正文", 2, "formatTaskList", "- 正文"],
+])("源码光标可在已归属的块前缀和空行应用格式 %j @ %d", async (raw, offset, command, expected) => {
+  const h = await bootMain();
+  const documentID = "source-format-marker";
+  h.receive({ type: "loadDocument", requestID: "load-marker", documentID, revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(offset, offset);
+  h.receive({ type: "queryState", requestID: "verify-marker", verifyFormats: true });
+  const { sourceDraftBinding, selectionAnchor, selectionHead, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain(command);
+  h.receive({ type: "executeCommand", requestID: "format-marker", documentID, revision: 0,
+    command, sourceDraftBinding, selectionAnchor, selectionHead });
+  expect(area.value).toBe(expected.replaceAll("\r\n", "\n"));
+});
+
+it("源码格式命令拒绝旧权限、选区、模式及加载代次，取消草稿零写入", async () => {
+  const h = await bootMain();
+  const document = h.dom.window.document;
+  const documentID = "source-format-permission";
+  const raw = "* [X] 正文\r\n\r\n保留  \n";
+  function load(loadRequestID: string) {
+    h.receive({ type: "loadDocument", requestID: loadRequestID, documentID, revision: 0, text: raw });
+    document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+    return document.querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  }
+  let area = load("format-first-load");
+  const select = () => area.setSelectionRange(6, 8, "backward");
+  const verify = (id: string) => {
+    h.receive({ type: "queryState", requestID: id, verifyFormats: true });
+    return h.sent.at(-1)!.state!;
+  };
+  const execute = (requestID: string, { sourceDraftBinding, selectionAnchor, selectionHead }: NonNullable<SentMessage["state"]>) => {
+    h.receive({ type: "executeCommand", requestID, documentID, revision: 0, command: "formatTaskList",
+      sourceDraftBinding, selectionAnchor, selectionHead });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  select();
+  const initial = verify("initial-format-proof");
+  expect(initial).toMatchObject({ taskListActive: true, availableCommands: expect.arrayContaining(["formatTaskList"]) });
+  for (const blockMathEditingAllowed of [false, true]) {
+    h.receive({ type: "setBlockMathEditingAllowed", requestID: `format-writable-${blockMathEditingAllowed}`,
+      documentID, loadRequestID: "format-first-load", blockMathEditingAllowed });
+    if (!blockMathEditingAllowed) {
+      expect(verify("permission-refusal").availableCommands).not.toContain("formatTaskList");
+      expect(execute("readonly-format", initial)).toMatchObject({ code: "command_rejected" });
+    }
+  }
+  const restored = verify("restored-permission");
+  expect(execute("stale-permission", initial)).toMatchObject({ code: "command_rejected" });
+  h.receive({ type: "setBlockMathEditingAllowed", requestID: "format-window-lost-key",
+    documentID, loadRequestID: "format-first-load", blockMathEditingAllowed: true });
+  expect(execute("after-key-loss", restored)).toMatchObject({ code: "command_rejected" });
+  const afterKeyLoss = verify("after-key-loss-proof");
+  area.setSelectionRange(6, 8, "forward");
+  expect(execute("stale-direction", afterKeyLoss)).toMatchObject({ code: "command_rejected" });
+  select();
+  const beforePreview = verify("before-preview");
+  document.querySelector<HTMLElement>(".source-split-preview")!.focus();
+  const preview = verify("preview-focus");
+  expect(preview.availableCommands).not.toContain("formatTaskList");
+  expect(preview.taskListActive).toBeUndefined();
+  expect(execute("stale-preview", beforePreview)).toMatchObject({ code: "command_rejected" });
+  area.focus();
+  const beforeComposition = verify("before-source-composition");
+  area.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  expect(verify("active-source-composition").availableCommands).not.toContain("formatTaskList");
+  expect(execute("stale-composition", beforeComposition)).toMatchObject({ code: "command_rejected" });
+  area.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+  expect(verify("settling-source-composition").availableCommands).not.toContain("formatTaskList");
+  await settle();
+  const beforeReload = verify("before-new-load");
+  area = load("format-second-load");
+  select();
+  const secondLoad = verify("after-new-load");
+  expect(execute("stale-format-load", beforeReload)).toMatchObject({ code: "command_rejected" });
+  expect(execute("fresh-format-load", secondLoad)).toMatchObject({ type: "stateChanged", state: { revision: 0, dirty: false } });
+  expect(area.value).toBe("* 正文\n\n保留  \n");
+  h.sourceCancel().click();
+  h.receive({ type: "createSnapshot", requestID: "source-format-cancelled", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
 });
 
 it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {

@@ -101,7 +101,7 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
     if (!entry) throw Error(`markdown-it ${name} block rule unavailable`);
     const original = entry.fn;
     containerRuler.at(name, (state, start, end, silent) => {
-      if ((name === 'lheading' || name === 'heading') && !state.env.inkoraImageHistoryTargets) {
+      if ((name === 'lheading' || name === 'heading') && !state.env.inkoraExactTextblockSource) {
         return original(state, start, end, silent);
       }
       const before = state.tokens.length;
@@ -153,10 +153,10 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
         const physicalStart = state.src.lastIndexOf('\n', markerStart - 1) + 1;
         const provesContent = state.src.slice(markerStart, tail) === opener.markup &&
           from + inline.content.length <= lineEnd && state.src.startsWith(inline.content, from);
-        inline.meta = { ...inline.meta, inkoraHistoryAtxColumn: provesContent ? from - physicalStart : -1 };
+        inline.meta = { ...inline.meta, inkoraAtxBodyColumn: provesContent ? from - physicalStart : -1 };
         return accepted;
       }
-      const historyTrimmedTail = state.env.inkoraImageHistoryTargets &&
+      const trimmedTail = state.env.inkoraExactTextblockSource &&
         (name === 'paragraph' || name === 'lheading');
       for (const token of state.tokens.slice(before)) {
         if (!token.map || !['inline', 'fence', 'code_block'].includes(token.type)) continue;
@@ -182,7 +182,7 @@ export function installContainerProvenance(markdown: MarkdownIt): void {
           }
         }
         token.meta = { ...token.meta, inkoraContainerColumns: columns,
-          ...(historyTrimmedTail ? { inkoraHistoryTrimmedTail: true } : {}) };
+          ...(trimmedTail ? { inkoraParserTrimmedTail: true } : {}) };
       }
       return accepted;
     }, { alt: entry.alt });
@@ -248,7 +248,7 @@ export function containerLine(
 
 export function mapInlineToken(source: string, lines: ReturnType<typeof lineTable>, token: Token, heading: boolean, occupied: PrefixSink): InlineInput {
   if (!token.map) throw Error('inline token 缺少块级行范围');
-  const atxColumn = token.meta?.inkoraHistoryAtxColumn;
+  const atxColumn = token.meta?.inkoraAtxBodyColumn;
   if (atxColumn !== undefined) {
     const line = lines[token.map[0]];
     if (!Number.isInteger(atxColumn) || atxColumn < 0 || !line || token.map[1] !== token.map[0] + 1) {
@@ -269,7 +269,7 @@ export function mapInlineToken(source: string, lines: ReturnType<typeof lineTabl
   const physical = lines.slice(token.map[0], token.map[1]).map((_, offset) =>
     containerLine(lines, token, token.map![0] + offset, occupied));
   const units: RawUnit[] = [];
-  const trailingPadding = token.meta?.inkoraHistoryTrimmedTail ? /^[ \t]*$/ : /^ *$/;
+  const trailingPadding = token.meta?.inkoraParserTrimmedTail ? /^[ \t]*$/ : /^ *$/;
   let text = '';
   let physicalIndex = 0;
   for (let part = 0; part < desired.length; part++) {

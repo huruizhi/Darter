@@ -5,11 +5,13 @@ import {
   EditorProtocolSession,
   encodeEditorMessage,
   isListFormatCommand,
+  isSourceBlockFormatCommand,
   isVisualFormatCommand,
   isTableEditorCommand,
   recoveryActionFor,
   type EditorMessage,
   type EditorState,
+  type SourceDraftCommandBinding,
   type EditorCommand,
   type EditorViewMode,
   type NativeCommand,
@@ -627,6 +629,8 @@ function editorCommandState(verification?: CommandVerification) {
     ? (runtime?.sourcePreviewOpen ? "split" : "source")
     : mode === "visual" ? "visual" : undefined;
   const availableCommands = availableEditorCommands(verification);
+  const sourceFormat = sourceBlockFormatProof(verification?.verifyFormats);
+  if (sourceFormat) availableCommands.push(...sourceFormat.plans.keys());
   const sourceRule = sourceCommandTarget("insertHorizontalRule", verification?.verifyHorizontalRule);
   const sourceLink = sourceCommandTarget("insertLink", verification?.verifySourceLink);
   const sourceCode = sourceCommandTarget("insertCodeBlock", verification?.verifySourceCodeBlock);
@@ -643,7 +647,8 @@ function editorCommandState(verification?: CommandVerification) {
   if (sourceMath) availableCommands.push("insertMathBlock");
   if (sourceMermaid) availableCommands.push("insertMermaid");
   if (sourceFootnote) availableCommands.push("insertFootnote");
-  let target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceInlineMath ?? sourceMath ?? sourceMermaid ?? sourceFootnote;
+  let target = sourceLink ?? sourceRule ?? sourceCode ?? sourceTable ?? sourceInlineMath ?? sourceMath ??
+    sourceMermaid ?? sourceFootnote ?? sourceFormat?.target;
   for (const command of sourceDraftInlineCommands) {
     const inlineTarget = sourceCommandTarget(command, command === "removeLink"
       ? verification?.verifySourceLink : verification?.verifyFormats);
@@ -653,22 +658,23 @@ function editorCommandState(verification?: CommandVerification) {
   }
   const draftVersion = runtime && !auxiliaryFocus(runtime) && !editorCommandsBlocked(runtime)
     ? runtime.sourceShortcutBindingVersion?.() : undefined;
-  const sourceLinkBinding = draftVersion !== undefined && acceptedLoadRequestID &&
+  const sourceShortcutBinding = draftVersion !== undefined && acceptedLoadRequestID &&
     (viewMode === "source" || viewMode === "split") ? { loadRequestID: acceptedLoadRequestID, draftVersion, viewMode } : undefined;
   const sourceSelection = target && acceptedLoadRequestID ? {
     sourceDraftBinding: {
       loadRequestID: acceptedLoadRequestID, draftVersion: target.draftVersion, viewMode: target.viewMode,
     },
     selectionAnchor: target.selection.anchor, selectionHead: target.selection.head,
-    sourceLinkBinding,
-  } : sourceLinkBinding ? { sourceLinkBinding }
+    sourceLinkBinding: sourceShortcutBinding,
+  } : sourceShortcutBinding ? { sourceLinkBinding: sourceShortcutBinding }
     : availableCommands.includes("insertClipboardImage") || availableCommands.includes("insertClipboardLink") ||
       availableCommands.includes("removeLink")
       ? runtime?.directedSelection : undefined;
   const taskListActive = documentEditingAllowed && runtime && !editorCommandsBlocked(runtime) &&
-    !auxiliaryFocus(runtime) && runtime.taskListActive ? true : undefined;
+    !auxiliaryFocus(runtime) && (mode === "source" ? sourceFormat?.taskListActive : runtime.taskListActive) ? true : undefined;
   const sidebar = { expanded: !panel.isCollapsed, view: panel.activeView };
-  return { commands: { availableCommands, readingWidth, viewMode, sidebar }, sourceSelection, taskListActive };
+  return { commands: { availableCommands, readingWidth, viewMode, sidebar }, sourceSelection, taskListActive,
+    sourceHeadingLevel: sourceFormat?.headingLevel };
 }
 
 type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" |
@@ -691,8 +697,17 @@ function sourceCommandTarget(command: SourceDraftInsertion | SourceDraftInlineCo
 function matchesSourceDraftCommand(
   command: EditorCommandRequest, action: SourceDraftInsertion | SourceDraftInlineCommand,
 ): boolean {
-  const binding = command.sourceDraftBinding;
-  const target = sourceCommandTarget(action);
+  return matchesSourceDraftTarget(command, sourceCommandTarget(action));
+}
+
+function sourceBlockFormatProof(verify = false) {
+  if (runtime && documentEditingAllowed && !editorCommandsBlocked(runtime) && !auxiliaryFocus(runtime)) {
+    return runtime.sourceBlockFormats?.(verify);
+  }
+}
+
+function matchesSourceDraftTarget(command: EditorCommandRequest, target: ReturnType<typeof sourceCommandTarget>): boolean {
+  const binding: SourceDraftCommandBinding | undefined = command.sourceDraftBinding;
   return !!binding && !!target && binding.loadRequestID === acceptedLoadRequestID &&
     binding.draftVersion === target.draftVersion && binding.viewMode === target.viewMode &&
     command.selectionAnchor === target.selection.anchor && command.selectionHead === target.selection.head;
@@ -743,15 +758,15 @@ function openNativeTableInsertion(command: EditorCommandRequest): boolean {
 
 function publishCommandAvailability(): void {
   if (!app?.isConnected || !observesCommands || executingCommand || !activeDocumentID || activeRevision === undefined) return;
-  const { commands, sourceSelection, taskListActive } = editorCommandState();
-  const signature = JSON.stringify([activeDocumentID, activeRevision, commands, sourceSelection, taskListActive]);
+  const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState();
+  const signature = JSON.stringify([activeDocumentID, activeRevision, commands, sourceSelection, taskListActive, sourceHeadingLevel]);
   if (signature === commandStateSignature) return;
   commandStateSignature = signature;
   const status = runtime?.status;
   const state: EditorState | undefined = sourceSelection && status ? {
     documentID: activeDocumentID, revision: activeRevision,
     dirty: status.dirty, canUndo: status.canUndo, canRedo: status.canRedo,
-    ...commands, ...sourceSelection, taskListActive,
+    ...commands, ...sourceSelection, taskListActive, sourceHeadingLevel,
   } : undefined;
   postToNative({ protocolVersion: BRIDGE_PROTOCOL_VERSION, type: "commandsChanged",
     documentID: activeDocumentID, revision: activeRevision, ...commands, state });
@@ -1254,10 +1269,12 @@ function postToNative(
 ): void {
   if (message.type === "stateChanged") {
     // 普通读状态与广播只发布当前状态已有的格式证明。
-    const { commands, sourceSelection, taskListActive } = editorCommandState(verification);
+    const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState(verification);
     const tableCommandBinding = commands.availableCommands.some(requiresTableAuthorization) ? visualTableBinding() : undefined;
-    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding, taskListActive } };
-    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection, taskListActive]);
+    message = { ...message, state: { ...message.state, ...commands, ...sourceSelection, tableCommandBinding,
+      taskListActive, sourceHeadingLevel } };
+    commandStateSignature = JSON.stringify([message.state.documentID, message.state.revision, commands, sourceSelection,
+      taskListActive, sourceHeadingLevel]);
   }
   const serialized = encodeEditorMessage(message);
   const handler = window.webkit?.messageHandlers?.darter;
@@ -1524,6 +1541,12 @@ window.darter = {
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
               return matchesSourceDraftCommand(command, command.command) &&
                 (runtime?.applySourceDraftInline?.(command.command) ?? false);
+            }
+            if (isSourceBlockFormatCommand(command.command) &&
+                (runtime?.mode === "source" || command.sourceDraftBinding)) {
+              const proof = sourceBlockFormatProof();
+              return matchesSourceDraftTarget(command, proof?.target) &&
+                (runtime?.applySourceBlockFormat?.(command.command) ?? false);
             }
             if (isDirectSourceDraftInsertion(command.command) &&
                 (runtime?.mode === "source" || command.sourceDraftBinding)) {
