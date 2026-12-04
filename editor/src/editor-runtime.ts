@@ -1470,6 +1470,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         },
         closed: restoreFocus => {
           this.tableDialog = undefined;
+          this.invalidateSourceCommandTarget();
           if (restoreFocus) area.focus({ preventScroll: true });
           if (!this.destroyed) this.onChange(this.status, "status");
         },

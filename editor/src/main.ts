@@ -1396,7 +1396,7 @@ window.darter = {
             // Native also sends this notification on key-window loss with unchanged writability.
             selectionAuthorizationGeneration += 1;
             if (documentEditingAllowed !== command.blockMathEditingAllowed) documentEditingPermissionGeneration += 1;
-            runtime?.invalidateSourceCommandTarget?.();
+            if (!runtime?.sourceTableDialogOpen) runtime?.invalidateSourceCommandTarget?.();
             documentEditingAllowed = command.blockMathEditingAllowed;
             runtime?.invalidateVisualTableProof?.();
             updateModeControls();
