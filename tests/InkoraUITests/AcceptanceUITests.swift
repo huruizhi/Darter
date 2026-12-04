@@ -35,8 +35,10 @@ final class AcceptanceUITests: AcceptanceTestCase {
     XCTAssertTrue(saved)
     app.typeText(" unsaved")
     app.typeKey("w", modifierFlags: .command)
-    let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"]))
-      .firstMatch
+    let cancelTitles = ["Cancel", "取消"]
+    let cancel = app.buttons.matching(
+      NSPredicate(format: "title IN %@ OR label IN %@", cancelTitles, cancelTitles)
+    ).firstMatch
     XCTAssertTrue(cancel.waitForExistence(timeout: 5))
     capture("close-confirmation", app: app)
     app.typeKey(.escape, modifierFlags: [])

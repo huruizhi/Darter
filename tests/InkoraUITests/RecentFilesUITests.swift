@@ -268,7 +268,10 @@ final class RecentFilesUITests: AcceptanceTestCase {
 
   @MainActor
   private func untitledWindow(in app: XCUIApplication) -> XCUIElement {
-    app.windows.matching(NSPredicate(format: "label IN %@", ["Untitled", "未命名", "无标题"])).firstMatch
+    let titles = ["Untitled", "未命名", "无标题"]
+    return app.windows.matching(
+      NSPredicate(format: "title IN %@ OR label IN %@", titles, titles)
+    ).firstMatch
   }
 
   @MainActor

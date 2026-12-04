@@ -613,7 +613,8 @@ final class DocumentOpenUITests: AcceptanceTestCase {
     XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Recovered document remains dirty")
     cancel.click()
     app.typeKey("w", modifierFlags: .command)
-    let discard = app.buttons["DontSaveButton"]
+    let discard = systemButton(
+      ["Don’t Save", "Don't Save", "不保存", "不存储", "DontSaveButton"], in: app)
     XCTAssertTrue(discard.waitForExistence(timeout: 5))
     discard.click()
     XCTAssertTrue(recoveredEditor.waitForNonExistence(timeout: 5))
@@ -658,7 +659,10 @@ final class DocumentOpenUITests: AcceptanceTestCase {
 
   @MainActor
   private func systemButton(_ labels: [String], in element: XCUIElement) -> XCUIElement {
-    element.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+    element.buttons.matching(
+      NSPredicate(
+        format: "title IN %@ OR label IN %@ OR identifier IN %@", labels, labels, labels)
+    ).firstMatch
   }
 
   @MainActor
