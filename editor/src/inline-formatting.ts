@@ -69,12 +69,13 @@ export function isMarkActive(state: EditorState, markType: MarkType): boolean {
 }
 
 export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: FormatProof,
-  removeLink = withFormatProof(unsetLink, proveFormat)): Record<string, Command> {
+  removeLink = withFormatProof(unsetLink, proveFormat), clearInline?: Command): Record<string, Command> {
   return {
     "Mod-b": withFormatProof(toggleStrong, proveFormat),
     "Mod-i": withFormatProof(toggleEm, proveFormat),
     "Mod-Shift-x": withFormatProof(toggleStrike, proveFormat),
     "Mod-e": withFormatProof(toggleCode, proveFormat),
+    ...(clearInline ? { "Mod-\\": clearInline } : {}),
     "Mod-k": (state, dispatch) => {
       const result = requestLink?.(state);
       if (result === true) return true;
@@ -85,8 +86,10 @@ export function inlineKeyBindings(requestLink?: LinkRequest, proveFormat?: Forma
   };
 }
 
-export function createInlineKeymap(requestLink?: LinkRequest, proveFormat?: FormatProof, removeLink?: Command): Plugin {
-  return keymap(inlineKeyBindings(requestLink, proveFormat, removeLink));
+export function createInlineKeymap(
+  requestLink?: LinkRequest, proveFormat?: FormatProof, removeLink?: Command, clearInline?: Command,
+): Plugin {
+  return keymap(inlineKeyBindings(requestLink, proveFormat, removeLink, clearInline));
 }
 
 function markInputRule(

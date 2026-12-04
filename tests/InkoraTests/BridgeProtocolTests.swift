@@ -385,7 +385,8 @@ final class BridgeProtocolTests: XCTestCase {
 
   func testFormatAndAuthorizedTableCommandsRequireBothSafeDirectedEndpoints() throws {
     let actions: [BridgeEditorCommand] = [
-      .formatBold, .removeLink, .tableAlignAllLeft, .tableAlignAllCenter, .tableAlignAllRight,
+      .formatBold, .formatClearInline, .removeLink, .tableAlignAllLeft, .tableAlignAllCenter,
+      .tableAlignAllRight,
       .tableFormat,
     ]
     for action in actions {

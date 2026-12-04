@@ -10,6 +10,7 @@ final class EditorCommandMenus: NSObject, NSMenuDelegate {
       ("斜体", .formatItalic, "i", [.command]),
       ("删除线", .formatStrike, "X", [.command, .shift]),
       ("行内代码", .formatInlineCode, "e", [.command]),
+      ("清除行内格式", .formatClearInline, "\\", [.command]),
     ]
   static let removeLinkShortcut: (String, BridgeEditorCommand, String, NSEvent.ModifierFlags) =
     ("移除链接", .removeLink, "K", [.command, .shift])

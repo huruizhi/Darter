@@ -62,6 +62,43 @@ describe("源码草稿行内格式", () => {
     });
   });
 
+  it("一次剥离反向选区触及的所有行内定界符，保留标题、列表、引用和未编辑字节", () => {
+    const raw = "\uFEFF## __甲__ *乙*  \r\n\r\n> + ~~丙~~ `` `丁` `` [戊](./a)\n\n尾段  \r\n";
+    const expected = "\uFEFF## 甲 乙  \r\n\r\n> + 丙 \\`丁\\` 戊\n\n尾段  \r\n";
+    expect(plan(raw, "formatClearInline", raw.indexOf("戊") + 1, raw.indexOf("甲"))).toEqual({
+      raw: expected, selection: { anchor: expected.indexOf("戊") + 1, head: expected.indexOf("甲") },
+    });
+  });
+
+  it("折叠光标剥离所有包含它的嵌套定界符，保留其他标记和锚文本拼写", () => {
+    const raw = "> __[~~中文~~ &amp;](<./a b> '标题')__ 和 *保留*\r\n";
+    const expected = "> 中文 &amp; 和 *保留*\r\n";
+    const caret = expected.indexOf("中文") + 1;
+    expect(plan(raw, "formatClearInline", raw.indexOf("中文") + 1)).toEqual({
+      raw: expected, selection: { anchor: caret, head: caret },
+    });
+  });
+
+  it("剥离链接后阻止可见网址重新识别为裸链接", () => {
+    const raw = "前 [https://example.test](./a) 后\r\n";
+    const expected = "前 https\\://example.test 后\r\n";
+    expect(plan(raw, "formatClearInline", 3, raw.indexOf("]"))).toEqual({
+      raw: expected, selection: { anchor: 2, head: expected.indexOf(" 后") },
+    });
+  });
+
+  it.each([
+    "纯文本",
+    "```\n**代码**\n```",
+    "> **开始** [[保护]]\n",
+    "> **开始**\n>\n> ```\n> 代码\n> ```\n",
+    "[文字][id]\n\n[id]: ./target",
+    "**# 标题**",
+    "**普通**\n\n==诊断==",
+  ])("拒绝没有安全候选的草稿 %j", raw => {
+    expect(plan(raw, "formatClearInline", raw.length, 0)).toBeUndefined();
+  });
+
   it.each<readonly [SourceDraftInlineCommand, string, number, number]>([
     ["formatBold", "普通正文", 1, 1],
     ["formatBold", "前 **正文** 后", 8, 8],

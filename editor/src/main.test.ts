@@ -287,6 +287,54 @@ it("原生 ⌘F 打开单行查找，最右侧唯一侧栏按钮展开左侧大�
   expect(css).toMatch(/\.native-chrome[\s\S]*\.search-toggle\s*\{\s*display:\s*none/s);
 });
 
+it("可视快捷键只清除有向选区中的行内标记，撤销恢复定界符", async () => {
+  const h = await bootMain();
+  const documentID = "clear-inline-visual";
+  const raw = "## __甲乙__ _丙_ ~~丁~~ `` 戊 `` [己庚](./a)\r\n\r\n__保留__  \n";
+  h.receive({ type: "loadDocument", requestID: "clear-inline-load", documentID, revision: 0, text: raw });
+  const view = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  view.focus();
+  const selection = h.dom.window.getSelection()!;
+  selection.setBaseAndExtent(view.querySelector("h2 a")!.firstChild!, 1,
+    view.querySelector("h2 strong")!.firstChild!, 1);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  const key = new h.dom.window.KeyboardEvent("keydown", { key: "\\", metaKey: true, bubbles: true, cancelable: true });
+  view.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(true);
+  h.receive({ type: "createSnapshot", requestID: "clear-inline-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({
+    type: "snapshotReady", text: "## **甲**乙 丙 丁 戊 己[庚](./a)\r\n\r\n__保留__  \n",
+  });
+  expect(selection.toString()).toBe("乙 丙 丁 戊 己");
+  h.receive({ type: "executeCommand", requestID: "undo-clear-inline", command: "undo", documentID, revision: 1 });
+  h.receive({ type: "createSnapshot", requestID: "undo-clear-inline-snapshot", documentID, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw });
+  expect(selection.toString()).toBe("乙 丙 丁 戊 己");
+  expect(selection.anchorNode?.parentElement?.tagName).toBe("A");
+  expect(selection.focusNode?.parentElement?.tagName).toBe("STRONG");
+});
+
+it("可视清除保留局部引用式链接的目标、标题和共享定义字节", async () => {
+  const h = await bootMain();
+  const documentID = "clear-inline-reference";
+  const raw = "前 [甲乙丙] 后\r\n\r\n[甲乙丙]: <./目标> '标题'\n";
+  h.receive({ type: "loadDocument", requestID: "clear-reference-load", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.focus();
+  const label = editor.querySelector("a")!.firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(label, 2, label, 1);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  h.receive({ type: "queryState", requestID: "clear-reference-query", verifyFormats: true });
+  const { selectionAnchor, selectionHead, availableCommands } = h.sent.at(-1)!.state!;
+  expect(availableCommands).toContain("formatClearInline");
+  h.receive({ type: "executeCommand", requestID: "clear-reference", command: "formatClearInline",
+    documentID, revision: 0, selectionAnchor, selectionHead });
+  h.receive({ type: "createSnapshot", requestID: "clear-reference-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({
+    type: "snapshotReady", text: "前 [甲][甲乙丙]乙[丙][甲乙丙] 后\r\n\r\n[甲乙丙]: <./目标> '标题'\n",
+  });
+});
+
 it("可视行内公式取消保留原文和反向选区，确认仅提交一步历史", async () => {
   const h = await bootMain();
   const documentID = "inline-math-visual";

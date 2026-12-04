@@ -4429,6 +4429,329 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeClearInlineMenuAndShortcutsPreserveAllThreeModes() async throws {
+    let raw =
+      "## __甲__ *乙* ~~丙~~ `` 丁 `` [戊](./a)  \r\n\r\n"
+      + "> + __己__ *庚* ~~辛~~ `` 壬 `` [癸](./b)\n\n"
+      + "前 __字__ *词* ~~句~~ `` 行 `` [尾](./c) 后\r\n\r\n__保留__  \n"
+    let expected = "## 甲 乙 丙 丁 戊  \r\n\r\n> + 己 庚 辛 壬 癸\n\n前 字 词 句 行 尾 后\r\n\r\n__保留__  \n"
+    let type = "net.daringfireball.markdown"
+    let main = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: main, editMenu: NSMenu())
+    let format = try XCTUnwrap(main.item(withTitle: "格式")?.submenu)
+    let item = try XCTUnwrap(format.item(withTitle: "清除行内格式"))
+    XCTAssertEqual(item.keyEquivalent, "\\")
+    XCTAssertEqual(item.keyEquivalentModifierMask, [.command])
+    XCTAssertEqual(format.items[format.index(of: item) - 1].title, "行内代码")
+    let shortcut = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+        windowNumber: 0, context: nil, characters: "\\", charactersIgnoringModifiers: "\\",
+        isARepeat: false, keyCode: 42))
+    for mode in ["visual", "source", "split"] {
+      let fixture = try ClipboardImageFixture(named: true, raw: raw)
+      defer { fixture.close() }
+      let (document, controller, web) = (fixture.document, fixture.controller, fixture.web)
+      let initial = try await waitForSnapshot(from: controller)
+      XCTAssertEqual(initial.text, raw)
+      let visual = mode == "visual"
+      if !visual {
+        _ = try await web.evaluateJavaScript(
+          "document.querySelector('.editor-mode-\(mode)').click()")
+      }
+      _ = try await web.evaluateJavaScript(
+        """
+        const editor = document.querySelector('#editor'), visual = \(visual);
+        const select = () => {
+          editor.focus();
+          if (visual) {
+            const start = editor.querySelector('h2 strong').firstChild;
+            const end = [...editor.querySelectorAll('p a')].at(-1).firstChild;
+            getSelection().setBaseAndExtent(end, end.length, start, 0);
+            document.dispatchEvent(new Event('selectionchange'));
+          } else {
+            editor.setSelectionRange(editor.value.indexOf('甲'), editor.value.indexOf('尾') + 1, 'backward');
+          }
+        };
+        const selection = () => {
+          if (!visual) return [editor.selectionStart, editor.selectionEnd, editor.selectionDirection];
+          const selection = getSelection();
+          const range = document.createRange();
+          range.setStart(selection.anchorNode, selection.anchorOffset);
+          range.setEnd(selection.focusNode, selection.focusOffset);
+          return [selection.toString(), range.collapsed];
+        };
+        select();
+        """)
+      let before = try await web.evaluateJavaScript("selection()") as? NSArray
+      let triggers = visual ? ["menu", "native", "keymap"] : ["menu", "native"]
+      for trigger in triggers {
+        await refreshMenu(format, using: menus, in: controller)
+        XCTAssertTrue(controller.validateUserInterfaceItem(item), mode)
+        switch trigger {
+        case "native" where visual:
+          item.target = controller
+          XCTAssertTrue(format.performKeyEquivalent(with: shortcut))
+          item.target = nil
+        case "native":
+          XCTAssertTrue(web.performKeyEquivalent(with: shortcut))
+        case "keymap":
+          let handled = try await web.evaluateJavaScript(
+            """
+            !document.querySelector('#editor').dispatchEvent(new KeyboardEvent('keydown', {
+              key: '\\\\', metaKey: true, bubbles: true, cancelable: true
+            }))
+            """)
+          XCTAssertEqual(handled as? Bool, true)
+        default:
+          XCTAssertTrue(
+            NSApplication.shared.sendAction(
+              try XCTUnwrap(item.action), to: controller, from: item))
+        }
+        if visual {
+          try await waitForEditorCommand(.undo, enabled: true, in: controller)
+          let snapshot = try await requestSnapshot(from: controller)
+          XCTAssertEqual(Data(snapshot.text.utf8), Data(expected.utf8), trigger)
+          let after = try await web.evaluateJavaScript("selection()")
+          XCTAssertEqual(after as? NSArray, before, trigger)
+        } else {
+          _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+            $0 as? String == expected.replacingOccurrences(of: "\r\n", with: "\n")
+          }
+          if mode == "split" {
+            let preview = try await web.evaluateJavaScript(
+              """
+              (() => {
+                const preview = document.querySelector('.source-split-preview');
+                return [preview.querySelector('h2').textContent, preview.querySelector('blockquote li').textContent,
+                  preview.querySelectorAll('strong,em,del,code,a').length];
+              })()
+              """)
+            XCTAssertEqual(preview as? NSArray, ["甲 乙 丙 丁 戊", "己 庚 辛 壬 癸", 1] as NSArray)
+          }
+          let after = try await web.evaluateJavaScript("selection()")
+          let plain = expected.replacingOccurrences(of: "\r\n", with: "\n") as NSString
+          XCTAssertEqual(
+            after as? NSArray,
+            [
+              plain.range(of: "甲").location, NSMaxRange(plain.range(of: "尾")), "backward",
+            ] as NSArray)
+          XCTAssertEqual(document.bridgeRevision, 0)
+          XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(raw.utf8))
+        }
+        await refreshMenu(format, using: menus, in: controller)
+        XCTAssertFalse(controller.validateUserInterfaceItem(item), mode)
+        controller.inkoraUndo(nil)
+        try await waitForEditorCommand(.redo, enabled: true, in: controller)
+        XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+        let restored = try await web.evaluateJavaScript("selection()")
+        XCTAssertEqual(restored as? NSArray, before, mode)
+        if visual {
+          let undone = try await requestSnapshot(from: controller)
+          XCTAssertEqual(Data(undone.text.utf8), Data(raw.utf8))
+        } else {
+          let draft = try await web.evaluateJavaScript(editorTextScript)
+          XCTAssertEqual(draft as? String, raw.replacingOccurrences(of: "\r\n", with: "\n"))
+          if mode == "split" {
+            let marks = try await web.evaluateJavaScript(
+              "document.querySelectorAll('.source-split-preview strong').length")
+            XCTAssertEqual(marks as? Int, 4)
+          }
+        }
+      }
+      controller.inkoraRedo(nil)
+      if visual {
+        try await waitForEditorCommand(.undo, enabled: true, in: controller)
+      } else {
+        try await waitForEditorCommand(.applySource, enabled: true, in: controller)
+        try await applySourceDraft(in: web)
+        let accepted = try await requestSnapshot(from: controller)
+        XCTAssertEqual(Data(accepted.text.utf8), Data(expected.utf8))
+        XCTAssertEqual(accepted.revision, 1)
+      }
+      try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+        document.save(to: fixture.url, ofType: type, for: .saveOperation) { error in
+          if let error { done.resume(throwing: error) } else { done.resume() }
+        }
+      }
+      XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bom + Data(expected.utf8), mode)
+    }
+  }
+
+  @MainActor
+  func testNativeClearInlineStoredMarksKeepsRevisionAndHistory() async throws {
+    let raw = "正文\r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let menu = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: menu, editMenu: NSMenu())
+    let format = try XCTUnwrap(menu.item(withTitle: "格式")?.submenu)
+    let item = try XCTUnwrap(format.item(withTitle: "清除行内格式"))
+    try await selectFirstParagraph(in: web, anchor: 1, head: 1)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript(
+      """
+      for (const key of ['b', 'i']) {
+        document.querySelector('#editor').dispatchEvent(new KeyboardEvent('keydown', {
+          key, metaKey: true, bubbles: true, cancelable: true
+        }));
+      }
+      true;
+      """)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(
+      NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+    try await waitForEditorCommand(.formatClearInline, enabled: false, in: controller)
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, '中')")
+    try await waitForEditorCommand(.undo, enabled: true, in: controller)
+    let typed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(typed.text, "正中文\r\n")
+  }
+
+  @MainActor
+  func testNativeClearInlineRejectsCompositionReadOnlyAndWindowChanges() async throws {
+    final class DocumentWindow: NSWindow {
+      var editorIsKey = false
+      override var isKeyWindow: Bool { editorIsKey }
+    }
+    let raw = "**正文**\r\n\r\n```\r\n代码块\r\n```\r\n\r\n[[保护]]\r\n"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    defer { document.close() }
+    let (otherDocument, otherController, otherWeb) = try await loadedEditor(initialText: "__其他__\n")
+    defer { otherDocument.close() }
+    let (readOnly, readOnlyController, _) = try await loadedEditor(initialText: "**只读**\r末尾")
+    defer { readOnly.close() }
+    let window = DocumentWindow(contentViewController: controller)
+    let otherWindow = DocumentWindow(contentViewController: otherController)
+    window.isReleasedWhenClosed = false
+    otherWindow.isReleasedWhenClosed = false
+    defer {
+      window.close()
+      otherWindow.close()
+    }
+    window.editorIsKey = true
+    XCTAssertTrue(window.makeFirstResponder(web))
+    XCTAssertTrue(otherWindow.makeFirstResponder(otherWeb))
+    let main = NSMenu()
+    let menus = EditorCommandMenus()
+    menus.install(in: main, editMenu: NSMenu())
+    let format = try XCTUnwrap(main.item(withTitle: "格式")?.submenu)
+    let item = try XCTUnwrap(format.item(withTitle: "清除行内格式"))
+    let action = try XCTUnwrap(item.action)
+    await refreshMenu(format, using: menus, in: readOnlyController)
+    XCTAssertFalse(readOnlyController.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: readOnlyController, from: item))
+    XCTAssertEqual(readOnly.bridgeRevision, 0)
+
+    for editor in [web, otherWeb] {
+      _ = try await editor.evaluateJavaScript(
+        """
+        (() => {
+          const editor = document.querySelector('#editor');
+          editor.focus();
+          const text = editor.querySelector('p strong').firstChild;
+          getSelection().setBaseAndExtent(text, 2, text, 0);
+          document.dispatchEvent(new Event('selectionchange'));
+        })()
+        """)
+    }
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript(
+      """
+      const receive = window.darter.receive;
+      let heldQuery, executions = 0;
+      window.darter.receive = serialized => {
+        const command = JSON.parse(serialized);
+        if (command.type === 'queryState' && command.verifyFormats && heldQuery === undefined) {
+          heldQuery = serialized;
+          return;
+        }
+        if (command.type === 'executeCommand' && command.command === 'formatClearInline') ++executions;
+        receive(serialized);
+      };
+      true;
+      """)
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(in: web, script: "typeof heldQuery === 'string'") {
+      $0 as? Bool == true
+    }
+    window.editorIsKey = false
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    otherWindow.editorIsKey = true
+    await refreshMenu(format, using: menus, in: otherController)
+    XCTAssertTrue(otherController.validateUserInterfaceItem(item))
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    otherWindow.editorIsKey = false
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: otherWindow)
+    window.editorIsKey = true
+    _ = try await web.evaluateJavaScript(
+      "receive(heldQuery); window.darter.receive = receive; true")
+    await refreshMenu(format, using: menus, in: controller)
+    let dispatched = try await web.evaluateJavaScript("executions")
+    XCTAssertEqual(dispatched as? Int, 0)
+    let original = try await requestSnapshot(from: controller)
+    let other = try await requestSnapshot(from: otherController)
+    XCTAssertEqual(original.text, raw)
+    XCTAssertEqual(other.text, "__其他__\n")
+
+    _ = try await web.evaluateJavaScript(
+      """
+      document.querySelector('.editor-mode-split').click();
+      const area = document.querySelector('textarea#editor');
+      const select = text => {
+        const start = area.value.indexOf(text);
+        area.focus();
+        area.setSelectionRange(start, start + text.length, 'backward');
+      };
+      true;
+      """)
+    for text in ["代码块", "保护"] {
+      _ = try await web.evaluateJavaScript("select('\(text)')")
+      await refreshMenu(format, using: menus, in: controller)
+      XCTAssertFalse(controller.validateUserInterfaceItem(item), text)
+      XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    }
+    _ = try await web.evaluateJavaScript("document.querySelector('.source-split-preview').focus()")
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    _ = try await web.evaluateJavaScript(
+      """
+      select('正文');
+      area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      """)
+    await refreshMenu(format, using: menus, in: controller)
+    XCTAssertFalse(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    let draft = try await web.evaluateJavaScript(editorTextScript)
+    XCTAssertEqual(draft as? String, raw.replacingOccurrences(of: "\r\n", with: "\n"))
+    XCTAssertEqual(document.bridgeRevision, 0)
+    _ = try await web.evaluateJavaScript(
+      "area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));")
+    for _ in 0..<40 {
+      await refreshMenu(format, using: menus, in: controller)
+      if controller.validateUserInterfaceItem(item) { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertTrue(controller.validateUserInterfaceItem(item))
+    XCTAssertTrue(NSApplication.shared.sendAction(action, to: controller, from: item))
+    _ = try await waitForJavaScriptValue(in: web, script: editorTextScript) {
+      $0 as? String
+        == raw.replacingOccurrences(of: "**正文**", with: "正文")
+        .replacingOccurrences(of: "\r\n", with: "\n")
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
+  }
+
+  @MainActor
   func testNativeSourceInlineMenuAndShortcutPreserveDraftAndDirectedHistory() async throws {
     let main = NSMenu()
     let menus = EditorCommandMenus()
@@ -10053,7 +10376,7 @@ final class EditorWebViewTests: XCTestCase {
     XCTAssertEqual(
       format.items.filter { !$0.isSeparatorItem }.map(\.title),
       [
-        "粗体", "斜体", "删除线", "行内代码", "正文", "一级标题", "二级标题", "三级标题",
+        "粗体", "斜体", "删除线", "行内代码", "清除行内格式", "正文", "一级标题", "二级标题", "三级标题",
         "四级标题", "五级标题", "六级标题", "有序列表", "无序列表", "任务列表",
         "增加列表缩进", "减少列表缩进", "引用",
       ])

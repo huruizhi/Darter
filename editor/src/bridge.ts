@@ -16,7 +16,7 @@ export function isSourceBlockFormatCommand(command: string): command is SourceBl
 }
 
 export const VISUAL_FORMAT_COMMANDS = [
-  "formatBold", "formatItalic", "formatStrike", "formatInlineCode", ...SOURCE_BLOCK_FORMAT_COMMANDS,
+  "formatBold", "formatItalic", "formatStrike", "formatInlineCode", "formatClearInline", ...SOURCE_BLOCK_FORMAT_COMMANDS,
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
 export function isListFormatCommand(command: VisualFormatCommand): boolean {

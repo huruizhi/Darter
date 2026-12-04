@@ -258,7 +258,10 @@ final class MainMenuControllerTests: XCTestCase {
     XCTAssertTrue(panel.styleMask.contains(.closable))
     XCTAssertFalse(textView.isEditable)
     XCTAssertTrue(textView.isSelectable)
-    for entry in ["文件", "新建\t⌘N", "另存为…\t⇧⌘S", "切换源码分栏预览\t⇧F6", "提交源码草稿\t⌥⌘↩"] {
+    for entry in [
+      "文件", "新建\t⌘N", "另存为…\t⇧⌘S", "清除行内格式\t⌘\\",
+      "切换源码分栏预览\t⇧F6", "提交源码草稿\t⌥⌘↩",
+    ] {
       XCTAssertTrue(textView.string.contains(entry), entry)
     }
     XCTAssertFalse(textView.string.contains("打开最近使用"))

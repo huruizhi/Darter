@@ -470,7 +470,7 @@ function availableEditorCommands({
   }
   if (clipboardImagePosition()) commands.push("insertClipboardImage");
   commands.push(...current.availableVisualFormats(verifyFormats).filter(command =>
-    documentEditingAllowed || !isListFormatCommand(command)),
+    documentEditingAllowed || (command !== "formatClearInline" && !isListFormatCommand(command))),
     ...current.availableVisualInsertions(verifyMathBlock, verifyHorizontalRule, verifyMermaid, verifyFootnote, verifyInlineMath));
   if (documentEditingAllowed && commands.includes("insertLink")) commands.push("insertClipboardLink");
   if (documentEditingAllowed) commands.push(...current.availableVisualTableCommands(verifyTables));
@@ -794,7 +794,7 @@ function performEditorAction(command: EditorCommand): boolean {
   }
   if (isVisualFormatCommand(command)) {
     const current = runtime;
-    return !!current && (documentEditingAllowed || !isListFormatCommand(command)) &&
+    return !!current && (documentEditingAllowed || (command !== "formatClearInline" && !isListFormatCommand(command))) &&
       !editorCommandsBlocked(current) && !auxiliaryFocus(current) &&
       current.applyVisualFormat(command);
   }
@@ -1397,7 +1397,7 @@ window.darter = {
                 searchIdentity: { documentID: command.documentID, epoch: loadEpoch },
                 allowsBlockMathEditing: () => documentEditingAllowed,
                 documentEditingPermissionGeneration: () => documentEditingPermissionGeneration,
-                allowsLinkRemoval: () => !!runtime && documentEditingAllowed &&
+                allowsInlineEditing: () => !!runtime && documentEditingAllowed &&
                   !editorCommandsBlocked(runtime) && !auxiliaryFocus(runtime),
                 onLinkRequest: (binding, clipboard) => {
                   const owner = runtime;

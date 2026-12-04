@@ -96,7 +96,9 @@ Native 在 `loadDocument` 中提供 `blockMathEditingAllowed`，磁盘可写状�
 
 源码 `insertLink` 和 `removeLink` 沿用该草稿绑定。插入菜单和源码链接动作通过 `queryState(verifySourceLink: true)` 验证原文范围及 Markdown 语义。普通状态查询对同一草稿和选区复用原文偏移结果。`commandsChanged.state.sourceLinkBinding` 为源码插入、行内格式、移除链接及块级格式快捷键提供加载代次、模式及由原始 textarea 有向选区和草稿变化维护的版本，无需计算原文偏移。快捷键发起异步查询前保存这份绑定、文档修订及窗口代次。查询须返回相同绑定，派发仍携带已证明的原文偏移。组合输入结算后主动发布实时绑定。窗口失去 key 即取消该窗口已发起的请求。
 
-源码模式及分栏源码侧的 `formatBold`、`formatItalic`、`formatStrike` 和 `formatInlineCode` 由 `queryState(verifyFormats: true)` 核验。它们和 `removeLink` 都必须证明候选草稿无解析诊断，并保留动作以外的语义投影和原文字节。每次成功执行计一次草稿历史，立即更新分栏预览，直到显式提交才增加当前原文修订。
+源码模式及分栏源码侧的 `formatBold`、`formatItalic`、`formatStrike`、`formatInlineCode` 和 `formatClearInline` 由 `queryState(verifyFormats: true)` 核验。它们和 `removeLink` 都必须证明候选草稿无解析诊断，并保留动作以外的语义投影和原文字节。每次成功执行计一次草稿历史，立即更新分栏预览，直到显式提交才增加当前原文修订。
+
+`formatClearInline` 绑定当前有向选区。可视模式只移除选中范围内的粗体、斜体、删除线、行内代码和链接。折叠光标只清除待输入标记，原文修订及历史保持原样。源码或分栏模式剥离选区触及或包含折叠光标的相应定界符，保留可见文字及块级结构。
 
 打开链接面板只转移焦点，面板内鼠标操作保留表单焦点。确认时 Web 复核原文修订、加载代次、草稿版本、模式、实时有向选区及面板焦点。`darterSourceLink` 回复检查同一加载的原窗口仍拥有编辑焦点和写权限。确认成功后的单次编辑只进入草稿历史，分栏预览随草稿更新。
 

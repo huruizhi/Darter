@@ -44,7 +44,7 @@ import { planDraftCodeBlock, planDraftMathBlock, planDraftMermaid, planDraftTabl
 import { planDraftFootnote } from "./source-draft-footnote";
 import { planDraftInlineMath, type InlineMathTarget } from "./inline-math-source";
 import { sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
-import { planSourceDraftInline, sourceDraftInlineContext, type SourceDraftInlineCommand, type SourceDraftInlinePlan } from "./source-draft-inline";
+import { clearableInlineMarks, planSourceDraftInline, sourceDraftInlineContext, type SourceDraftInlineCommand, type SourceDraftInlinePlan } from "./source-draft-inline";
 import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
@@ -73,7 +73,7 @@ import {
 } from "./image-view";
 import { withFormatProof, type FormatProof } from "./format-proof";
 
-const visualFormats: Record<VisualFormatCommand, Command> = {
+const visualFormats: Record<Exclude<VisualFormatCommand, "formatClearInline">, Command> = {
   formatBold: toggleStrong,
   formatItalic: toggleEm,
   formatStrike: toggleStrike,
@@ -147,7 +147,7 @@ export interface ClipboardLinkPrefill {
 export interface EditorRuntimeOptions {
   readonly allowsBlockMathEditing?: () => boolean;
   readonly documentEditingPermissionGeneration?: () => number;
-  readonly allowsLinkRemoval?: () => boolean;
+  readonly allowsInlineEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding, clipboard?: ClipboardLinkPrefill) => void;
   readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation, clipboard?: ClipboardLinkPrefill) => void;
@@ -334,6 +334,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       requestLink: (state) => this.requestLink(state),
       proveFormat: this.proveFormat,
       removeLink: () => this.applyVisualInsertion("removeLink"),
+      clearInline: () => this.applyVisualFormat("formatClearInline"),
     });
     this.renderVisual();
   }
@@ -1143,8 +1144,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     let exactSelection: boolean | undefined;
     const proveListFormat: FormatProof = transaction =>
       (exactSelection ??= this.session.hasExactVisualSelection()) && this.proveFormat(transaction);
-    const commands = VISUAL_FORMAT_COMMANDS.filter(command =>
-      withFormatProof(visualFormats[command], isListFormatCommand(command) ? proveListFormat : this.proveFormat)(state, undefined, view));
+    const commands = VISUAL_FORMAT_COMMANDS.filter(command => command === "formatClearInline"
+      ? !!this.clearInlineFormat(view)
+      : withFormatProof(visualFormats[command], isListFormatCommand(command) ? proveListFormat : this.proveFormat)(state, undefined, view));
     this.provenFormats = { state, commands };
     return commands;
   }
@@ -1152,6 +1154,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   applyVisualFormat(command: VisualFormatCommand): boolean {
     const view = this.focusedVisualView;
     if (!view || (isListFormatCommand(command) && !this.session.hasExactVisualSelection())) return false;
+    if (command === "formatClearInline") return this.clearInlineFormat(view)?.() ?? false;
     const before = view.state;
     return withFormatProof(visualFormats[command], this.proveFormat)(before, view.dispatch, view) &&
       view.state !== before;
@@ -1159,8 +1162,31 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   private linkRemovalProof?: { state: EditorState; version: number; selection: RawSelection; apply?: () => boolean };
 
+  private clearInlineFormat(view: EditorView): (() => boolean) | undefined {
+    if (this.tableDialog || this.options.allowsInlineEditing?.() === false) return;
+    const { state } = view;
+    if (state.selection.empty) {
+      const marks = state.storedMarks;
+      if (!marks?.length) return;
+      const remaining = marks.filter(mark => !clearableInlineMarks.some(name => name === mark.type.name));
+      if (remaining.length === marks.length || !this.session.hasExactVisualSelection()) return;
+      const transaction = state.tr.setStoredMarks(remaining);
+      return () => {
+        view.dispatch(transaction);
+        return view.state !== state;
+      };
+    }
+    const apply = this.session.captureClearInlineFormat();
+    if (apply) return () => {
+      if (!apply()) return false;
+      view.updateState(this.session.state);
+      this.notifyChange("document");
+      return true;
+    };
+  }
+
   private linkRemoval(view: EditorView): (() => boolean) | undefined {
-    if (this.tableDialog || this.options.allowsLinkRemoval?.() === false) return;
+    if (this.tableDialog || this.options.allowsInlineEditing?.() === false) return;
     const { state } = view;
     const { version, rawSelection: selection } = this.session;
     const proof = this.linkRemovalProof;

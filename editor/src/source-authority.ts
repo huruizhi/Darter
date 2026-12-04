@@ -2,6 +2,7 @@ import { Fragment, Node as PMNode } from 'prosemirror-model';
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
 import { nextFootnoteLabel, normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
 import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
+import { clearableInlineMarks, planVisualClearInline } from "./source-draft-inline";
 import {
   buildSourceLedger,
   sourceToVisual,
@@ -1687,6 +1688,36 @@ export class SourceAuthoritySession {
       return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
     } catch {
       // Unproven owners or endpoints cannot offer a visual removal.
+    }
+  }
+
+  captureClearInlineFormat(): (() => boolean) | undefined {
+    if (this.composing || this.draft || !this.saveEligible) return;
+    const { state, version, rawSelection: selection, currentRaw: raw } = this;
+    const { from, to, empty } = state.selection;
+    if (empty) return;
+    const transaction = state.tr;
+    for (const mark of clearableInlineMarks) transaction.removeMark(from, to, schema.marks[mark]);
+    if (!transaction.docChanged) return;
+    let protectedSelection = false;
+    state.doc.nodesBetween(from, to, node => {
+      if (node.type.spec.code || /^(protected_inline|protected_block|inline_math|footnote_reference)$/.test(node.type.name)) {
+        protectedSelection = true;
+      }
+    });
+    if (protectedSelection || !this.hasExactVisualSelection()) return;
+    try {
+      const { ledger, parsedDoc } = this.projectionContext();
+      if (!parsedDoc.eq(state.doc)) return;
+      const plan = planVisualClearInline({ raw, doc: parsedDoc, ledger }, state.selection, transaction.doc);
+      if (!plan) return;
+      const trial = this.createEditTrial();
+      trial.accept(plan.raw, state.apply(transaction), plan.patches, trial.snapshot(),
+        '清除行内格式定界符', undefined, transaction.mapping);
+      if (!trial.hasExactVisualSelection()) return;
+      return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
+    } catch {
+      // 未能证明定界符或有向选区时保留当前原文。
     }
   }
 
