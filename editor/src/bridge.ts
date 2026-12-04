@@ -5,10 +5,18 @@ export const TABLE_EDITOR_COMMANDS = Object.keys(TABLE_MENU_COMMANDS) as TableMe
 
 export const LIST_FORMAT_COMMANDS = ["formatTaskList", "formatIndentList", "formatOutdentList"] as const;
 
-export const VISUAL_FORMAT_COMMANDS = [
-  "formatBold", "formatItalic", "formatStrike", "formatInlineCode", "formatParagraph",
+export const SOURCE_BLOCK_FORMAT_COMMANDS = [
+  "formatParagraph",
   "formatHeading1", "formatHeading2", "formatHeading3", "formatHeading4", "formatHeading5", "formatHeading6",
   "formatOrderedList", "formatBulletList", ...LIST_FORMAT_COMMANDS, "formatQuote",
+] as const;
+export type SourceBlockFormatCommand = typeof SOURCE_BLOCK_FORMAT_COMMANDS[number];
+export function isSourceBlockFormatCommand(command: string): command is SourceBlockFormatCommand {
+  return (SOURCE_BLOCK_FORMAT_COMMANDS as readonly string[]).includes(command);
+}
+
+export const VISUAL_FORMAT_COMMANDS = [
+  "formatBold", "formatItalic", "formatStrike", "formatInlineCode", ...SOURCE_BLOCK_FORMAT_COMMANDS,
 ] as const;
 export type VisualFormatCommand = typeof VISUAL_FORMAT_COMMANDS[number];
 export function isListFormatCommand(command: VisualFormatCommand): boolean {
@@ -67,6 +75,7 @@ export interface EditorState {
   readingWidth?: 760 | 900;
   viewMode?: EditorViewMode;
   taskListActive?: boolean;
+  sourceHeadingLevel?: number;
   sidebar?: { expanded: boolean; view: "outline" | "files" };
   sourceDraftBinding?: SourceDraftCommandBinding;
   sourceLinkBinding?: SourceDraftCommandBinding;

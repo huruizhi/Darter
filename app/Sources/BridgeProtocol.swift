@@ -86,8 +86,15 @@ enum BridgeEditorCommand: String, Codable {
 
   var isVisualFormat: Bool {
     switch self {
-    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode, .formatParagraph,
-      .formatHeading1, .formatHeading2, .formatHeading3, .formatHeading4, .formatHeading5,
+    case .formatBold, .formatItalic, .formatStrike, .formatInlineCode: true
+    default: isSourceBlockFormat
+    }
+  }
+
+  var isSourceBlockFormat: Bool {
+    switch self {
+    case .formatParagraph, .formatHeading1, .formatHeading2, .formatHeading3, .formatHeading4,
+      .formatHeading5,
       .formatHeading6, .formatOrderedList, .formatBulletList, .formatQuote,
       .formatTaskList, .formatIndentList, .formatOutdentList:
       true
@@ -200,16 +207,21 @@ struct BridgeEditorState: Codable, Equatable {
   let readingWidth: Int?
   let viewMode: BridgeEditorViewMode?
   let taskListActive: Bool?
+  let sourceHeadingLevel: Int?
   let sidebar: BridgeSidebarState?
   let sourceDraftBinding: BridgeSourceDraftCommandBinding?
   let sourceLinkBinding: BridgeSourceDraftCommandBinding?
   let tableCommandBinding: String?
+
+  // The wire field predates the other source shortcuts that now share this binding.
+  var sourceShortcutBinding: BridgeSourceDraftCommandBinding? { sourceLinkBinding }
 
   init(
     documentID: String, revision: Int, dirty: Bool, canUndo: Bool, canRedo: Bool,
     selectionAnchor: Int? = nil, selectionHead: Int? = nil,
     availableCommands: [BridgeEditorCommand]? = nil, readingWidth: Int? = nil,
     viewMode: BridgeEditorViewMode? = nil, taskListActive: Bool? = nil,
+    sourceHeadingLevel: Int? = nil,
     sidebar: BridgeSidebarState? = nil,
     sourceDraftBinding: BridgeSourceDraftCommandBinding? = nil,
     sourceLinkBinding: BridgeSourceDraftCommandBinding? = nil, tableCommandBinding: String? = nil
@@ -225,6 +237,7 @@ struct BridgeEditorState: Codable, Equatable {
     self.readingWidth = readingWidth
     self.viewMode = viewMode
     self.taskListActive = taskListActive
+    self.sourceHeadingLevel = sourceHeadingLevel
     self.sidebar = sidebar
     self.sourceDraftBinding = sourceDraftBinding
     self.sourceLinkBinding = sourceLinkBinding
@@ -940,6 +953,11 @@ struct BridgeEditorEvent: Codable, Equatable {
       guard state.viewMode == binding.viewMode, state.selectionAnchor != nil,
         state.selectionHead != nil
       else { throw BridgeProtocolValidationError.missingField("state.sourceDraftBinding") }
+    }
+    if let level = state.sourceHeadingLevel,
+      state.sourceDraftBinding == nil || !(0...6).contains(level)
+    {
+      throw BridgeProtocolValidationError.missingField("state.sourceHeadingLevel")
     }
     if let binding = state.sourceLinkBinding {
       try binding.validate()

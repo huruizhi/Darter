@@ -54,12 +54,19 @@ export function normalizeMarkdownLink(href: string): string | undefined {
   return normalized;
 }
 
+type SourceEvidenceOptions = { imageHistoryTargets?: ReadonlySet<string>; exactTextblockSource?: boolean };
+
+export function parseWithTextblockEvidence(source: string) {
+  return parse(source, undefined, undefined, { exactTextblockSource: true });
+}
+
 export function parse(source: string, pendingMathFence?: number, inheritedReferences?: EffectiveReferences,
-  imageHistoryTargets?: ReadonlySet<string>) {
+  { imageHistoryTargets, exactTextblockSource }: SourceEvidenceOptions = {}) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
   const blockEnv: Record<string, unknown> = { source: source.replace(/^\uFEFF/, '') };
   if (imageHistoryTargets) blockEnv.inkoraImageHistoryTargets = imageHistoryTargets;
+  if (exactTextblockSource || imageHistoryTargets) blockEnv.inkoraExactTextblockSource = true;
   if (inheritedReferences) blockEnv.references = Object.assign(Object.create(null), inheritedReferences);
   if (pendingMathFence !== undefined) {
     const physicalStart = pendingMathFence === 1 && source.startsWith('\uFEFF') ? 0 : pendingMathFence;
