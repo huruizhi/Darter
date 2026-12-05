@@ -143,7 +143,8 @@ final class RecentFilesUITests: AcceptanceTestCase {
     // Close Untitled so the relaunch assertion only observes the file window.
     let untitled = untitledWindow(in: app)
     if untitled.waitForExistence(timeout: 5) {
-      untitled.typeKey("w", modifierFlags: .command)
+      untitled.buttons[XCUIIdentifierCloseWindow].click()
+      XCTAssertTrue(untitled.waitForNonExistence(timeout: 5))
     }
     try openViaLaunchServices(fileURL, in: app)
     let window = app.windows[fileName]
@@ -268,7 +269,10 @@ final class RecentFilesUITests: AcceptanceTestCase {
 
   @MainActor
   private func untitledWindow(in app: XCUIApplication) -> XCUIElement {
-    app.windows.matching(NSPredicate(format: "label IN %@", ["Untitled", "未命名", "无标题"])).firstMatch
+    let titles = ["Untitled", "未命名", "无标题"]
+    return app.windows.matching(
+      NSPredicate(format: "title IN %@ OR label IN %@", titles, titles)
+    ).firstMatch
   }
 
   @MainActor
