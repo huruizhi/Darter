@@ -1,5 +1,6 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, expect, it } from 'vitest';
+import { NodeSelection, TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { createEditorRuntime } from './editor-runtime';
 
@@ -21,6 +22,45 @@ function setup(raw: string) {
   cleanups.push(() => { runtime.destroy(); dom.window.close(); });
   return { dom, host, runtime, view, changes };
 }
+
+it('moves vertically in the same column and adds one undoable row at the end', () => {
+  const raw = '\uFEFF> | A | B |\r\n> | --- | --- |\r\n> | 甲 | 乙 |\r\n';
+  const { dom, host, runtime, view, changes } = setup(raw);
+  const cellStart = (row: number, column: number) =>
+    view.posAtDOM(host.querySelector<HTMLTableElement>('table')!.rows[row].cells[column], 0);
+  const enter = (shiftKey = false) => {
+    const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  };
+  const start = cellStart(0, 1) + 1;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+
+  enter(true);
+  expect(view.state.selection.head).toBe(start);
+  enter();
+  expect(view.state.selection.head).toBe(cellStart(1, 1));
+  enter(true);
+  expect(view.state.selection.head).toBe(cellStart(0, 1));
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+  expect(runtime.status).toMatchObject({ dirty: false, canUndo: false, unresolved: false });
+  expect(changes).toEqual([]);
+
+  enter();
+  enter();
+  expect(view.state.selection.head).toBe(cellStart(2, 1));
+  const extended = raw + '> |  |  |\r\n';
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: extended });
+  expect(runtime.status).toMatchObject({ dirty: true, canUndo: true, unresolved: false });
+  expect(changes).toEqual([extended]);
+  const addedSelection = runtime.directedSelection;
+  expect(runtime.undo()).toBe(true);
+  expect(runtime.getText()).toBe(raw);
+  expect(runtime.undo()).toBe(false);
+  expect(runtime.redo()).toBe(true);
+  expect(runtime.getText()).toBe(extended);
+  expect(runtime.directedSelection).toEqual(addedSelection);
+});
 it('creates a 3-column 4-total-row table with first-cell caret and one undo', () => {
   const { runtime, host, view } = setup('');
   expect(runtime.insertTable({ columns: 3, rows: 4 })).toBe(true);
@@ -263,4 +303,45 @@ it('retains the scale input instance, value and focus during its own composition
   field.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true }));
   dialog.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   expect(field.isConnected).toBe(false);
+});
+
+it('keeps an unprovable table unchanged when pressing Enter, resizing or reordering', () => {
+  const raw = '| A | B |\n| --- | --- |\n| [[只读]] | 乙 |';
+  const { dom, host, runtime, view } = setup(raw);
+  expect(host.querySelector('td .protected-inline')?.textContent).toBe('[[只读]]');
+  const caret = view.posAtDOM(host.querySelector('td:last-child')!, 0);
+  const selection = TextSelection.create(view.state.doc, caret);
+  view.dispatch(view.state.tr.setSelection(selection));
+  const before = runtime.status;
+  expect(before).toMatchObject({ saveEligible: true, hasUnresolvedIntent: false });
+
+  const enter = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  view.dom.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(true);
+  expect(view.state.selection.eq(selection)).toBe(true);
+  expect(runtime.status).toEqual(before);
+
+  host.querySelector<HTMLButtonElement>('[aria-label="调整表格规模"]')!.click();
+  host.querySelector<HTMLButtonElement>('[role=gridcell][data-column="3"][data-row="3"]')!.click();
+  expect(runtime.status).toEqual(before);
+  if (host.querySelector('dialog')) {
+    host.querySelector('dialog')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+
+  host.querySelector('[data-table-axis=column][data-table-index="1"]')!
+    .dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  expect(runtime.status).toEqual(before);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+});
+
+it('navigates vertically from a selected inline atom without changing its bytes', () => {
+  const raw = '| A | B |\n| --- | --- |\n| [[只读]] | 乙 |';
+  const { dom, host, view, runtime } = setup(raw);
+  const firstCell = view.posAtDOM(host.querySelector('td')!, 0);
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, firstCell)));
+  const enter = new dom.window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+  view.dom.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(true);
+  expect(view.state.selection.head).toBe(view.posAtDOM(host.querySelector('th')!, 0));
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
 });

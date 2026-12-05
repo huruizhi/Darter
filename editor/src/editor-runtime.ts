@@ -3,7 +3,7 @@ import { Decoration, EditorView } from "prosemirror-view";
 import { InkoraEditorSession } from "./editor-session";
 import { TextAreaEditorKernel } from "./editor-kernel";
 import { classifyLineEndings } from "./line-endings";
-import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
+import { Selection, TextSelection, type Command, type EditorState, type Transaction } from "prosemirror-state";
 import { isListFormatCommand, SOURCE_BLOCK_FORMAT_COMMANDS, TABLE_EDITOR_COMMANDS, VISUAL_FORMAT_COMMANDS,
   type SourceBlockFormatCommand, type VisualFormatCommand, type VisualInsertionCommand } from "./bridge";
 import {
@@ -52,7 +52,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
-import { applyTableCommand, createTableNodeViews, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
+import { applyTableCommand, createTableNodeViews, handleTableCellKey, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
 import { DEFAULT_TABLE_SIZE, TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
@@ -1136,6 +1136,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private get focusedVisualView(): EditorView | undefined {
+    const view = this.focusedVisualViewForProof;
+    if (view && this.session.unresolvedIntent === null) return view;
+  }
+
+  private get focusedVisualViewForProof(): EditorView | undefined {
     const view = this.view;
     if (!view?.editable || !view.hasFocus() || view.composing || this.composing ||
         this.auxiliaryInputFocused || this.session.draft) return;
@@ -1145,18 +1150,21 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         !view.dom.contains(live.anchorNode) || !view.dom.contains(live.focusNode)) return;
     const { anchor, head } = view.state.selection;
     if (view.posAtDOM(live.anchorNode, live.anchorOffset) === anchor &&
-        view.posAtDOM(live.focusNode, live.focusOffset) === head && this.session.saveEligible) return view;
+        view.posAtDOM(live.focusNode, live.focusOffset) === head && this.session.canProveDocumentChange) return view;
   }
 
   private readonly proveFormat: FormatProof = transaction =>
     !this.composing && !this.view?.composing && this.session.canApplyFormat(transaction);
-  private provenFormats?: { state: EditorState; commands: VisualFormatCommand[] };
+  private provenFormats?: { state: EditorState; hasUnresolvedIntent: boolean; commands: VisualFormatCommand[] };
 
   availableVisualFormats(verifySource = true): VisualFormatCommand[] {
-    const view = this.focusedVisualView;
+    const view = this.focusedVisualViewForProof;
     if (!view) return [];
     const { state } = view;
-    if (this.provenFormats?.state === state) return this.provenFormats.commands;
+    const hasUnresolvedIntent = this.session.unresolvedIntent !== null;
+    if (this.provenFormats?.state === state && this.provenFormats.hasUnresolvedIntent === hasUnresolvedIntent) {
+      return this.provenFormats.commands;
+    }
     if (!verifySource) return [];
     let exactSelection: boolean | undefined;
     const proveListFormat: FormatProof = transaction =>
@@ -1164,12 +1172,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const commands = VISUAL_FORMAT_COMMANDS.filter(command => command === "formatClearInline"
       ? !!this.clearInlineFormat(view)
       : withFormatProof(visualFormats[command], isListFormatCommand(command) ? proveListFormat : this.proveFormat)(state, undefined, view));
-    this.provenFormats = { state, commands };
+    this.provenFormats = { state, hasUnresolvedIntent, commands };
     return commands;
   }
 
   applyVisualFormat(command: VisualFormatCommand): boolean {
-    const view = this.focusedVisualView;
+    const view = this.focusedVisualViewForProof;
     if (!view || (isListFormatCommand(command) && !this.session.hasExactVisualSelection())) return false;
     if (command === "formatClearInline") return this.clearInlineFormat(view)?.() ?? false;
     const before = view.state;
@@ -1184,7 +1192,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { state } = view;
     if (state.selection.empty) {
       const marks = state.storedMarks;
-      if (!marks?.length) return;
+      if (!marks?.length || !this.session.saveEligible) return;
       const remaining = marks.filter(mark => !clearableInlineMarks.some(name => name === mark.type.name));
       if (remaining.length === marks.length || !this.session.hasExactVisualSelection()) return;
       const transaction = state.tr.setStoredMarks(remaining);
@@ -1407,7 +1415,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   availableVisualTableCommands(verifySelection: boolean): TableMenuCommand[] {
     if (!verifySelection && this.provenTableCommands?.state !== this.view?.state) return [];
-    const view = this.focusedVisualView;
+    const view = this.focusedVisualViewForProof;
     if (!view) return [];
     if (this.provenTableCommands?.state === view.state) return this.provenTableCommands.commands;
     if (!verifySelection) return [];
@@ -1430,7 +1438,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   applyVisualTableCommand(command: TableMenuCommand): boolean {
-    const view = this.focusedVisualView;
+    const view = this.focusedVisualViewForProof;
     const cell = view && this.visualTableTarget(view);
     if (!view || !cell || command === "tableFormat") return false;
     const { tablePos, rowIndex, columnIndex } = cell;
@@ -1439,7 +1447,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   captureAuthorizedTableCommand(command: TableMenuCommand): (() => boolean) | undefined {
-    const view = this.focusedVisualView;
+    const view = this.focusedVisualViewForProof;
     const cell = view && this.visualTableTarget(view);
     if (!view || !cell) return;
     const { tablePos, rowIndex, columnIndex } = cell;
@@ -1449,7 +1457,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       transaction && this.session.captureTableAlignment(transaction);
     if (!apply) return;
     return () => {
-      if (this.focusedVisualView !== view || !apply()) return false;
+      if (this.focusedVisualViewForProof !== view || !apply()) return false;
       view.updateState(this.session.state);
       this.notifyChange("document");
       return true;
@@ -1807,9 +1815,10 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       },
     });
     const codeDecorations = createCodeHighlightDecorations();
+    const proveTableCommand = (transaction: Transaction) => this.session.prepareTableCommand(transaction);
     const tableNodeView = createTableNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
-      prove: transaction => this.session.prepareTableCommand(transaction),
+      prove: proveTableCommand,
     });
     const taskListItemNodeView = createTaskListItemNodeViews({
       isComposing: () => this.session.composing || view?.composing === true,
@@ -1896,8 +1905,9 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           return true;
         },
       },
-      handleKeyDown: (_view, event) => {
-        if (event.isComposing) return false;
+      handleKeyDown: (activeView, event) => {
+        if (activeView.composing || this.session.composing || event.isComposing || event.keyCode === 229) return false;
+        if (!this.blockSourceOpen && !this.composing && handleTableCellKey(activeView, event, proveTableCommand)) return true;
         const modifier = event.metaKey || event.ctrlKey;
         if (!modifier || event.altKey) return false;
         const key = event.key.toLowerCase();
