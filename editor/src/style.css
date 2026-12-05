@@ -238,6 +238,13 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   outline-offset: 1px;
 }
 .editor-mode-bar button:disabled { opacity: 0.5; }
+.editor-mode-bar .editor-recovery-action {
+  padding-inline: 6px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.editor-mode-bar .editor-recovery-action:disabled { cursor: default; }
 .editor-mode-status {
   min-width: 0;
   color: color-mix(in srgb, CanvasText 70%, Canvas);

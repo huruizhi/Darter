@@ -100,6 +100,7 @@ export interface EditorRuntimeStatus {
   canUndo: boolean;
   canRedo: boolean;
   draftDirty: boolean;
+  hasUnresolvedIntent: boolean;
   unresolved: boolean;
   saveEligible: boolean;
 }
@@ -233,6 +234,7 @@ export interface EditorRuntime {
   rewriteManagedImages(values: readonly ManagedImageRewrite[]): boolean;
   captureImageOwnership(): CanonicalImageOwnership;
   enterSourceMode(): boolean;
+  ignoreUnresolvedIntent(): boolean;
   applySourceDraft(): boolean;
   cancelSourceDraft(): boolean;
   snapshotText(): SourceNavigationResult<string>;
@@ -612,6 +614,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       canUndo: this.sourceDraftPast.length > 0 || (!this.session.draftDirty && this.session.past.length > 0),
       canRedo: this.sourceDraftFuture.length > 0 || (!this.session.draftDirty && this.session.future.length > 0),
       draftDirty: this.session.draftDirty,
+      hasUnresolvedIntent: this.session.unresolvedIntent !== null,
       unresolved: this.session.unresolvedIntent !== null || this.session.issues.length > 0,
       saveEligible: this.session.saveEligible,
     };
@@ -979,6 +982,14 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (this.blockSourceOpen || this.composing || !this.session.beginSource()) return false;
     this.headingEntry.clear();
     this.renderSource();
+    this.onChange(this.status, "status");
+    return true;
+  }
+
+  ignoreUnresolvedIntent(): boolean {
+    if (this.mode !== "visual" || this.blockSourceOpen || this.composing ||
+        this.session.draft !== null || this.session.unresolvedIntent === null) return false;
+    this.session.unresolvedIntent = null;
     this.onChange(this.status, "status");
     return true;
   }
@@ -1925,6 +1936,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         if (transaction.selectionSet || transaction.docChanged) this.footnoteReturn = undefined;
         const before = this.session.currentRaw;
         const beforeState = this.session.state;
+        const beforeIntent = this.session.unresolvedIntent;
         const updateHeadingEntry = this.headingEntry.capture(beforeState, before,
           this.session.rawSelection.anchor, transaction);
         const accepted = this.session.dispatch(transaction);
@@ -1935,7 +1947,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
             (continuesOwner || (compositionID !== undefined && compositionID === this.compositionID))) {
           this.scheduleCompositionSettlement();
         }
-        if (!accepted || this.session.composing) return;
+        if (this.session.composing) return;
+        if (!accepted) {
+          if (beforeIntent !== this.session.unresolvedIntent) this.onChange(this.status, "status");
+          return;
+        }
         if (before === this.session.currentRaw) {
           if (beforeState.doc !== this.session.state.doc) this.onChange(this.status, "status");
           return;
@@ -2413,6 +2429,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
       canUndo: false,
       canRedo: false,
       draftDirty: false,
+      hasUnresolvedIntent: false,
       unresolved: false,
       saveEligible: true,
     };
@@ -2488,6 +2505,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   get sourcePreviewOpen(): boolean { return false; }
   toggleSourcePreview(): boolean { return false; }
   enterSourceMode(): boolean { return true; }
+  ignoreUnresolvedIntent(): boolean { return false; }
   applySourceDraft(): boolean { return false; }
   cancelSourceDraft(): boolean { return false; }
   snapshotText(): SourceNavigationResult<string> { return { ok: true, value: this.text }; }

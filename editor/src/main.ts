@@ -152,6 +152,14 @@ insertTableButton.setAttribute("aria-label", "插入表格");
 const modeStatus = document.createElement("span");
 modeStatus.className = "editor-mode-status";
 modeStatus.setAttribute("role", "status");
+const recoverySourceButton = document.createElement("button");
+recoverySourceButton.type = "button";
+recoverySourceButton.className = "editor-recovery-action";
+recoverySourceButton.textContent = "打开源码模式";
+const ignoreIntentButton = document.createElement("button");
+ignoreIntentButton.type = "button";
+ignoreIntentButton.className = "editor-recovery-action";
+ignoreIntentButton.textContent = "忽略未生效操作";
 modeBar.append(
   visualModeButton,
   sourceModeButton,
@@ -161,6 +169,8 @@ modeBar.append(
   sourceCancelButton,
   insertTableButton,
   modeStatus,
+  recoverySourceButton,
+  ignoreIntentButton,
 );
 topBar.append(modeBar);
 const linkEditorHost = document.createElement("div");
@@ -377,6 +387,7 @@ let assetEpoch: string | undefined;
 
 function updateModeControls(): void {
   const activeRuntime = runtime;
+  const status = activeRuntime?.status;
   const mode = activeRuntime?.mode;
   const split = activeRuntime?.sourcePreviewOpen === true;
   visualModeButton.setAttribute("aria-pressed", String(mode === "visual"));
@@ -385,27 +396,38 @@ function updateModeControls(): void {
   splitModeButton.disabled = !activeRuntime || mode === "read_only" ||
     activeRuntime.composing || activeRuntime.blockSourceOpen;
   visualModeButton.disabled = !activeRuntime || mode === "read_only" ||
-    (mode === "source" && activeRuntime.status.draftDirty);
+    (mode === "source" && status?.draftDirty === true);
   sourceModeButton.disabled = !activeRuntime || mode === "read_only" || (mode === "source" && !split) ||
     activeRuntime.composing || activeRuntime.blockSourceOpen;
   blockSourceButton.hidden = mode !== "visual";
   blockSourceButton.disabled = !activeRuntime || activeRuntime.composing || activeRuntime.blockSourceOpen;
   sourceApplyButton.hidden = mode !== "source";
   sourceCancelButton.hidden = mode !== "source";
-  const needsSourceConfirmation = activeRuntime?.status.unresolved &&
-    !activeRuntime.status.saveEligible;
-  sourceApplyButton.disabled = (!activeRuntime?.status.draftDirty && !needsSourceConfirmation) ||
+  const needsSourceConfirmation = status?.unresolved && !status.saveEligible;
+  sourceApplyButton.disabled = (!status?.draftDirty && !needsSourceConfirmation) ||
     !activeRuntime || activeRuntime.composing;
   sourceCancelButton.disabled = !activeRuntime || activeRuntime.composing;
   insertTableButton.disabled = !activeRuntime || mode !== "visual" || activeRuntime.composing ||
     activeRuntime.blockSourceOpen || !documentEditingAllowed;
-  modeStatus.textContent = activeRuntime?.status.unresolved
-    ? activeRuntime.status.saveEligible
+  modeStatus.textContent = status?.unresolved
+    ? status.saveEligible
       ? "源码已提交；未识别的语法只读保留，可按原文保存"
       : "当前原文需要源码修复，保存已阻断"
-    : activeRuntime?.status.draftDirty
+    : status?.draftDirty
       ? "源码草稿尚未提交"
       : mode === "source" ? "源码模式" : "";
+  updateRecoveryControls(status);
+}
+
+function updateRecoveryControls(status = runtime?.status): void {
+  const current = runtime;
+  const visualIntent = current?.mode === "visual" && status?.hasUnresolvedIntent === true;
+  const hasBlockDraft = current?.blockSourceOpen === true;
+  const recoveryBlocked = !visualIntent || hasBlockDraft || editorCommandsBlocked(current);
+  recoverySourceButton.hidden = !visualIntent;
+  recoverySourceButton.disabled = recoveryBlocked;
+  ignoreIntentButton.hidden = !visualIntent || status.draftDirty || hasBlockDraft;
+  ignoreIntentButton.disabled = recoveryBlocked;
 }
 
 function editorCommandsBlocked(current: EditorRuntime): boolean {
@@ -801,8 +823,14 @@ function publishCommandAvailability(): void {
 
 // Focus/composition events settle their own handlers first; publishing observes
 // current state and never writes content or advances a document revision.
-for (const event of ["focusin", "focusout", "select", "compositionstart", "compositionend"]) {
+for (const event of ["focusin", "focusout", "select"]) {
   app.addEventListener(event, () => queueMicrotask(publishCommandAvailability));
+}
+for (const event of ["compositionstart", "compositionend"]) {
+  app.addEventListener(event, () => queueMicrotask(() => {
+    updateRecoveryControls();
+    publishCommandAvailability();
+  }), true);
 }
 app.addEventListener("compositionstart", () => { clipboardImageTarget = undefined; }, true);
 document.addEventListener("focusin", () => {
@@ -875,6 +903,21 @@ function performEditorAction(command: EditorCommand): boolean {
 }
 
 sourceModeButton.addEventListener("click", () => { performEditorAction("sourceMode"); updateModeControls(); });
+for (const button of [recoverySourceButton, ignoreIntentButton]) {
+  // Preserve the editor's focus and directed selection through mouse activation.
+  button.addEventListener("pointerdown", event => {
+    if (event.button === 0) event.preventDefault();
+  });
+}
+recoverySourceButton.addEventListener("click", () => {
+  if (runtime?.mode === "visual" && runtime.status.hasUnresolvedIntent) performEditorAction("sourceMode");
+});
+ignoreIntentButton.addEventListener("click", () => {
+  const owner = runtime;
+  if (!owner || editorCommandsBlocked(owner)) return;
+  const restoreEditorFocus = document.activeElement === ignoreIntentButton;
+  if (owner.ignoreUnresolvedIntent() && restoreEditorFocus) owner.focus();
+});
 splitModeButton.addEventListener("click", () => { performEditorAction("splitMode"); updateModeControls(); });
 app.addEventListener("keydown", event => {
   if (event.key !== "F6" || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey ||

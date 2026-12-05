@@ -50,21 +50,21 @@ enum EditorBridgeError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .editorUnavailable:
-      "The editor is unavailable, so Darter cannot save this document."
+      "编辑器当前不可用，无法保存此文档。"
     case .editorNotReady:
-      "The editor is still loading. Try again after it becomes ready."
+      "编辑器仍在加载，请稍后重试。"
     case .invalidMessage:
-      "The editor sent an invalid Bridge message."
+      "收到无效的编辑器桥接消息。"
     case .javaScriptEvaluation(let message):
-      "The editor command failed: \(message)"
+      "执行编辑器命令失败：\(message)"
     case .protocolMismatch:
-      "The editor uses an incompatible Bridge protocol version."
+      "编辑器的桥接协议版本不兼容。"
     case .remote(_, _, let message):
-      "The editor request failed: \(message)"
+      "编辑器操作未完成：\(message)"
     case .requestTimedOut:
-      "The editor did not respond before the request timed out."
+      "等待编辑器响应超时，请重试。"
     case .staleRevision:
-      "The editor returned a snapshot for an unexpected revision."
+      "编辑器返回的文档版本与预期不符，请重试。"
     }
   }
 }

@@ -3457,6 +3457,151 @@ function frozenCaseText(path: string): string {
   return readFileSync(new URL(`../../docs/acceptance/visual-search/${path}`, import.meta.url), "utf8");
 }
 
+function visualRecoveryButton(h: Harness, name: string): HTMLButtonElement {
+  const button = Array.from(h.dom.window.document.querySelectorAll<HTMLButtonElement>(".editor-topbar button"))
+    .find(item => item.textContent === name);
+  if (!button) throw new Error(`缺少顶栏恢复按钮：${name}`);
+  return button;
+}
+
+it("可视编辑回滚后可忽略未生效操作并按原文保存", async () => {
+  const h = await bootMain();
+  const raw = "\uFEFFBefore [[target]] after.\r\n";
+  const documentID = "visual-recovery";
+  h.receive({ type: "loadDocument", requestID: "load", documentID, revision: 4, text: raw });
+  h.receive({ type: "queryState", requestID: "observe", observeCommands: true });
+  const { document } = h.dom.window;
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  const status = document.querySelector(".editor-mode-status")!;
+  const snapshot = (requestID: string) => {
+    h.receive({ type: "createSnapshot", requestID, documentID, revision: 4 });
+    return h.sent.at(-1);
+  };
+  expect(snapshot("before-edit")).toMatchObject({ type: "snapshotReady", text: raw });
+  const text = editor.querySelector("p")!.firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(text, 4, text, 2);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  await settle();
+  h.receive({ type: "queryState", requestID: "before-selection" });
+  const selection = h.sent.at(-1)?.state;
+  expect(selection).toMatchObject({ selectionAnchor: 5, selectionHead: 3 });
+
+  editor.querySelector(".protected-inline")!.remove();
+  await settle();
+  expect(editor.querySelector(".protected-inline")?.textContent).toBe("[[target]]");
+  expect(snapshot("after-rejection")).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+  expect(status.textContent).toBe("当前原文需要源码修复，保存已阻断");
+
+  const ignore = visualRecoveryButton(h, "忽略未生效操作");
+  expect(ignore).toMatchObject({ type: "button", hidden: false, disabled: false });
+  const blockedCommands = h.sent.filter(message => message.type === "commandsChanged").at(-1);
+  expect(blockedCommands?.availableCommands).toContain("sourceMode");
+  expect(blockedCommands?.availableCommands).not.toContain("insertLink");
+  const before = h.stateMessages().length;
+  const pointerDown = new h.dom.window.MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+  ignore.dispatchEvent(pointerDown);
+  expect(pointerDown.defaultPrevented).toBe(true);
+  ignore.click();
+  expect(document.activeElement).toBe(editor);
+  expect(ignore.hidden).toBe(true);
+  expect(status.textContent).toBe("");
+  expect(h.stateMessages()).toHaveLength(before);
+  expect(h.sent.at(-1)).toMatchObject({ type: "commandsChanged", revision: 4,
+    availableCommands: expect.arrayContaining(["insertLink"]) });
+  expect(snapshot("after-ignore")).toMatchObject({ type: "snapshotReady", revision: 4, text: raw });
+  h.receive({ type: "queryState", requestID: "final-state" });
+  expect(h.sent.at(-1)).toMatchObject({
+    type: "stateChanged", state: { revision: 4, dirty: false, canUndo: false, canRedo: false,
+      selectionAnchor: 5, selectionHead: 3 },
+  });
+});
+
+it("可视恢复动作等待组合输入结算，打开源码后保留草稿和保存屏障", async () => {
+  const h = await bootMain();
+  const raw = "Before [[target]] after.\n";
+  const documentID = "recovery-composition";
+  h.receive({ type: "loadDocument", requestID: "load", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.querySelector(".protected-inline")!.remove();
+  await settle();
+  const openSource = visualRecoveryButton(h, "打开源码模式");
+  const ignore = visualRecoveryButton(h, "忽略未生效操作");
+  expect(openSource).toMatchObject({ type: "button", hidden: false, disabled: false });
+
+  const { document, CompositionEvent, MouseEvent } = h.dom.window;
+  editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  await Promise.resolve();
+  for (const button of [openSource, ignore]) {
+    expect(button.disabled).toBe(true);
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  }
+  expect(document.activeElement).toBe(editor);
+  expect(h.editorHost().querySelector("textarea")).toBeNull();
+  editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  await settle();
+  expect(openSource.disabled).toBe(false);
+  expect(ignore.disabled).toBe(false);
+  h.receive({ type: "createSnapshot", requestID: "after-composition", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+
+  h.searchButton().click();
+  const query = h.searchQuery();
+  query.dispatchEvent(new CompositionEvent("compositionstart"));
+  await Promise.resolve();
+  expect(openSource.disabled).toBe(true);
+  expect(ignore.disabled).toBe(true);
+  ignore.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(document.activeElement).toBe(query);
+  query.dispatchEvent(new CompositionEvent("compositionend"));
+  await Promise.resolve();
+  expect(openSource.disabled).toBe(false);
+  h.searchClose().click();
+
+  openSource.focus();
+  openSource.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe(raw);
+  expect(openSource.hidden).toBe(true);
+  expect(ignore.hidden).toBe(true);
+  area.value = "未提交草稿\n";
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true }));
+  ignore.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(area.value).toBe("未提交草稿\n");
+  h.receive({ type: "createSnapshot", requestID: "after-draft", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "editor_not_ready", message: "源码草稿尚未提交" });
+  h.sourceCancel().click();
+  expect(ignore.hidden).toBe(false);
+});
+
+it("忽略未生效操作后仍按语法诊断阻断未证明的原文", async () => {
+  const h = await bootMain();
+  const raw = "Before [[target]] after.\n\nBefore ^x^ after.\n";
+  const documentID = "recovery-diagnostic";
+  h.receive({ type: "loadDocument", requestID: "load", documentID, revision: 0, text: raw });
+  const openSource = visualRecoveryButton(h, "打开源码模式");
+  const ignore = visualRecoveryButton(h, "忽略未生效操作");
+  expect(openSource.hidden).toBe(true);
+  expect(ignore.hidden).toBe(true);
+  const { document } = h.dom.window;
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  editor.querySelector(".protected-inline")!.remove();
+  await settle();
+  expect(ignore.hidden).toBe(false);
+  ignore.focus();
+  ignore.click();
+  expect(document.activeElement).toBe(editor);
+  expect(ignore.hidden).toBe(true);
+  expect(document.querySelector(".editor-mode-status")?.textContent).toBe("当前原文需要源码修复，保存已阻断");
+  h.receive({ type: "createSnapshot", requestID: "after-ignore", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+
+  h.sourceMode().click();
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "after-proof", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+});
+
 it("显式源码提交保留未知语法诊断并按完整原文快照与撤销重做", async () => {
   const h = await bootMain();
   const raw = "\uFEFFBefore ^x^ after.\r\n";
