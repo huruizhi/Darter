@@ -40,6 +40,10 @@
 
 `createSnapshot` 读取同一 turn 的安全当前原文。`markSaved` 只把命令携带的精确 snapshot 文本设为保存点；它不重建或覆盖较新的当前原文、选区和历史。未修改文档、可视/source no-op、BOM、LF/CRLF/mixed EOL 与尾部换行均返回原始字节对应字符串。
 
+## 关闭窗口与退出
+
+关窗或退出预检无法取得可保存快照时，默认选择「返回编辑器」，取消本次关窗或退出，并保留当前文档的编辑状态和恢复草稿。选择「不保存并关闭」或「不保存并退出」会放弃该文档未保存的更改、未提交的源码草稿及待修复的编辑，清除该文档的未保存计数和正常关闭所对应的恢复草稿。磁盘上的原文件保持原样，退出时继续审查其他文档。普通保存和另存为遇到快照失败仍会报错并终止写入。
+
 ## 图片资源前置屏障
 
 崩溃后恢复 pending 图片使用同一内容与磁盘边界。启动选择「恢复」只创建与原 session 绑定的未命名文档，不等价于插入；作者在文档内确认后重新捕获当前位置，才发送 `applyImageImport`。Bridge 成功回执后还必须取得 revisioned snapshot，并经 `RecoveryStore.write` 写入、回读和核对 document recovery ID、revision 与 payload hash，得到明确 receipt；只有 snapshot 中存在该 asset 的真实图片 owner 且 receipt 精确匹配，manifest 才从 `confirming` 进入 `handedOff/accepted`。stale/closed/nil-store/no-write、捕获失败、跨 epoch、内容事务拒绝、snapshot 失败或 manifest 写失败均不产生 accepted 回执，旧 intent、草稿和资源继续可恢复。

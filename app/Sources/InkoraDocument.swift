@@ -84,6 +84,18 @@ final class InkoraDocument: NSDocument {
     _ completion: @escaping (Result<DocumentImageSavePreparation?, Error>) -> Void
   ) -> Void
 
+  enum SnapshotFailureAction {
+    case close
+    case quit
+
+    var discardButtonTitle: String {
+      switch self {
+      case .close: "不保存并关闭"
+      case .quit: "不保存并退出"
+      }
+    }
+  }
+
   private struct PendingSave {
     let url: URL
     let typeName: String
@@ -119,6 +131,8 @@ final class InkoraDocument: NSDocument {
   private weak var editorViewController: EditorViewController?
   private var navigationReview: DocumentNavigationReview?
   var navigationReviewer: ((@escaping (Bool) -> Void) -> Void)?
+  var snapshotFailurePresenter: ((SnapshotFailureAction, @escaping (Bool) -> Void) -> Void)?
+  private var discardedForTermination = false
   private var snapshotRequester: SnapshotRequester?
   private var pendingSaves: [PendingSave] = []
   private var saveInProgress = false
@@ -594,10 +608,17 @@ final class InkoraDocument: NSDocument {
       completion(allowed)
     }
     navigationReview = review
-    canClose(
-      withDelegate: review,
-      shouldClose: #selector(DocumentNavigationReview.document(_:shouldClose:contextInfo:)),
-      contextInfo: nil)
+    prepareForClose { [self] error in
+      if let error {
+        presentError(error)
+        review.document(self, shouldClose: false, contextInfo: nil)
+        return
+      }
+      reviewClose(
+        withDelegate: review,
+        shouldClose: #selector(DocumentNavigationReview.document(_:shouldClose:contextInfo:)),
+        contextInfo: nil)
+    }
   }
 
   func readSidebarFile(data: Data, url: URL, modified: Date? = nil) throws {
@@ -636,11 +657,11 @@ final class InkoraDocument: NSDocument {
       completion(nil)
       return
     }
-    guard let editorViewController else {
+    guard let snapshotRequester else {
       completion(nil)
       return
     }
-    editorViewController.requestSnapshot { result in
+    snapshotRequester { result in
       switch result {
       case .success:
         completion(nil)
@@ -655,17 +676,23 @@ final class InkoraDocument: NSDocument {
     shouldClose shouldCloseSelector: Selector?,
     contextInfo: UnsafeMutableRawPointer?
   ) {
+    let reply: (Bool) -> Void = { [self] allowed in
+      guard let target = delegate as? NSObject, let selector = shouldCloseSelector else { return }
+      typealias Callback =
+        @convention(c) (
+          AnyObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?
+        ) -> Void
+      let callback = unsafeBitCast(target.method(for: selector), to: Callback.self)
+      callback(target, selector, self, allowed, contextInfo)
+    }
+    // AppKit can call canClose again during its review of the remaining documents.
+    if discardedForTermination && !isDocumentEdited {
+      reply(true)
+      return
+    }
     prepareForClose { [self] error in
-      if let error {
-        presentError(error)
-        if let target = delegate as? NSObject, let selector = shouldCloseSelector {
-          typealias Callback =
-            @convention(c) (
-              AnyObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?
-            ) -> Void
-          let callback = unsafeBitCast(target.method(for: selector), to: Callback.self)
-          callback(target, selector, self, false, contextInfo)
-        }
+      if error != nil {
+        confirmDiscardAfterSnapshotFailure(for: .close, completion: reply)
         return
       }
       reviewClose(
@@ -677,6 +704,43 @@ final class InkoraDocument: NSDocument {
     withDelegate delegate: Any?, shouldClose: Selector?, contextInfo: UnsafeMutableRawPointer?
   ) {
     super.canClose(withDelegate: delegate, shouldClose: shouldClose, contextInfo: contextInfo)
+  }
+
+  func confirmDiscardAfterSnapshotFailure(
+    for action: SnapshotFailureAction, completion: @escaping (Bool) -> Void
+  ) {
+    let finish: (Bool) -> Void = { [self] discard in
+      if discard {
+        updateChangeCount(.changeCleared)
+        if action == .close {
+          finishRecoveryForNormalTermination()
+        } else {
+          discardedForTermination = true
+          clearRecoveryForClose()
+        }
+      }
+      completion(discard)
+    }
+    if let snapshotFailurePresenter {
+      snapshotFailurePresenter(action, finish)
+      return
+    }
+    let alert = NSAlert()
+    let documentName = displayName ?? "未命名文档"
+    alert.messageText = "无法为「\(documentName)」取得可保存的内容"
+    alert.informativeText =
+      "选择「\(action.discardButtonTitle)」将放弃此窗口中未保存的更改、未提交的源码草稿及待修复的编辑。磁盘上的原文件保持不变。"
+    alert.addButton(withTitle: "返回编辑器")
+    alert.addButton(withTitle: action.discardButtonTitle)
+    if let window = windowControllers.first?.window, window.isVisible, window.attachedSheet == nil {
+      alert.beginSheetModal(for: window) { finish($0 == .alertSecondButtonReturn) }
+    } else {
+      finish(alert.runModal() == .alertSecondButtonReturn)
+    }
+  }
+
+  func endTerminationReview() {
+    discardedForTermination = false
   }
 
   private func isDifferentSaveAsDestination(_ save: PendingSave) -> Bool {
@@ -1351,6 +1415,10 @@ final class InkoraDocument: NSDocument {
 
   func finishRecoveryForNormalTermination() {
     recoveryClosed = true
+    clearRecoveryForClose()
+  }
+
+  private func clearRecoveryForClose() {
     invalidateRecoveryWork()
     retireRecovery()
   }
