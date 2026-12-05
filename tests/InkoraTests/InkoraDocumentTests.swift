@@ -443,6 +443,101 @@ final class InkoraDocumentTests: XCTestCase {
   }
 
   @MainActor
+  func testFailedSnapshotBlocksSaveAndSaveAsWithoutOfferingDiscard() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source.md")
+    let destination = directory.appendingPathComponent("copy.md")
+    let original = Data("原文\r\n".utf8)
+    try original.write(to: source)
+    let failure = EditorBridgeError.remote(.commandRejected, .notify, "源码草稿未提交")
+    let writer = ObservingDocumentDataWriter { XCTFail("快照失败不应写入 Markdown") }
+    let document = InkoraDocument(
+      snapshotRequester: { $0(.failure(failure)) }, dataWriter: writer)
+    try document.read(from: source, ofType: markdownType)
+    document.fileURL = source
+    document.updateChangeCount(.changeDone)
+    document.snapshotFailurePresenter = { _, complete in
+      XCTFail("普通保存不应提供放弃出口")
+      complete(false)
+    }
+    defer { document.close() }
+
+    let saveError = await save(document, to: source, operation: .saveOperation)
+    let saveAsError = await save(document, to: destination, operation: .saveAsOperation)
+
+    XCTAssertEqual(saveError?.localizedDescription, failure.localizedDescription)
+    XCTAssertEqual(saveAsError?.localizedDescription, failure.localizedDescription)
+    XCTAssertEqual(document.fileURL, source)
+    XCTAssertTrue(document.isDocumentEdited)
+    XCTAssertFalse(writer.observed)
+    XCTAssertEqual(try Data(contentsOf: source), original)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+  }
+
+  @MainActor
+  func testReturningToEditorAfterFailedCloseSnapshotPreservesDocumentAndRecovery() throws {
+    try assertFailedCloseSnapshot(discard: false)
+  }
+
+  @MainActor
+  func testDiscardAfterFailedCloseSnapshotAllowsClosingWithoutWritingMarkdown() throws {
+    try assertFailedCloseSnapshot(discard: true)
+  }
+
+  @MainActor
+  func testCloseOffersDiscardForUnsubmittedSourceDraftWithoutNativeChanges() throws {
+    try assertFailedCloseSnapshot(discard: true, isDirty: false)
+  }
+
+  @MainActor
+  private func assertFailedCloseSnapshot(discard: Bool, isDirty: Bool = true) throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source.md")
+    let original = Data("\u{FEFF}原文\r\n".utf8)
+    let draft = Data("\u{FEFF}已接受的编辑\r\n".utf8)
+    try original.write(to: source)
+    let store = RecoveryStore(directory: directory.appendingPathComponent("Recovery"))
+    let writer = ObservingDocumentDataWriter { XCTFail("关窗确认不应写入 Markdown") }
+    let document = InkoraDocument(
+      snapshotRequester: { completion in
+        completion(.failure(EditorBridgeError.remote(.commandRejected, .notify, "源码草稿未提交")))
+      }, dataWriter: writer)
+    try document.read(from: source, ofType: markdownType)
+    document.fileURL = source
+    document.configureRecovery(store: store)
+    if isDirty {
+      document.updateChangeCount(.changeDone)
+      try document.writeRecovery(
+        BridgeSnapshot(documentID: document.bridgeDocumentID, revision: 1, text: "已接受的编辑\r\n"))
+    }
+    let recoveryBeforeClose = isDirty ? [draft] : []
+    XCTAssertEqual(store.discover().drafts.map(\.data), recoveryBeforeClose)
+
+    var choose: ((Bool) -> Void)?
+    document.snapshotFailurePresenter = { action, completion in
+      XCTAssertEqual(action, .close)
+      choose = completion
+    }
+    let review = CloseReview()
+    document.canClose(
+      withDelegate: review,
+      shouldClose: #selector(CloseReview.document(_:shouldClose:contextInfo:)),
+      contextInfo: nil)
+    XCTAssertTrue(review.decisions.isEmpty)
+    try XCTUnwrap(choose)(discard)
+
+    XCTAssertEqual(review.decisions, [discard])
+    XCTAssertEqual(document.isDocumentEdited, isDirty && !discard)
+    XCTAssertFalse(writer.observed)
+    XCTAssertEqual(try document.data(ofType: markdownType), original)
+    XCTAssertEqual(try Data(contentsOf: source), original)
+    XCTAssertEqual(store.discover().drafts.map(\.data), discard ? [] : recoveryBeforeClose)
+    document.close()
+  }
+
+  @MainActor
   func testPermissionFailureLeavesExistingFileAndDirtyStateUntouched() async throws {
     try await assertWriteFailurePreservesFile(.fileWriteNoPermission)
   }
@@ -1152,6 +1247,17 @@ final class InkoraDocumentTests: XCTestCase {
       .appendingPathComponent("InkoraDocumentTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
+  }
+}
+
+@MainActor
+final class CloseReview: NSObject {
+  private(set) var decisions: [Bool] = []
+
+  @objc func document(
+    _ document: NSDocument, shouldClose: Bool, contextInfo: UnsafeMutableRawPointer?
+  ) {
+    decisions.append(shouldClose)
   }
 }
 

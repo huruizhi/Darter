@@ -5,32 +5,43 @@ import AppKit
 final class DocumentTerminationReview: NSObject {
   private let gate = TerminationReviewGate()
   private var reviewCompletion: ((Bool) -> Void)?
+  var unsavedDocumentsReviewer: ((_ title: String, _ completion: @escaping (Bool) -> Void) -> Void)?
   var inProgress: Bool { gate.inProgress }
 
   func begin(documents: [NSDocument], completion: @escaping (Bool) -> Void) {
-    let preparations: [TerminationReviewGate.Prepare] = documents.compactMap { document in
-      guard let document = document as? InkoraDocument else { return nil }
-      return { complete in
+    let inkoraDocuments = documents.compactMap { $0 as? InkoraDocument }
+    let preparations: [TerminationReviewGate.Prepare] = inkoraDocuments.map { document in
+      { complete in
         document.prepareForClose { error in
-          if let error { document.presentError(error) }
-          complete(error == nil)
+          guard error != nil else {
+            complete(true)
+            return
+          }
+          document.confirmDiscardAfterSnapshotFailure(for: .quit, completion: complete)
         }
       }
     }
     gate.begin(
       preparations: preparations,
       review: { [self] complete in
+        let title = "退出 Darter？"
+        if let unsavedDocumentsReviewer {
+          unsavedDocumentsReviewer(title, complete)
+          return
+        }
         reviewCompletion = complete
         NSDocumentController.shared.reviewUnsavedDocuments(
-          withAlertTitle: "Quit Darter?", cancellable: true, delegate: self,
+          withAlertTitle: title, cancellable: true, delegate: self,
           didReviewAllSelector: #selector(didReviewDocuments(_:didReviewAll:contextInfo:)),
           contextInfo: nil)
       },
       finishRecovery: {
-        for document in documents {
-          (document as? InkoraDocument)?.finishRecoveryForNormalTermination()
-        }
-      }, reply: completion)
+        for document in inkoraDocuments { document.finishRecoveryForNormalTermination() }
+      },
+      reply: { allowed in
+        for document in inkoraDocuments { document.endTerminationReview() }
+        completion(allowed)
+      })
   }
 
   @objc private func didReviewDocuments(
