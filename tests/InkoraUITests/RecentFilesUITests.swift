@@ -143,7 +143,8 @@ final class RecentFilesUITests: AcceptanceTestCase {
     // Close Untitled so the relaunch assertion only observes the file window.
     let untitled = untitledWindow(in: app)
     if untitled.waitForExistence(timeout: 5) {
-      untitled.typeKey("w", modifierFlags: .command)
+      untitled.buttons[XCUIIdentifierCloseWindow].click()
+      XCTAssertTrue(untitled.waitForNonExistence(timeout: 5))
     }
     try openViaLaunchServices(fileURL, in: app)
     let window = app.windows[fileName]
