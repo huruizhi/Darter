@@ -348,6 +348,45 @@ describe("tables and tasks production runtime", () => {
     runtime.destroy();
   });
 
+  it("allows normal Backspace deletion within one cell", () => {
+    const raw = "| A | B |\n| --- | --- |\n| 甲乙 | 丙 |\n";
+    const { dom, runtime, view } = runtimeFor(raw);
+    const start = textPositionIn(view, "table_cell", node => node.textContent === "甲乙");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start + 1, start)));
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: "| A | B |\n| --- | --- |\n| 乙 | 丙 |\n" });
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.getText()).toBe(raw);
+    runtime.destroy();
+  });
+
+  it.each([
+    ["Backspace", "甲", 0, "甲", 0],
+    ["Delete", "乙", 1, "乙", 1],
+    ["Backspace", "乙", 1, "甲", 0],
+    ["Delete", "甲", 0, "乙", 1],
+    ["Backspace", "甲", 0, "下文", 1],
+    ["Backspace", "下文", 1, "乙", 0],
+  ] as const)("consumes %s at a cell boundary or across cells (%s:%s → %s:%s)",
+    (key, first, firstOffset, last, lastOffset) => {
+      const raw = "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n\r\n下文\n";
+      const { dom, runtime, view } = runtimeFor(raw);
+      const position = (text: string) => textPositionIn(view, text === "下文" ? "paragraph" : "table_cell",
+        node => node.textContent === text);
+      const selection = TextSelection.create(view.state.doc, position(first) + firstOffset, position(last) + lastOffset);
+      view.dispatch(view.state.tr.setSelection(selection));
+      const event = new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+
+      view.dom.dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(view.state.selection.eq(selection)).toBe(true);
+      expect(runtime.status).toMatchObject({ dirty: false, canUndo: false, unresolved: false });
+      expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+      runtime.destroy();
+    });
+
   it("materializes only the necessary pipe when first editing a missing data cell", () => {
     const input = "| A | B |\n| --- | --- |\n| only |\n";
     const expected = "| A | B |\n| --- | --- |\n| only | new |\n";
@@ -444,6 +483,42 @@ describe("tables and tasks production runtime", () => {
     expect(runtime.getText()).toBe(input);
     expect(runtime.status.canUndo).toBe(false);
     view.dom.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    runtime.destroy();
+  });
+
+  it.each([
+    { key: "Enter", offset: 1 },
+    { key: "Enter", offset: 1, shiftKey: true },
+    { key: "Backspace", offset: 0 },
+    { key: "Delete", offset: 1 },
+  ])("passes $key (Shift: $shiftKey) through during IME or with command modifiers", ({ key, offset, shiftKey }) => {
+    const raw = "| A | B |\n| --- | --- |\n| 甲 | 乙 |\n";
+    const { dom, runtime, view } = runtimeFor(raw);
+    const start = textPositionIn(view, "table_cell", node => node.textContent === "乙");
+    const selection = TextSelection.create(view.state.doc, start + offset);
+    view.dispatch(view.state.tr.setSelection(selection));
+    const keyboard = (options: KeyboardEventInit = {}) =>
+      new dom.window.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true, ...options });
+
+    // Query the mounted editor handler directly to distinguish its decision
+    // from ProseMirror and browser fallback handling of synthetic key events.
+    for (const options of [{ isComposing: true }, { keyCode: 229 }, { metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+      const event = keyboard(options);
+      expect(view.someProp("handleKeyDown", handler => ({ handled: handler(view, event) })))
+        .toEqual({ handled: false });
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    view.dom.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    const event = keyboard();
+    view.dom.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.getText()).toBe(raw);
+    expect(runtime.status).toMatchObject({ canUndo: false, hasUnresolvedIntent: false });
+    view.dom.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    expect(view.someProp("handleKeyDown", handler => ({ handled: handler(view, keyboard()) })))
+      .toEqual({ handled: false });
     runtime.destroy();
   });
 

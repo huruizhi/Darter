@@ -33,18 +33,31 @@ function cellAt(position: ResolvedPos) {
   return null;
 }
 
+function firstCellInTableSelection(selection: Selection) {
+  const first = cellAt(selection.$from);
+  return first && cellAt(selection.$to)?.tablePos === first.tablePos ? first : null;
+}
+
 export function selectedTableCell(state: EditorState) {
-  if (!(state.selection instanceof TextSelection)) return null;
-  // The toolbar uses the first cell in a range. Require both endpoints to
-  // belong to the same table occurrence before using that cell from a menu.
-  const first = cellAt(state.selection.$from);
-  return first && cellAt(state.selection.$to)?.tablePos === first.tablePos ? first : null;
+  return state.selection instanceof TextSelection ? firstCellInTableSelection(state.selection) : null;
 }
 
 function tableRows(table: PMNode): PMNode[] {
   const rows: PMNode[] = [];
   table.forEach((section) => section.forEach((row) => rows.push(row)));
   return rows;
+}
+
+function tableCellStarts(table: PMNode, tablePos: number): number[][] {
+  const positions: number[][] = [];
+  table.descendants((child, offset) => {
+    if (child.type.name === "table_row") positions.push([]);
+    if (child.type.name === "table_cell" || child.type.name === "table_header") {
+      positions.at(-1)!.push(tablePos + offset + 2);
+      return false;
+    }
+  });
+  return positions;
 }
 
 function contextFor(state: EditorState, tablePos: number): TableContext | null {
@@ -216,12 +229,7 @@ export function tableCommandTransaction(
   tr.replaceWith(tablePos, tablePos + context.table.nodeSize, next);
   const targetRow = Math.min(type === "move_row" ? details.targetIndex! : context.rowIndex, tableRows(next).length - 1);
   const targetColumn = Math.min(type === "move_column" ? details.targetIndex! : context.columnIndex, tableRows(next)[0].childCount - 1);
-  const positions: number[][] = [];
-  next.descendants((child, offset) => {
-    if (child.type.name === "table_row") positions.push([]);
-    if (["table_cell", "table_header"].includes(child.type.name)) positions.at(-1)!.push(tablePos + offset + 2);
-  });
-  const caret = positions[targetRow][targetColumn];
+  const caret = tableCellStarts(next, tablePos)[targetRow][targetColumn];
   return tr.setSelection(TextSelection.create(tr.doc, caret));
 }
 
@@ -423,7 +431,10 @@ export function createTableNodeViews(options: TableNodeViewOptions) {
     scroll.append(contentDOM);
     dom.append(toolbar, scroll);
     const interactions = bindTableInteractions({ view, shell: dom, toolbar, scroll, table: contentDOM,
-      execute: (type, details) => { const pos = getPos(); return pos !== undefined && applyTableCommand(view, pos, type, details); },
+      execute: (type, details) => {
+        const pos = getPos();
+        return pos !== undefined && applyTableCommand(view, pos, type, details, options.prove);
+      },
       isComposing: options.isComposing });
     interactions.update(node);
     return {
@@ -446,6 +457,37 @@ export function createTableNodeViews(options: TableNodeViewOptions) {
       stopEvent(event) { return toolbar.contains(event.target as Node) || interactions.contains(event.target as Node); },
     };
   };
+}
+
+export function handleTableCellKey(view: EditorView, event: KeyboardEvent, prove: TableCommandProof): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey || !view.editable) return false;
+  if (event.key === "Backspace" || event.key === "Delete") {
+    const { selection } = view.state;
+    if (!(selection instanceof TextSelection)) return false;
+    const { $from, $to, empty } = selection;
+    if (!empty) return !$from.sameParent($to) && !!(cellAt($from) || cellAt($to));
+    if (!cellAt($from)) return false;
+    return event.key === "Backspace" ? $from.parentOffset === 0 : $to.parentOffset === $to.parent.content.size;
+  }
+  if (event.key !== "Enter") return false;
+  const cell = firstCellInTableSelection(view.state.selection);
+  if (!cell) return false;
+  const { tablePos, rowIndex, columnIndex } = cell;
+  const targetRow = rowIndex + (event.shiftKey ? -1 : 1);
+  if (targetRow < 0) return true;
+
+  let table = view.state.doc.nodeAt(tablePos);
+  if (!table) return true;
+  if (targetRow === tableRows(table).length) {
+    if (!applyTableCommand(view, tablePos, "add_row_after", {}, prove)) return true;
+    table = view.state.doc.nodeAt(tablePos);
+  }
+  const target = table && tableCellStarts(table, tablePos)[targetRow]?.[columnIndex];
+  if (typeof target === "number") {
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, target))
+      .setMeta("addToHistory", false));
+  }
+  return true;
 }
 
 export function handleTableTab(view: EditorView, shiftKey: boolean): boolean {

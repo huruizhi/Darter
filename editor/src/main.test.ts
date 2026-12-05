@@ -3464,6 +3464,64 @@ function visualRecoveryButton(h: Harness, name: string): HTMLButtonElement {
   return button;
 }
 
+it.each([
+  ["add_row_after", "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n|  |  |\r\n"],
+  ["add_column_after", "| A | B |  |\r\n| --- | --- | --- |\r\n| 甲 | 乙 |  |\r\n"],
+  ["align_right", "| A | B |\r\n| --- | ---: |\r\n| 甲 | 乙 |\r\n"],
+  ["delete_row", "| A | B |\r\n| --- | --- |\r\n"],
+  ["tableFormat", "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n"],
+  ["formatBold", "| A | B |\r\n| --- | --- |\r\n| 甲 | **乙** |\r\n"],
+  ["formatClearInline", "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n"],
+])("回滚后合法表格编辑 %s 恢复保存及顶栏状态", async (command, expected) => {
+  const h = await bootMain();
+  const prefix = "\uFEFF保留 [[target]] 字节。\r\n\r\n";
+  const table = "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙 |\r\n";
+  const tablesToEdit: Record<string, string> = {
+    tableFormat: "|A|B|\r\n|---|---|\r\n|甲|乙|\r\n",
+    formatClearInline: table.replace("乙", "**乙**"),
+  };
+  const raw = prefix + (tablesToEdit[command] ?? table);
+  const documentID = "table-intent-recovery";
+  h.receive({ type: "loadDocument", requestID: "load-table-recovery", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  const modeStatus = document.querySelector(".editor-mode-status")!;
+  const snapshot = (requestID: string) => {
+    h.receive({ type: "createSnapshot", requestID, documentID, revision: h.lastRevision() });
+    return h.sent.find(message => message.requestID === requestID);
+  };
+  expect(snapshot("before-rejection")).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+  editor.querySelector(".protected-inline")!.remove();
+  await settle();
+  expect(editor.querySelector(".protected-inline")?.textContent).toBe("[[target]]");
+  expect(snapshot("during-rejection")).toMatchObject({ type: "editorError", code: "editor_not_ready" });
+  expect(modeStatus.textContent).toBe("当前原文需要源码修复，保存已阻断");
+
+  editor.focus();
+  const inlineFormat = command.startsWith("format");
+  const cell = editor.querySelector(command === "formatClearInline" ? "td:last-child strong" : "td:last-child")!.firstChild!;
+  h.dom.window.getSelection()!.setBaseAndExtent(cell, 1, cell, inlineFormat ? 0 : 1);
+  document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  if (command === "tableFormat" || inlineFormat) {
+    h.receive({ type: "queryState", requestID: "table-recovery-menu", verifyTables: true, verifyFormats: true });
+    const target = h.sent.find(message => message.requestID === "table-recovery-menu")!.state!;
+    expect(target.availableCommands).toContain(command);
+    const { selectionAnchor, selectionHead, tableCommandBinding } = target;
+    h.receive({ type: "executeCommand", requestID: "table-recovery-edit", documentID, revision: 0, command,
+      selectionAnchor, selectionHead, tableCommandBinding });
+    await Promise.resolve();
+  } else {
+    const button = h.editorHost().querySelector<HTMLButtonElement>(`[data-table-command="${command}"]`)!;
+    if (button.getAttribute("role") === "menuitem") {
+      h.editorHost().querySelector<HTMLButtonElement>("[aria-label='更多表格操作'][aria-haspopup='menu']")!.click();
+    }
+    button.click();
+  }
+
+  expect(snapshot("after-table-recovery")).toMatchObject({ type: "snapshotReady", text: prefix + expected, revision: 1 });
+  expect(modeStatus.textContent).toBe("");
+  expect(visualRecoveryButton(h, "忽略未生效操作").hidden).toBe(true);
+});
+
 it("可视编辑回滚后可忽略未生效操作并按原文保存", async () => {
   const h = await bootMain();
   const raw = "\uFEFFBefore [[target]] after.\r\n";

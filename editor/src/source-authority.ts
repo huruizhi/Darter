@@ -873,7 +873,11 @@ export class SourceAuthoritySession {
     };
   }
   get saveEligible(): boolean {
-    if (this.composing || this.draftDirty || this.unresolvedIntent || this.pendingMathFence !== undefined) return false;
+    return this.unresolvedIntent === null && this.canProveDocumentChange;
+  }
+  // 未解决输入意图已回滚，后续编辑仍可基于当前原文和投影试算。
+  get canProveDocumentChange(): boolean {
+    if (this.composing || this.draftDirty || this.pendingMathFence !== undefined) return false;
     const source = this.sourceCommit;
     if (source && source.raw === this.currentRaw && source.doc === this.state.doc &&
         source.epoch === this.epoch) return true;
@@ -1210,9 +1214,9 @@ export class SourceAuthoritySession {
     return this.applyProvenEdit(plan);
   }
 
-  private applyProvenEdit(plan: SourceEditProof): boolean {
+  private applyProvenEdit(plan: SourceEditProof, { allowUnresolvedIntent = false } = {}): boolean {
     if (plan.state !== this.state || plan.version !== this.version || plan.selection !== this.rawSelection ||
-        this.draft || !this.saveEligible) return false;
+        this.draft || !(allowUnresolvedIntent ? this.canProveDocumentChange : this.saveEligible)) return false;
     this.past.push(this.snapshot());
     this.future = [];
     this.restore(plan.trial.snapshot());
@@ -1695,7 +1699,7 @@ export class SourceAuthoritySession {
   }
 
   captureClearInlineFormat(): (() => boolean) | undefined {
-    if (this.composing || this.draft || !this.saveEligible) return;
+    if (this.draft || !this.canProveDocumentChange) return;
     const { state, version, rawSelection: selection, currentRaw: raw } = this;
     const { from, to, empty } = state.selection;
     if (empty) return;
@@ -1718,7 +1722,7 @@ export class SourceAuthoritySession {
       trial.accept(plan.raw, state.apply(transaction), plan.patches, trial.snapshot(),
         '清除行内格式定界符', undefined, transaction.mapping);
       if (!trial.hasExactVisualSelection()) return;
-      return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
+      return () => this.applyProvenEdit({ state, version, selection, trial }, { allowUnresolvedIntent: true });
     } catch {
       // 未能证明定界符或有向选区时保留当前原文。
     }
@@ -2245,11 +2249,11 @@ export class SourceAuthoritySession {
     const trial = this.provenDocumentChange(transaction);
     if (!trial) return;
     const plan = { state: this.state, version: this.version, selection: this.rawSelection, trial };
-    return () => !this.composing && this.applyProvenEdit(plan);
+    return () => this.applyProvenEdit(plan, { allowUnresolvedIntent: true });
   }
 
   captureTableFormatting(tablePos: number): (() => boolean) | undefined {
-    if (this.composing || this.draft || !this.saveEligible) return;
+    if (this.draft || !this.canProveDocumentChange) return;
     const { state, version, rawSelection: selection, currentRaw: raw } = this;
     try {
       const before = this.parseSource(raw);
@@ -2285,14 +2289,14 @@ export class SourceAuthoritySession {
       trial.accept(candidate, state.apply(transaction), patches, trial.snapshot(),
         '菜单格式化表格', undefined, transaction.mapping);
       if (!trial.hasExactVisualSelection()) return;
-      return () => !this.composing && this.applyProvenEdit({ state, version, selection, trial });
+      return () => this.applyProvenEdit({ state, version, selection, trial }, { allowUnresolvedIntent: true });
     } catch {
       // Ambiguous row ownership or selection mapping leaves the menu disabled.
     }
   }
 
   private provenDocumentChange(transaction: Transaction): SourceAuthoritySession | undefined {
-    if (!transaction.docChanged || this.draft || !this.saveEligible || transaction.before !== this.state.doc) return;
+    if (!transaction.docChanged || this.draft || !this.canProveDocumentChange || transaction.before !== this.state.doc) return;
     // 在隔离会话验证同一个事务，失败的原文候选及历史只留在该会话。
     const trial = this.createEditTrial();
     if (trial.dispatchTransaction(transaction) && trial.currentRaw !== this.currentRaw && trial.saveEligible) return trial;
@@ -2392,7 +2396,7 @@ export class SourceAuthoritySession {
       const context = this.projectionContext();
       const headingStep = tr.getMeta(headingStepMeta);
       let heading: SourceBlockFormatPlan | undefined;
-      if (isHeadingStepCommand(headingStep) && this.saveEligible) {
+      if (isHeadingStepCommand(headingStep) && this.canProveDocumentChange) {
         const { anchor, head } = this.state.selection;
         const mapped = visualToSource(context.ledger, anchor, head, { collapsedAffinity: before.rawSelection.affinity });
         if (mapped.ok) {
