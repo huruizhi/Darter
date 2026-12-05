@@ -24,6 +24,10 @@ set +e
 exit_code=$pipestatus[1]
 set -e
 
+if [[ -n ${INKORA_DERIVED_DATA:-} ]]; then
+  "${0:A:h}/unregister-derived-apps.sh" "$INKORA_DERIVED_DATA" || true
+fi
+
 if [[ ${INKORA_EXPORT_UI_ATTACHMENTS:-0} == 1 && -n ${INKORA_XCRESULT_PATH:-} && -d $INKORA_XCRESULT_PATH ]]; then
   xcrun xcresulttool export attachments --path "$INKORA_XCRESULT_PATH" \
     --output-path "$artifact_root/screenshots/$label" --filter 'acceptance-*' || true
