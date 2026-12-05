@@ -41,7 +41,7 @@ PR，只跑默认 CI 即可合并；这类 PR 必须在描述中写明“UI 未�
 | `make test-document-open-ui` | 文档打开、菜单状态、菜单点击及 Cmd+O/S/Shift+S/Z/Shift+Z；Open Recent、冷/热启动打开、失效路径与重启恢复；实际打开与另存后验证磁盘内容；需已解锁桌面和 Automation Mode |
 | `make test-ui-release` | Release 离线资源检查与 App 启动烟测 |
 | `make test-ui` | 无辅助功能权限依赖的 Debug App 启动烟测；已不在 `test-all` 中，供手动运行；CI 通过 `INKORA_CAPTURE_SCREEN=1` 尽力截图 |
-| `make test-ci` | 验证命令包装器、快照归档、UI 锁及发布参数/缺凭据/脱敏/权限检查 |
+| `make test-ci` | 验证命令包装器、快照归档、开发包隔离、UI 锁及发布参数/缺凭据/脱敏/权限检查 |
 | `make test-all` / `make test` | 按层运行全部测试，不含 `test-ui`：每个 XCUITest 用例都会启动 Debug App，Debug 启动烟测与其重复 |
 | `make build-release` | 构建 Release App，不配置正式签名凭据 |
 | `make bench` | 轻量性能基准（编辑器 + 原生文档层），不启动 App UI，agent 本地可运行 |
@@ -60,6 +60,13 @@ PR，只跑默认 CI 即可合并；这类 PR 必须在描述中写明“UI 未�
 - `markdown-snapshots/`：失败测试通过 `INKORA_MARKDOWN_SNAPSHOT_SOURCE` 提供的 Markdown 原文。
 
 CI 无论成功失败都会上传整个目录，保留 14 天。正式签名、公证和凭据不属于本流程。
+
+各 worktree 的构建与测试入口会提前创建 `build/.metadata_never_index`，并将 DerivedData 产物写入
+`build/DerivedData.noindex`。macOS 27.2 仍会索引只有标记文件的构建目录，`.noindex` 目录用于排除开发包。
+`build/DerivedData` 是指向该目录的软链，已有实体目录会自动迁移并保留产物。
+使用 `build/DerivedData` 的构建和测试在命令结束后尝试通过 `lsregister -u` 注销其中的 `.app`，并保留原命令退出码。
+清理脚本拒绝 `/Applications` 和 `~/Applications` 下的路径，也拒绝解析到这些目录的软链。
+`make release-bundle-check RELEASE_APP_BUNDLE=…` 只检查传入的现有包。
 
 ## 本机 UI 互斥
 
