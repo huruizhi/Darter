@@ -3,6 +3,7 @@ import WebKit
 
 struct EditorContextMenuSnapshot: Decodable {
   enum InlineMark: String, Decodable { case bold, italic, strike, code }
+  enum TableAlignment: String, Decodable { case left, center, right, none }
 
   let documentID: String
   let revision: Int
@@ -18,7 +19,10 @@ struct EditorContextMenuSnapshot: Decodable {
   let taskListActive: Bool
   let inBlockquote: Bool
   let inCodeBlock: Bool
+  let inTable: Bool
+  let tableAlignment: TableAlignment?
   let linkHref: String?
+  let clickedLinkHref: String?
   let canOpenBlockSource: Bool
   let composing: Bool
   let x: CGFloat
@@ -28,7 +32,7 @@ struct EditorContextMenuSnapshot: Decodable {
     let safePosition = 0...BridgeProtocolV1.maxSafeRevision
     guard !documentID.isEmpty, !loadRequestID.isEmpty, safePosition.contains(revision),
       safePosition.contains(selectionAnchor), safePosition.contains(selectionHead),
-      (0...6).contains(headingLevel), x.isFinite, y.isFinite
+      (0...6).contains(headingLevel), x.isFinite, y.isFinite, !inTable || viewMode == .visual
     else { return false }
     guard let binding = sourceDraftBinding else { return true }
     return (try? binding.validate()) != nil && binding.loadRequestID == loadRequestID
@@ -73,7 +77,7 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
     }
   }
 
-  typealias CommandItem = (String, BridgeEditorCommand, Bool) -> NSMenuItem
+  private typealias CommandItem = (String, BridgeEditorCommand, Bool) -> NSMenuItem
 
   private let currentEpoch: (EditorContextMenuSnapshot) -> UUID?
   private let canWrite: () -> Bool
@@ -82,9 +86,6 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
     (BridgeEditorCommand, EditorContextMenuSnapshot, @escaping () -> Bool) -> Void
   private var pending: Pending?
   private var eventID = UUID()
-
-  // A table group can use the same guarded command items and snapshot binding.
-  var additionalItems: ((EditorContextMenuSnapshot, CommandItem) -> [NSMenuItem])?
 
   init(
     currentEpoch: @escaping (EditorContextMenuSnapshot) -> UUID?,
@@ -155,10 +156,6 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
       menu.addItem(lookup)
       menu.addItem(.separator())
     }
-    if let items = additionalItems?(snapshot, commandItem), !items.isEmpty {
-      for item in items { menu.addItem(item) }
-      menu.addItem(.separator())
-    }
     let hasSelection = snapshot.selectionAnchor != snapshot.selectionHead
     addStandardItem(
       "剪切", action: #selector(NSText.cut(_:)), enabled: writable && hasSelection, to: menu)
@@ -167,18 +164,22 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
     addStandardItem("全选", action: #selector(NSText.selectAll(_:)), enabled: !composing, to: menu)
     menu.addItem(.separator())
 
-    if let href = snapshot.linkHref {
-      menu.addItem(commandItem("编辑链接…", .insertLink, false))
+    if snapshot.inTable {
+      appendTableActions(to: menu, alignment: snapshot.tableAlignment, item: commandItem)
+      menu.addItem(.separator())
+    }
+
+    let editsLink = snapshot.linkHref != nil
+    menu.addItem(commandItem(editsLink ? "编辑链接…" : "插入链接…", .insertLink, false))
+    if let href = snapshot.clickedLinkHref ?? snapshot.linkHref {
       menu.addItem(
         ActionItem("复制链接地址") { [weak self] in
           guard isCurrent(), let pasteboard = self?.pasteboard() else { return }
           pasteboard.clearContents()
           pasteboard.setString(href, forType: .string)
         })
-      menu.addItem(commandItem("移除链接", .removeLink, false))
-    } else {
-      menu.addItem(commandItem("插入链接…", .insertLink, false))
     }
+    if editsLink { menu.addItem(commandItem("移除链接", .removeLink, false)) }
 
     if !snapshot.inCodeBlock { appendFormats(to: menu, snapshot: snapshot, item: commandItem) }
     if snapshot.viewMode == .visual, snapshot.canOpenBlockSource {
@@ -189,6 +190,32 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
 
   private func addStandardItem(_ title: String, action: Selector, enabled: Bool, to menu: NSMenu) {
     menu.addItem(withTitle: title, action: action, keyEquivalent: "").isEnabled = enabled
+  }
+
+  private func appendTableActions(
+    to menu: NSMenu, alignment: EditorContextMenuSnapshot.TableAlignment?, item: CommandItem
+  ) {
+    menu.addItem(item("上方插入行", .tableAddRowBefore, false))
+    menu.addItem(item("下方插入行", .tableAddRowAfter, false))
+    menu.addItem(item("左侧插入列", .tableAddColumnBefore, false))
+    menu.addItem(item("右侧插入列", .tableAddColumnAfter, false))
+    menu.addItem(.separator())
+    menu.addItem(item("删除当前行", .tableDeleteRow, false))
+    menu.addItem(item("删除当前列", .tableDeleteColumn, false))
+    menu.addItem(item("删除表格", .tableDelete, false))
+    menu.addItem(.separator())
+
+    let column = addSubmenu("列对齐", to: menu)
+    column.addItem(item("左对齐", .tableAlignLeft, alignment == .left))
+    column.addItem(item("居中", .tableAlignCenter, alignment == .center))
+    column.addItem(item("右对齐", .tableAlignRight, alignment == .right))
+    column.addItem(item("默认对齐", .tableAlignNone, alignment == .some(.none)))
+
+    let table = addSubmenu("整表对齐", to: menu)
+    table.addItem(item("全部左对齐", .tableAlignAllLeft, false))
+    table.addItem(item("全部居中", .tableAlignAllCenter, false))
+    table.addItem(item("全部右对齐", .tableAlignAllRight, false))
+    menu.addItem(item("格式化表格", .tableFormat, false))
   }
 
   private func appendFormats(
@@ -202,6 +229,7 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
       let active = inlineMarks[command].map(snapshot.activeInlineMarks.contains) ?? false
       menu.addItem(item(title, command, active))
     }
+    if snapshot.inTable { return }
 
     let textStyles = addSubmenu("段落与标题", to: menu)
     for (level, shortcut) in EditorCommandMenus.textStyleShortcuts.enumerated() {

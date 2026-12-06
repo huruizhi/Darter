@@ -33,7 +33,7 @@ import type { CanonicalImageOwnership } from "./source-authority";
 import { normalizeMarkdownLink, parse as parseCanonicalSource } from "./source-document";
 import { revealTextareaOffset } from "./textarea-visibility";
 import { prepareSourceContextSelection, prepareVisualContextSelection, sourceContextDetails,
-  visualContextDetails, type ContextMenuDetails } from "./context-menu";
+  visualContextCell, visualContextDetails, type ContextMenuDetails } from "./context-menu";
 import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
@@ -657,8 +657,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const view = this.view;
     if (!view?.editable || !view.dom.contains(target) || target.closest('input, textarea, select, button, dialog, [role="toolbar"]')) return;
     composing ||= view.composing;
-    if (!composing) prepareVisualContextSelection(view, event);
-    return { ...visualContextDetails(view, target, !composing && !!captureSourceBlock(this.session.currentRaw, view.state)), composing };
+    const cell = visualContextCell(view, target);
+    if (!composing) prepareVisualContextSelection(view, event, cell);
+    const details = visualContextDetails(
+      view, target, !composing && !!captureSourceBlock(this.session.currentRaw, view.state), cell,
+    );
+    if (cell && !composing) details.linkHref = this.linkEditTarget(view.state)?.href;
+    return { ...details, composing };
   }
 
   analyzeDocument(revision: number, raw = this.getText()): DocumentAnalysis {

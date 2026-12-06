@@ -8,6 +8,148 @@ final class EditorContextMenuTests: XCTestCase {
   }
 
   @MainActor
+  func testTableMenuEditsTheClickedCellAndSupportsOneStepUndoAndRedo() throws {
+    let bom = "\u{FEFF}"
+    let prefix = "正文  \r\n\r\n"
+    let table = "|A|B|\r\n|---|---|\r\n|甲|乙丙|\r\n|丁|戊|\r\n"
+    let suffix = "\r\n保留  \r\n"
+    let raw = prefix + table + suffix
+    let actions: [(String?, String, String)] = [
+      (nil, "下方插入行", "rows === 'A,B;甲,乙丙;,;丁,戊'"),
+      (nil, "左侧插入列", "rows === 'A,,B;甲,,乙丙;丁,,戊'"),
+      ("列对齐", "居中", "alignments === ',center'"),
+      ("整表对齐", "全部右对齐", "alignments === 'right,right'"),
+      (nil, "格式化表格", "rows === 'A,B;甲,乙丙;丁,戊'"),
+      (nil, "删除当前行", "rows === 'A,B;丁,戊'"),
+      (nil, "删除当前列", "rows === 'A;甲;丁'"),
+    ]
+    for (submenu, title, expected) in actions {
+      try withEditor(bom + raw, expectedSnapshotText: raw) { controller, web in
+        _ = try js(
+          """
+          document.querySelector('#editor').focus();
+          getSelection().collapse(document.querySelector('#editor > p').firstChild, 1);
+          """, web)
+        let menu = try openMenu(
+          in: web, target: "tbody tr:first-child td:last-child", textOffset: 1)
+        XCTAssertEqual(
+          try js(
+            """
+            (() => {
+              const selection = getSelection();
+              return selection.isCollapsed && selection.anchorOffset === 0 &&
+                document.querySelector('tbody tr:first-child td:last-child').contains(selection.anchorNode);
+            })()
+            """, web) as? Bool, true, title)
+        let tableItems = menu.items.dropFirst(7).prefix(12).map(\.title)
+        XCTAssertEqual(
+          tableItems,
+          [
+            "上方插入行", "下方插入行", "左侧插入列", "右侧插入列", "",
+            "删除当前行", "删除当前列", "删除表格", "", "列对齐", "整表对齐", "格式化表格",
+          ])
+        XCTAssertNotNil(menu.item(withTitle: "粗体"))
+        XCTAssertNotNil(menu.item(withTitle: "插入链接…"))
+        XCTAssertNil(menu.item(withTitle: "段落与标题"))
+        XCTAssertNil(menu.item(withTitle: "列表与块"))
+        let actionMenu =
+          try submenu.map { try XCTUnwrap(menu.item(withTitle: $0)?.submenu) } ?? menu
+        let item = try XCTUnwrap(actionMenu.item(withTitle: title))
+        XCTAssertTrue(item.isEnabled, title)
+        actionMenu.performActionForItem(at: actionMenu.index(of: item))
+
+        let edited = try waitForSnapshot(controller, revision: 1)
+        XCTAssertTrue(edited.hasPrefix(prefix), title)
+        XCTAssertTrue(edited.hasSuffix(suffix), title)
+        XCTAssertNotEqual(edited, raw, title)
+        XCTAssertEqual(
+          try js(
+            """
+            (() => {
+              const table = document.querySelector('#editor table');
+              const rows = Array.from(table.rows, row => Array.from(row.cells, cell => cell.textContent).join(',')).join(';');
+              const alignments = Array.from(table.rows[0].cells, cell => cell.style.textAlign).join(',');
+              return \(expected);
+            })()
+            """, web) as? Bool, true, title)
+        if title == "格式化表格" {
+          XCTAssertEqual(
+            edited, prefix + "| A | B |\r\n| --- | --- |\r\n| 甲 | 乙丙 |\r\n| 丁 | 戊 |\r\n" + suffix
+          )
+        }
+        controller.inkoraUndo(nil)
+        XCTAssertEqual(try waitForSnapshot(controller, revision: 2), raw, title)
+        XCTAssertFalse(controller.canPerformEditorCommand(.undo), title)
+        controller.inkoraRedo(nil)
+        XCTAssertEqual(try waitForSnapshot(controller, revision: 3), edited, title)
+        if title == "格式化表格" {
+          let document = try XCTUnwrap(controller.document)
+          let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString + ".md")
+          defer { try? FileManager.default.removeItem(at: url) }
+          document.attachSidebarEditor(controller)
+          var saved: Result<Void, Error>?
+          document.save(to: url, ofType: "net.daringfireball.markdown", for: .saveAsOperation) {
+            saved = $0.map(Result.failure) ?? .success(())
+          }
+          try spin { saved != nil }
+          try XCTUnwrap(saved).get()
+          XCTAssertEqual(try Data(contentsOf: url), Data((bom + edited).utf8))
+        }
+      }
+    }
+  }
+
+  @MainActor
+  func testTableMenuDisablesDeletionForAnEmptyHeaderAndSingleColumn() throws {
+    try withEditor("| |\n| --- |\n| |\n") { _, web in
+      let header = try openMenu(in: web, target: "#editor th")
+      XCTAssertEqual(header.item(withTitle: "删除当前行")?.isEnabled, false)
+      XCTAssertEqual(header.item(withTitle: "删除当前列")?.isEnabled, false)
+      XCTAssertEqual(
+        try js("document.querySelector('#editor th').contains(getSelection().anchorNode)", web)
+          as? Bool,
+        true)
+      let body = try openMenu(in: web, target: "#editor td")
+      XCTAssertEqual(body.item(withTitle: "删除当前行")?.isEnabled, true)
+      XCTAssertEqual(body.item(withTitle: "删除当前列")?.isEnabled, false)
+      XCTAssertEqual(
+        body.item(withTitle: "列对齐")?.submenu?.item(withTitle: "默认对齐")?.state, .on)
+    }
+  }
+
+  @MainActor
+  func testTableLinkActionsFollowTheSelectionWhileCopyUsesTheClickedLink() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let raw = "正文\n\n| A | B |\n| --- | --- |\n| 甲 | 前缀 [链接](./table-link) |\n"
+    try withEditor(raw, pasteboard: pasteboard) { controller, web in
+      _ = try js(
+        """
+        document.querySelector('#editor').focus();
+        getSelection().collapse(document.querySelector('#editor > p').firstChild, 1);
+        """, web)
+      let link = "tbody td a"
+      let fromParagraph = try openMenu(in: web, target: link, textOffset: 0)
+      XCTAssertTrue(fromParagraph.item(withTitle: "插入链接…")?.isEnabled == true)
+      XCTAssertNil(fromParagraph.item(withTitle: "编辑链接…"))
+      let copy = try XCTUnwrap(fromParagraph.item(withTitle: "复制链接地址"))
+      fromParagraph.performActionForItem(at: fromParagraph.index(of: copy))
+      XCTAssertEqual(pasteboard.string(forType: .string), "./table-link")
+
+      _ = try js("getSelection().collapse(document.querySelector('\(link)').firstChild, 1)", web)
+      let withinLink = try openMenu(in: web, target: link, textOffset: 0)
+      XCTAssertTrue(withinLink.item(withTitle: "编辑链接…")?.isEnabled == true)
+      let remove = try XCTUnwrap(withinLink.item(withTitle: "移除链接"))
+      XCTAssertTrue(remove.isEnabled)
+      withinLink.performActionForItem(at: withinLink.index(of: remove))
+      XCTAssertEqual(
+        try waitForSnapshot(controller, revision: 1),
+        raw.replacingOccurrences(of: "[链接](./table-link)", with: "链接"))
+    }
+  }
+
+  @MainActor
   func testNativeMenuAppliesBoldInVisualSourceAndSplit() throws {
     for mode in ["visual", "source", "split"] {
       try withEditor("甲乙正文\r\n") { controller, web in
@@ -159,6 +301,10 @@ final class EditorContextMenuTests: XCTestCase {
         (() => {
           const target = document.querySelector('\(target)');
           let x = 0, y = 0;
+          if (target instanceof HTMLTableCellElement) {
+            const bounds = target.getBoundingClientRect();
+            x = bounds.left + bounds.width / 2; y = bounds.top + bounds.height / 2;
+          }
           const offset = \(textOffset ?? -1);
           if (offset >= 0) {
             if (target instanceof HTMLTextAreaElement) {
@@ -205,7 +351,7 @@ final class EditorContextMenuTests: XCTestCase {
 
   @MainActor
   private func withEditor(
-    _ raw: String, pasteboard: NSPasteboard = .general,
+    _ raw: String, expectedSnapshotText: String? = nil, pasteboard: NSPasteboard = .general,
     body: (EditorViewController, InkoraWebView) throws -> Void
   ) throws {
     let document = InkoraDocument()
@@ -219,7 +365,7 @@ final class EditorContextMenuTests: XCTestCase {
     XCTAssertTrue(window.makeFirstResponder(web))
     defer { window.close() }
     try wait("!!document.querySelector('#editor.ProseMirror')", web)
-    XCTAssertEqual(try snapshot(controller), raw)
+    XCTAssertEqual(try snapshot(controller), expectedSnapshotText ?? raw)
     try body(controller, web)
   }
 
@@ -240,10 +386,26 @@ final class EditorContextMenuTests: XCTestCase {
 
   @MainActor
   private func snapshot(_ controller: EditorViewController) throws -> String {
+    try readSnapshot(controller).text
+  }
+
+  @MainActor
+  private func waitForSnapshot(_ controller: EditorViewController, revision: Int) throws -> String {
+    var snapshot = try readSnapshot(controller)
+    try spin {
+      if snapshot.revision == revision { return true }
+      snapshot = try readSnapshot(controller)
+      return snapshot.revision == revision
+    }
+    return snapshot.text
+  }
+
+  @MainActor
+  private func readSnapshot(_ controller: EditorViewController) throws -> BridgeSnapshot {
     var response: Result<BridgeSnapshot, Error>?
     controller.requestSnapshot { response = $0 }
     try spin { response != nil }
-    return try XCTUnwrap(response).get().text
+    return try XCTUnwrap(response).get()
   }
 
   @MainActor

@@ -6,6 +6,7 @@ import { sourceToVisual } from "./source-ledger";
 import { sourceDraftInlineMarks, type SourceDraftInlineContext } from "./source-draft-inline";
 import { sourceLinkAtSelection } from "./source-draft-link";
 import type { DirectedSelection } from "./source-search";
+import type { TableAlignment } from "./table-commands";
 import { textareaOffsetAtPoint } from "./textarea-visibility";
 
 const inlineMarks = [["bold", "strong"], ["italic", "em"], ["strike", "strike"], ["code", "code"]] as const;
@@ -16,8 +17,11 @@ export type ContextMenuDetails = {
   headingLevel: number;
   inBlockquote: boolean;
   inCodeBlock: boolean;
+  inTable: boolean;
+  tableAlignment?: TableAlignment;
   taskListActive: boolean;
   linkHref?: string;
+  clickedLinkHref?: string;
   canOpenBlockSource: boolean;
 };
 
@@ -38,10 +42,20 @@ function blockDetails(position?: ResolvedPos) {
   };
 }
 
-export function prepareVisualContextSelection(view: EditorView, event: MouseEvent): void {
+export function visualContextCell(view: EditorView, target: Element): ResolvedPos | undefined {
+  const cell = target.closest("td, th");
+  if (!cell || !view.dom.contains(cell)) return;
+  // Map the cell's content boundary. A coordinate hit can resolve to the
+  // adjacent row or table boundary when a cell is empty or clicked in its padding.
+  const start = view.state.doc.resolve(view.posAtDOM(cell, 0));
+  const name = start.parent.type.name;
+  if ((name === "table_cell" || name === "table_header") && view.nodeDOM(start.before()) === cell) return start;
+}
+
+export function prepareVisualContextSelection(view: EditorView, event: MouseEvent, cell?: ResolvedPos): void {
   if (!view.hasFocus()) view.focus();
-  const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
-  if (!hit) return;
+  const hit = cell?.pos ?? view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+  if (hit === undefined) return;
   const { selection, doc } = view.state;
   const live = view.dom.ownerDocument.getSelection();
   let existing = selection;
@@ -51,8 +65,11 @@ export function prepareVisualContextSelection(view: EditorView, event: MouseEven
     const head = doc.resolve(view.posAtDOM(live.focusNode, live.focusOffset));
     if (anchor.parent.inlineContent && head.parent.inlineContent) existing = new TextSelection(anchor, head);
   }
-  const position = doc.resolve(hit.pos);
-  const next = !existing.empty && hit.pos >= existing.from && hit.pos <= existing.to ? existing :
+  const position = cell ?? doc.resolve(hit);
+  const keepSelection = cell
+    ? existing instanceof TextSelection && existing.$anchor.start() === cell.pos && existing.$head.start() === cell.pos
+    : !existing.empty && hit >= existing.from && hit <= existing.to;
+  const next = keepSelection ? existing :
     position.parent.inlineContent ? new TextSelection(position) :
     Selection.findFrom(position, 1, true) ?? Selection.findFrom(position, -1, true);
   if (next && !next.eq(selection)) view.dispatch(view.state.tr.setSelection(next).setMeta("addToHistory", false));
@@ -69,16 +86,20 @@ export function prepareSourceContextSelection(area: HTMLTextAreaElement, event: 
   return offset;
 }
 
-export function visualContextDetails(view: EditorView, target: Element, canOpenBlockSource: boolean): ContextMenuDetails {
+export function visualContextDetails(
+  view: EditorView, target: Element, canOpenBlockSource: boolean, cell?: ResolvedPos,
+): ContextMenuDetails {
   const { state } = view;
   const link = target.closest("a[href]");
+  const clickedLinkHref = link && view.dom.contains(link) ? link.getAttribute("href") ?? undefined : undefined;
   const active = state.storedMarks ?? state.selection.$head.marks();
-  const linkHref = (link && view.dom.contains(link) ? link.getAttribute("href") : undefined) ??
-    active.find(mark => mark.type === state.schema.marks.link)?.attrs.href;
   return {
     ...blockDetails(state.selection.$head),
+    inTable: !!cell,
+    tableAlignment: cell?.parent.attrs.alignment,
     activeInlineMarks: inlineMarks.filter(([, mark]) => isMarkActive(state, state.schema.marks[mark])).map(([name]) => name),
-    linkHref,
+    linkHref: cell ? undefined : clickedLinkHref ?? active.find(mark => mark.type === state.schema.marks.link)?.attrs.href,
+    clickedLinkHref: cell ? clickedLinkHref : undefined,
     canOpenBlockSource,
   };
 }
@@ -104,6 +125,6 @@ export function sourceContextDetails(context: SourceDraftInlineContext | undefin
       }
     }
   }
-  return { ...details, activeInlineMarks, canOpenBlockSource: false,
+  return { ...details, activeInlineMarks, canOpenBlockSource: false, inTable: false,
     linkHref: sourceLinkAtSelection(context, hitSelection)?.href ?? sourceLinkAtSelection(context, selection)?.href };
 }

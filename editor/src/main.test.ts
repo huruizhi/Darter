@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { analyzeDocument } from "./document-analysis";
 import { SOURCE_BLOCK_FORMAT_COMMANDS } from "./bridge";
+import { TABLE_MENU_COMMANDS } from "./table-commands";
 
 const originalDocument = globalThis.document;
 const originalWindow = globalThis.window;
@@ -2348,6 +2349,73 @@ it("分栏右键立即发布已验证的有向源码选区，右侧预览清除�
   const preview = h.dom.window.document.querySelector(".source-split-preview")!;
   expect(preview.dispatchEvent(menuEvent())).toBe(false);
   expect(h.contextMenus.at(-1)).toBeNull();
+});
+
+it("可视表格右键同步证明命令，落在单元格起点或保留该格内的有向选区", async () => {
+  const h = await bootMain();
+  const raw = "正文\r\n\r\n|A||\r\n|---|---|\r\n|甲|乙丙|\r\n|丁||\r\n";
+  const documentID = "table-context-selection";
+  h.receive({ type: "loadDocument", requestID: "table-context-load", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+  const paragraph = editor.querySelector("p")!.firstChild!;
+  const cells = editor.querySelectorAll("td");
+  const first = cells[0].firstChild!;
+  const second = cells[1].firstChild!;
+  const selection = h.dom.window.getSelection()!;
+  const menu = (target: Element) => {
+    Object.defineProperty(h.dom.window.document, "elementFromPoint", { configurable: true, value: () => target });
+    target.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    return h.contextMenus.at(-1);
+  };
+  const select = (anchor: Node, anchorOffset: number, head = anchor, headOffset = anchorOffset) => {
+    selection.setBaseAndExtent(anchor, anchorOffset, head, headOffset);
+    h.dom.window.document.dispatchEvent(new h.dom.window.Event("selectionchange"));
+  };
+  editor.focus();
+  select(paragraph, 1);
+  const collapse = { inTable: true, revision: 0, selectionAnchor: raw.indexOf("乙"), selectionHead: raw.indexOf("乙") };
+  const body = menu(cells[1]);
+  const applicable = Object.keys(TABLE_MENU_COMMANDS).filter(command => command !== "tableAlignNone");
+  expect(body).toMatchObject({ ...collapse, tableCommandBinding: expect.any(String),
+    availableCommands: expect.arrayContaining(applicable) });
+  expect(body).not.toMatchObject({ availableCommands: expect.arrayContaining(["tableAlignNone"]) });
+  expect(selection.anchorNode).toBe(second);
+  expect(selection.anchorOffset).toBe(0);
+
+  select(first, 0, second, 2);
+  expect(menu(cells[1])).toMatchObject(collapse);
+  expect(selection.isCollapsed).toBe(true);
+  select(second, 2, second, 1);
+  expect(menu(cells[1])).toMatchObject({ inTable: true,
+    selectionAnchor: raw.indexOf("乙") + 2, selectionHead: raw.indexOf("乙") + 1 });
+  expect(selection.anchorOffset).toBe(2);
+  expect(selection.focusOffset).toBe(1);
+
+  const header = editor.querySelector("th:last-child")!;
+  const headerMenu = menu(header);
+  expect(headerMenu).toMatchObject({ inTable: true, tableCommandBinding: expect.any(String),
+    availableCommands: expect.arrayContaining(["tableAddRowAfter", "tableFormat"]) });
+  expect(headerMenu).not.toMatchObject({ availableCommands: expect.arrayContaining(["tableDeleteRow"]) });
+  expect(header.contains(selection.anchorNode)).toBe(true);
+  const empty = menu(cells[3]);
+  expect(empty).toMatchObject({ inTable: true, tableCommandBinding: expect.any(String),
+    availableCommands: expect.arrayContaining(["tableDeleteRow", "tableAlignAllRight"]) });
+  expect(cells[3].contains(selection.anchorNode)).toBe(true);
+  expect(selection.isCollapsed).toBe(true);
+  expect(menu(editor.querySelector("p")!)).toMatchObject({ inTable: false });
+
+  select(paragraph, 2, paragraph, 0);
+  editor.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  const composing = menu(cells[1]);
+  expect(composing).toMatchObject({ inTable: true, composing: true, availableCommands: [] });
+  expect(composing).not.toHaveProperty("tableCommandBinding");
+  expect(selection.anchorNode).toBe(paragraph);
+  expect(selection.anchorOffset).toBe(2);
+  expect(selection.focusOffset).toBe(0);
+  editor.dispatchEvent(new h.dom.window.CompositionEvent("compositionend", { bubbles: true }));
+  await settle();
+  h.receive({ type: "queryState", requestID: "table-context-history", verifyTables: true });
+  expect(h.sent.at(-1)).toMatchObject({ state: { revision: 0, dirty: false, canUndo: false } });
 });
 
 it("从源码右键上下文编辑已有行内链接，原地保留标签、标题与相邻字节", async () => {
