@@ -672,7 +672,9 @@ struct BridgeNativeCommand: Codable, Equatable {
     case .executeCommand:
       try validateDocumentRevision()
       guard let command else { throw BridgeProtocolValidationError.missingField("command") }
-      if command.bindsSelection {
+      if command.bindsSelection
+        || (command == .blockSource && (selectionAnchor != nil || selectionHead != nil))
+      {
         guard let selectionAnchor, let selectionHead,
           selectionAnchor >= 0, selectionAnchor <= BridgeProtocolV1.maxSafeRevision,
           selectionHead >= 0, selectionHead <= BridgeProtocolV1.maxSafeRevision

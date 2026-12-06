@@ -412,7 +412,8 @@ export function decodeNativeCommand(serialized: string): NativeCommand {
         documentID: requireString(value, "documentID"),
         revision: requireRevision(value),
         command: command as EditorCommand,
-        ...(commandBindsSelection(command as EditorCommand) ? {
+        ...(commandBindsSelection(command as EditorCommand) ||
+          (command === "blockSource" && (value.selectionAnchor !== undefined || value.selectionHead !== undefined)) ? {
           selectionAnchor: requireSafePosition(value, "selectionAnchor"),
           selectionHead: requireSafePosition(value, "selectionHead"),
         } : {}),

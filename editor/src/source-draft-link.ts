@@ -1,18 +1,61 @@
 import { EditorState } from "prosemirror-state";
 import type { LinkAttrs } from "./inline-formatting";
 import { normalizeMarkdownLink, parse, schema } from "./source-document";
-import { sourceToVisual } from "./source-ledger";
-import type { SourceDraftInlineContext } from "./source-draft-inline";
+import { sourceToVisual, type SourceLinkOwner } from "./source-ledger";
+import type { SourceDraftInlineContext, SourceDraftInlinePlan } from "./source-draft-inline";
 import type { DirectedSelection } from "./source-search";
 import { escapeEditableText } from "./visual-replacement";
+import { applyNativePatches, mapRawOffset } from "./native-source-edit";
+import { planOwnedLinkPatches } from "./source-link-patches";
 
 export { sourceDraftInlineContext as sourceDraftLinkContext } from "./source-draft-inline";
 
-export type SourceDraftLinkPlan = (attrs: LinkAttrs) => { raw: string; caret: number } | undefined;
+export type SourceDraftLinkPlan = (attrs: LinkAttrs) => { raw: string; caret: number } | SourceDraftInlinePlan | undefined;
+
+export function sourceLinkAtSelection(context: SourceDraftInlineContext | undefined, selection: DirectedSelection): SourceLinkOwner | undefined {
+  const from = Math.min(selection.anchor, selection.head);
+  const to = Math.max(selection.anchor, selection.head);
+  return context?.ledger.links.find(link => link.kind === "inline" && link.source.from <= from &&
+    link.source.to >= to && (from !== to || (link.source.from < from && link.source.to > to)));
+}
+
+export function sourceDraftExistingLinkPlan(
+  { raw, doc }: SourceDraftInlineContext, selection: DirectedSelection, owner: SourceLinkOwner,
+): SourceDraftLinkPlan | undefined {
+  const collapsed = selection.anchor === selection.head;
+  const from = Math.min(selection.anchor, selection.head);
+  const to = Math.max(selection.anchor, selection.head);
+  if (!collapsed && !(from === owner.source.from && to === owner.source.to) &&
+      ![owner.labelMarkupSource, owner.hrefSource, owner.titleSource].some(range =>
+        range && range.from <= from && to <= range.to)) return;
+  return ({ href, title = null }) => {
+    const destination = normalizeMarkdownLink(href);
+    if (!destination) return;
+    try {
+      const attrs = { href: destination, title };
+      const patches = planOwnedLinkPatches(raw, owner, attrs);
+      const candidate = applyNativePatches(raw, patches);
+      const parsed = parse(candidate);
+      const { from, to } = owner.visual;
+      const expected = EditorState.create({ doc }).tr.removeMark(from, to, schema.marks.link)
+        .addMark(from, to, schema.marks.link.create(attrs));
+      if (!parsed.issues.length && parsed.doc.eq(expected.doc)) {
+        // Map both endpoints through the same byte patches without reversing the selection.
+        const backward = selection.head < selection.anchor;
+        return { raw: candidate, selection: {
+          anchor: mapRawOffset(selection.anchor, patches, collapsed || backward ? 1 : -1),
+          head: mapRawOffset(selection.head, patches, !collapsed && backward ? -1 : 1),
+        } };
+      }
+    } catch {
+      // A destination or title may not fit the existing Markdown spelling.
+    }
+  };
+}
 
 export function sourceDraftLinkPlan(
   context: SourceDraftInlineContext | undefined, selection: DirectedSelection,
-): SourceDraftLinkPlan | undefined {
+): ((attrs: LinkAttrs) => { raw: string; caret: number } | undefined) | undefined {
   if (!context) return;
   const { raw, doc, ledger } = context;
   const from = Math.min(selection.anchor, selection.head);

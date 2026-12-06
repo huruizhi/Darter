@@ -2,6 +2,7 @@ import { Fragment, Node as PMNode, Slice } from 'prosemirror-model';
 import { EditorState, NodeSelection, Selection, TextSelection, Transaction } from 'prosemirror-state';
 import { nextFootnoteLabel, normalizeMarkdownLink, parse, schema, type Issue, type Range } from "./source-document";
 import { sourceDraftLinkContext, sourceDraftLinkPlan } from "./source-draft-link";
+import { destinationToken, planOwnedLinkPatches } from "./source-link-patches";
 import { clearableInlineMarks, planVisualClearInline } from "./source-draft-inline";
 import {
   buildSourceLedger,
@@ -13,7 +14,7 @@ import {
   type SourceRange,
 } from "./source-ledger";
 import { applyNativePatches, planNativeTransaction, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
-import { eolForLine, RejectedNativeEdit, topLevelBlockContentEnd, type NativePlacement } from './native-source-edit';
+import { eolForLine, mapRawOffset, RejectedNativeEdit, topLevelBlockContentEnd, type NativePlacement } from './native-source-edit';
 import { createInkoraProjectionState, type EditorStateOptions } from "./editor-session";
 import { listGapProjection, sameListContent } from "./list-gap-projection";
 import { isWellFormed } from "./source-replacement";
@@ -389,24 +390,6 @@ function isStandaloneMathFence(raw: string, start: number): boolean {
     (start + 2 === raw.length || raw[start + 2] === '\n' || raw.slice(start + 2, start + 4) === '\r\n');
 }
 
-function mapRawOffset(offset: number, patches: readonly NativePatch[], side: -1 | 1): number {
-  let delta = 0;
-  for (const patch of [...patches].sort((a, b) => a.from - b.from || a.to - b.to)) {
-    if (offset < patch.from) break;
-    const mappedFrom = patch.from + delta;
-    if (patch.from === patch.to) {
-      if (offset === patch.from) return mappedFrom + (side < 0 ? 0 : patch.insert.length);
-      delta += patch.insert.length;
-      continue;
-    }
-    if (offset === patch.from) return mappedFrom;
-    if (offset === patch.to) return mappedFrom + patch.insert.length;
-    if (offset < patch.to) return mappedFrom + (side < 0 ? 0 : patch.insert.length);
-    delta += patch.insert.length - (patch.to - patch.from);
-  }
-  return offset + delta;
-}
-
 function normalizeProjectionText(text: string): string {
   // A single ordinary space immediately before a logical line end is a legal
   // source byte but is absent from CommonMark semantics. Two spaces are not
@@ -678,123 +661,6 @@ function cloneLinkOwner(owner: SourceLinkOwner): SourceLinkOwner {
 
 function sameLinkOwner(left: SourceLinkOwner, right: SourceLinkOwner): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function escapedTitle(value: string, delimiter: string): string {
-  const escapedBackslashes = value.replace(/\\/g, '\\\\');
-  return escapedBackslashes.replace(new RegExp(`\\${delimiter}`, 'g'), `\\${delimiter}`);
-}
-
-function titleToken(value: string, current?: string): string {
-  const open = current?.[0];
-  const close = current?.at(-1);
-  if ((open === '"' && close === '"') || (open === "'" && close === "'") ||
-      (open === '(' && close === ')')) {
-    return `${open}${escapedTitle(value, close)}${close}`;
-  }
-  return `"${escapedTitle(value, '"')}"`;
-}
-
-function destinationToken(raw: string, range: SourceRange, href: string): string {
-  const current = raw.slice(range.from, range.to);
-  return current.startsWith('<') && current.endsWith('>') ? `<${href}>` : href;
-}
-
-function linkTail(href: string, title: string | null): string {
-  return `](${href}${title === null ? '' : ` ${titleToken(title)}`})`;
-}
-
-function planOwnedLinkPatches(
-  raw: string,
-  owner: SourceLinkOwner,
-  attrs: { href: string; title: string | null } | null,
-): NativePatch[] {
-  if (!attrs) {
-    if (owner.kind === 'autolink' && raw[owner.source.from] !== '<') {
-      return [{ from: owner.source.from, to: owner.source.to,
-        insert: escapeEditableText(raw.slice(owner.labelMarkupSource.from, owner.labelMarkupSource.to)) }];
-    }
-    return [
-      { from: owner.source.from, to: owner.labelMarkupSource.from, insert: '' },
-      { from: owner.labelMarkupSource.to, to: owner.source.to, insert: '' },
-    ];
-  }
-  if (attrs.href === owner.href && attrs.title === owner.title) return [];
-  if (owner.kind === 'autolink') {
-    const label = raw.slice(owner.labelMarkupSource.from, owner.labelMarkupSource.to);
-    return [{
-      from: owner.source.from,
-      to: owner.source.to,
-      insert: `[${label}${linkTail(attrs.href, attrs.title)}`,
-    }];
-  }
-  if (owner.kind === 'reference' &&
-      (owner.referenceUsageCount !== 1 || !owner.definition)) {
-    return [{
-      from: owner.labelMarkupSource.to,
-      to: owner.source.to,
-      insert: linkTail(attrs.href, attrs.title),
-    }];
-  }
-
-  const hrefSource = owner.kind === 'reference'
-    ? owner.definition!.hrefSource
-    : owner.hrefSource;
-  if (!hrefSource) throw Error('链接 owner 缺少 href 原文范围');
-  const patches: NativePatch[] = attrs.href === owner.href ? [] : [{
-    from: hrefSource.from,
-    to: hrefSource.to,
-    insert: destinationToken(raw, hrefSource, attrs.href),
-  }];
-  if (attrs.title === owner.title) return patches;
-  const currentTitleSource = owner.kind === 'reference'
-    ? owner.definition!.titleSource
-    : owner.titleSource;
-  const titleSeparator = owner.kind === 'reference'
-    ? owner.definition!.titleSeparatorSource
-    : owner.titleSeparatorSource;
-  if (currentTitleSource && attrs.title === null) {
-    if (owner.kind === 'reference') {
-      const opening = currentTitleSource.from - 1;
-      const closing = currentTitleSource.to + 1;
-      patches.push({
-        from: titleSeparator?.from ?? opening,
-        to: closing,
-        insert: '',
-      });
-    } else {
-      patches.push({
-        from: titleSeparator?.from ?? currentTitleSource.from,
-        to: currentTitleSource.to,
-        insert: '',
-      });
-    }
-  } else if (currentTitleSource && attrs.title !== null) {
-    if (owner.kind === 'reference') {
-      const delimiter = raw[currentTitleSource.from - 1] ?? '"';
-      patches.push({
-        from: currentTitleSource.from,
-        to: currentTitleSource.to,
-        insert: escapedTitle(attrs.title, delimiter === '(' ? ')' : delimiter),
-      });
-    } else {
-      patches.push({
-        from: currentTitleSource.from,
-        to: currentTitleSource.to,
-        insert: titleToken(attrs.title, raw.slice(currentTitleSource.from, currentTitleSource.to)),
-      });
-    }
-  } else if (attrs.title !== null) {
-    const destinationEnd = owner.kind === 'reference'
-      ? owner.definition!.destinationSource?.to ?? hrefSource.to
-      : hrefSource.to;
-    patches.push({
-      from: destinationEnd,
-      to: destinationEnd,
-      insert: ` ${titleToken(attrs.title)}`,
-    });
-  }
-  return patches;
 }
 
 function sameSnapshot(a: Snapshot, b: Snapshot): boolean {

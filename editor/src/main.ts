@@ -82,6 +82,7 @@ declare global {
         darterHeadingStep?: { postMessage(requestID: string): Promise<boolean> };
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
+        darterContextMenu?: { postMessage(serialized: string): void };
       };
     };
 }
@@ -725,6 +726,50 @@ function editorCommandState(verification?: CommandVerification) {
   return { commands: { availableCommands, readingWidth, viewMode, sidebar }, sourceSelection, taskListActive,
     sourceHeadingLevel: sourceFormat?.headingLevel };
 }
+
+let contextPress: HTMLElement | null = null;
+document.addEventListener("mousedown", event => {
+  const { target, button, ctrlKey } = event;
+  contextPress = (button === 2 || (button === 0 && ctrlKey)) && target instanceof Element ?
+    target.closest<HTMLElement>(".editor-host #editor") : null;
+}, { capture: true });
+document.addEventListener("selectstart", event => {
+  // WebKit can select a whole contextual word before dispatching contextmenu.
+  // The editor chooses the caret, while the contextmenu default still opens AppKit.
+  if (event.target instanceof Node && contextPress?.contains(event.target)) event.preventDefault();
+}, { capture: true });
+document.addEventListener("mouseup", () => { contextPress = null; }, { capture: true });
+
+document.addEventListener("contextmenu", event => {
+  contextPress = null;
+  const handler = window.webkit?.messageHandlers?.darterContextMenu;
+  const target = event.target;
+  const current = runtime;
+  const details = target instanceof Element && current && activeDocumentID && activeRevision !== undefined &&
+    acceptedLoadRequestID ? current.contextMenu?.(event, target, editorCommandsBlocked(current)) : undefined;
+  if (!details || !current || auxiliaryFocus(current)) {
+    handler?.postMessage("null");
+    // The sidebar owns file-tree menus. The native editor rejects any default
+    // WebKit menu if the sidebar leaves this event unhandled.
+    if (!(target instanceof Element && target.closest(".sidebar-panel, .analysis-panel"))) event.preventDefault();
+    return;
+  }
+  if (!handler) return;
+  const { composing } = details;
+  const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState(composing ? undefined : {
+    verifyFormats: true, verifySourceLink: true, verifySourceCodeBlock: true,
+  });
+  const liveSelection = current.queryDirectedSelection?.() ?? current.directedSelection;
+  const selection = composing && liveSelection.selectionAnchor === undefined ? current.directedSelection : liveSelection;
+  const sourceDraftBinding = sourceSelection && "sourceDraftBinding" in sourceSelection ? sourceSelection.sourceDraftBinding : undefined;
+  const tableCommandBinding = commands.availableCommands.some(requiresTableAuthorization) ? visualTableBinding() : undefined;
+  handler.postMessage(JSON.stringify({
+    ...details, ...selection, documentID: activeDocumentID, revision: activeRevision, loadRequestID: acceptedLoadRequestID,
+    viewMode: commands.viewMode, sourceDraftBinding, tableCommandBinding, headingLevel: sourceHeadingLevel ?? details.headingLevel,
+    availableCommands: composing ? [] : commands.availableCommands, taskListActive: taskListActive ?? details.taskListActive, composing,
+    x: event.clientX, y: event.clientY,
+  }));
+}, { capture: true });
 
 type SourceDraftInsertion = "insertLink" | "insertHorizontalRule" | "insertCodeBlock" | "insertTable" |
   "insertInlineMath" | "insertMathBlock" | "insertMermaid" | "insertFootnote";
@@ -1481,10 +1526,10 @@ window.darter = {
                   if (owner) openLinkEditor(owner, binding.attrs,
                     attrs => owner.applyLinkEdit(binding, attrs, !!clipboard), clipboard?.requestID, clipboard);
                 },
-                onSourceLinkRequest: (confirm, clipboard) => {
+                onSourceLinkRequest: (confirm, clipboard, attrs) => {
                   const owner = runtime;
                   if (owner && acceptedLoadRequestID) {
-                    openLinkEditor(owner, null, attrs => attrs ? confirm(attrs) :
+                    openLinkEditor(owner, attrs ?? null, attrs => attrs ? confirm(attrs) :
                       { ok: false, message: "缺少链接地址" }, clipboard?.requestID ?? acceptedLoadRequestID, clipboard);
                   }
                 },
@@ -1632,7 +1677,8 @@ window.darter = {
               if (command.command === "insertLink") return runtime?.requestSourceLink?.() ?? false;
               return runtime?.applySourceDraftInsertion?.(command.command) ?? false;
             }
-            if (commandBindsSelection(command.command) && (
+            if ((commandBindsSelection(command.command) ||
+                (command.command === "blockSource" && command.selectionAnchor !== undefined)) && (
               command.selectionAnchor !== runtime?.directedSelection.selectionAnchor ||
               command.selectionHead !== runtime?.directedSelection.selectionHead
             )) return false;
