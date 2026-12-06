@@ -1,6 +1,7 @@
 import { SidebarChrome, SidebarLayout } from "./sidebar-chrome";
 import type { DocumentAnalysis } from "./document-analysis";
-import { SidebarLibrary, type SidebarCatalog, type SidebarLibraryAction, type SidebarSearchResult } from "./sidebar-library";
+import { SidebarLibrary, type SidebarSearchResult } from "./sidebar-library";
+import type { SidebarAction, SidebarFolderCatalog } from "./sidebar-connection";
 import type {
   HeadingNavigationResult,
   HeadingNavigationTarget,
@@ -32,6 +33,9 @@ export class DocumentAnalysisPanel {
   private readonly searchToggle: HTMLButtonElement;
   private readonly outlineQuery: HTMLInputElement;
   private readonly library: SidebarLibrary;
+  private readonly folderList: HTMLElement;
+  private readonly folderListObserver: MutationObserver;
+  private folderCatalog?: SidebarFolderCatalog;
   private view: SidebarView = "outline";
   private outlineComposing = false;
   private outlineFilter = "";
@@ -57,7 +61,7 @@ export class DocumentAnalysisPanel {
     ) => HeadingNavigationResult = () => ({ ok: false, message: "导航尚未连接" }),
     private readonly canToggle: () => boolean = () => true,
     toolbarParent?: HTMLElement,
-    onLibraryAction: (action: SidebarLibraryAction) => void = () => {
+    onLibraryAction: (action: SidebarAction) => void = () => {
       this.library.showError("请在Darter应用中打开侧栏文件夹。");
     },
     private readonly onViewChange: () => void = () => {},
@@ -154,6 +158,31 @@ export class DocumentAnalysisPanel {
     this.outlineBody.className = "sidebar-outline-content";
     this.library = new SidebarLibrary(onLibraryAction, canToggle, () => this.updateHeader());
     this.body.append(this.outlineBody, this.library.element);
+    this.folderList = this.library.element.querySelector<HTMLElement>(".sidebar-file-list")!;
+    // The library owns file cards and search results. Group only its browsing rows.
+    this.folderListObserver = new parent.ownerDocument.defaultView!.MutationObserver(() => this.groupFolderRows());
+    this.folderListObserver.observe(this.folderList, { childList: true });
+    this.body.addEventListener("pointerdown", event => {
+      const contextClick = event.button === 2 || event.button === 0 && event.ctrlKey;
+      const target = event.target as Element | null;
+      if (contextClick && this.view === "files" && this.library.isInputComposing && !target?.closest("input")) {
+        event.preventDefault();
+      }
+    });
+    this.body.addEventListener("contextmenu", event => {
+      const catalog = this.folderCatalog;
+      const target = event.target as Element | null;
+      if (this.destroyed || this.view !== "files" || this.collapsed || !catalog || !target || target.closest("input")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.isInputComposing || !this.canToggle()) return;
+      const fileID = target.closest<HTMLElement>(".sidebar-file-card")?.dataset.fileId;
+      const folderRelativePath = target.closest<HTMLElement>("[data-folder-relative-path]")?.dataset.folderRelativePath;
+      const point = { type: "contextMenu" as const, catalogID: catalog.id, clientX: event.clientX, clientY: event.clientY };
+      if (fileID) onLibraryAction({ ...point, targetKind: "file", fileID });
+      else if (folderRelativePath) onLibraryAction({ ...point, targetKind: "folder", folderRelativePath });
+      else onLibraryAction({ ...point, targetKind: "root" });
+    });
 
     this.stats = document.createElement("div");
     this.stats.id = "analysis-stats-popover";
@@ -211,11 +240,47 @@ export class DocumentAnalysisPanel {
 
   get isInputComposing(): boolean { return this.outlineComposing || this.library.isInputComposing; }
   get ownsInputFocus(): boolean { return document.activeElement === this.outlineQuery || this.library.ownsInputFocus; }
-  resetWorkspace(): void { this.library.reset(); }
+  resetWorkspace(): void { this.folderCatalog = undefined; this.library.reset(); }
   setCurrentFile(fileID?: string): void { this.library.setCurrentFile(fileID); }
-  updateWorkspace(catalog: SidebarCatalog): void { this.library.update(catalog); }
+  updateWorkspace(catalog: SidebarFolderCatalog): void {
+    this.folderCatalog = catalog;
+    this.library.update(catalog);
+  }
   updateFileSearch(query: string, result: SidebarSearchResult): void { this.library.showSearch(query, result); }
   showWorkspaceError(message: string): void { this.library.showError(message); }
+
+  private groupFolderRows(): void {
+    const catalog = this.folderCatalog;
+    if (!catalog || this.library.isSearching) return;
+    const rows = Array.from(this.folderList.querySelectorAll<HTMLElement>(":scope > .sidebar-file-card"));
+    if (rows.length === 0 && catalog.files.length > 0) return;
+    const tree = document.createDocumentFragment();
+    const directories = new Map<string, HTMLElement | DocumentFragment>([["", tree]]);
+    const directory = (path: string): HTMLElement | DocumentFragment => {
+      const existing = directories.get(path);
+      if (existing) return existing;
+      const slash = path.lastIndexOf("/");
+      const parent = directory(path.slice(0, Math.max(0, slash)));
+      const group = document.createElement("section");
+      group.className = "sidebar-directory";
+      const label = document.createElement("h3");
+      label.className = "sidebar-directory-name";
+      label.dataset.folderRelativePath = path;
+      label.textContent = path.slice(slash + 1);
+      group.append(label);
+      parent.append(group);
+      directories.set(path, group);
+      return group;
+    };
+    this.folderListObserver.disconnect();
+    for (const path of catalog.folders ?? []) directory(path);
+    for (const row of rows) {
+      const slash = row.title.lastIndexOf("/");
+      directory(slash === -1 ? "" : row.title.slice(0, slash)).append(row);
+    }
+    this.folderList.replaceChildren(tree);
+    this.folderListObserver.observe(this.folderList, { childList: true });
+  }
 
   setCollapsed(collapsed: boolean): void {
     if (this.isInputComposing || this.destroyed || this.currentState !== undefined && !this.canToggle()) return;
@@ -292,6 +357,7 @@ export class DocumentAnalysisPanel {
     this.docAbort.abort();
     this.chrome?.destroy();
     this.layout.destroy();
+    this.folderListObserver.disconnect();
     this.library.destroy();
     this.root.remove();
     for (const element of this.toolbarElements) element.remove();

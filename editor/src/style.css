@@ -396,6 +396,8 @@ div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 }
 .sidebar-refresh { align-self: flex-end; }
 .sidebar-file-list { display: flex; flex-direction: column; }
+.sidebar-directory { display: flex; flex-direction: column; padding-inline-start: 8px; }
+.sidebar-directory-name { margin: 0; padding: 6px 4px; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .sidebar-file-card {
   display: flex;
   flex-direction: column;

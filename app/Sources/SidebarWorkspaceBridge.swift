@@ -17,7 +17,9 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
   }
 
   private struct Request: Decodable {
-    enum Action: String, Decodable { case ready, chooseFolder, refresh, search, open, cancelSearch }
+    enum Action: String, Decodable {
+      case ready, chooseFolder, refresh, search, open, cancelSearch, contextMenu
+    }
     let action: Action
     let requestID: String
     let documentID: String
@@ -30,12 +32,17 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     let targetOpenRequestID: String?
     let query: String?
     let options: SidebarSearchOptions?
+    let targetKind: SidebarCatalog.MenuTarget.Kind?
+    let folderRelativePath: String?
+    let clientX: Double?
+    let clientY: Double?
   }
 
   private struct CatalogReply: Encodable {
     let id: String
     let rootName: String
     let files: [SidebarFile]
+    let folders: [String]
     let incomplete: Bool
     let skippedFiles: Int
   }
@@ -81,6 +88,13 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
   private let openVerifiedFile:
     ((SidebarCatalog.OpenedFile, FolderAccess, @escaping (Error?) -> Void) -> Void)?
   private let mayOpen: (Context, @escaping (Bool) -> Void) -> Void
+  private let menuPresenter: SidebarContextMenu.MenuPresenter
+  private let promptPresenter: SidebarContextMenu.PromptPresenter
+  private let workspaceRevealer: SidebarContextMenu.WorkspaceRevealer
+  private let copyRelativePath: (String) -> Void
+  private let openDocuments: () -> [InkoraDocument]
+  private let reviewDocument: SidebarContextMenu.DocumentReviewer
+  private let trashItem: (URL) throws -> Void
   private weak var webView: WKWebView?
   private var contextID = UUID().uuidString
   private var access: FolderAccess?
@@ -90,6 +104,8 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
   private var scanID = UUID()
   private var searchID = UUID()
   private var navigationID = UUID()
+  private var autoOpenID: UUID?
+  private var menuID = UUID()
   private var activeSearchRequestID: String?
   private var activeOpenRequestID: String?
   private var searchHits: [String: SidebarSearchHit] = [:]
@@ -149,7 +165,24 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
       (SidebarCatalog.OpenedFile, FolderAccess, @escaping (Error?) -> Void) -> Void
     )? = nil,
     replySink: ((String) -> Void)? = nil,
-    didChooseFolder: @escaping (FolderAccess) -> Void = { _ in }
+    didChooseFolder: @escaping (FolderAccess) -> Void = { _ in },
+    menuPresenter: @escaping SidebarContextMenu.MenuPresenter = SidebarContextMenu.showMenu,
+    promptPresenter: @escaping SidebarContextMenu.PromptPresenter = SidebarContextMenu.showPrompt,
+    workspaceRevealer: @escaping SidebarContextMenu.WorkspaceRevealer = {
+      NSWorkspace.shared.activateFileViewerSelecting([$0])
+    },
+    copyRelativePath: @escaping (String) -> Void = { path in
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(path, forType: .string)
+    },
+    openDocuments: @escaping () -> [InkoraDocument] = {
+      NSDocumentController.shared.documents.compactMap { $0 as? InkoraDocument }
+    },
+    reviewDocument: @escaping SidebarContextMenu.DocumentReviewer = SidebarContextMenu
+      .reviewDocument,
+    trashItem: @escaping (URL) throws -> Void = {
+      try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }
   ) {
     self.replySink = replySink
     self.current = current
@@ -158,6 +191,13 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     self.mayOpen = mayOpen
     self.openFile = openFile
     self.openVerifiedFile = openVerifiedFile
+    self.menuPresenter = menuPresenter
+    self.promptPresenter = promptPresenter
+    self.workspaceRevealer = workspaceRevealer
+    self.copyRelativePath = copyRelativePath
+    self.openDocuments = openDocuments
+    self.reviewDocument = reviewDocument
+    self.trashItem = trashItem
   }
 
   deinit {
@@ -219,6 +259,7 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     scanID = UUID()
     searchID = UUID()
     navigationID = UUID()
+    menuID = UUID()
     searchHits.removeAll()
     activeSearchRequestID = nil
     activeOpenRequestID = nil
@@ -293,7 +334,8 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     case .search:
       activeSearchRequestID = request.requestID
       activeOpenRequestID = nil
-      navigationID = UUID()
+      // The refreshed tree can reissue its query while a newly created file is opening.
+      if navigationID != autoOpenID { navigationID = UUID() }
       searchTask?.cancel()
       searchID = UUID()
       searchHits.removeAll()
@@ -355,52 +397,324 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
           requestID: request.requestID, documentID: request.documentID,
           contextID: contextID, kind: "cancelled", catalogID: catalog.id,
           cancelledSearch: cancelSearch, cancelledOpen: cancelOpen))
-    case .open:
-      guard !invalidated, request.revision == binding.revision, let catalog, let access,
-        request.catalogID == catalog.id, let fileID = request.fileID
-      else {
-        reject(request, "文档或列表已变化，请重新选择。")
-        return
-      }
-      let generation = UUID()
-      navigationID = generation
+    case .open: open(request, binding: binding)
+    case .contextMenu: showContextMenu(request)
+    }
+  }
+
+  private func open(_ request: Request, binding: Context) {
+    guard !invalidated, request.revision == binding.revision, let catalog, let access,
+      request.catalogID == catalog.id, let fileID = request.fileID
+    else {
+      reject(request, "文档或列表已变化，请重新选择。")
+      return
+    }
+    let hit = request.action == .open ? request.hitID.flatMap { searchHits[$0] } : nil
+    guard request.action != .open || request.hitID == nil || hit?.fileID == fileID else {
+      navigationID = UUID()
       activeOpenRequestID = request.requestID
-      let hit = request.hitID.flatMap { searchHits[$0] }
-      guard request.hitID == nil || hit?.fileID == fileID else {
-        reject(request, "搜索结果已变化，请重新搜索。")
+      reject(request, "搜索结果已变化，请重新搜索。")
+      return
+    }
+    openValidated(request, binding: binding, access: access, requiresVerifiedFile: hit != nil) {
+      try catalog.openFile(id: fileID, catalogID: catalog.id, hit: hit)
+    }
+  }
+
+  private func openValidated(
+    _ request: Request, binding: Context, access: FolderAccess,
+    requiresVerifiedFile: Bool = false, autoOpen: Bool = false,
+    resolve: @escaping () throws -> SidebarCatalog.OpenedFile
+  ) {
+    let generation = UUID()
+    let catalogID = catalog?.id
+    navigationID = generation
+    autoOpenID = autoOpen ? generation : nil
+    activeOpenRequestID = request.requestID
+    mayOpen(binding) { [weak self] allowed in
+      guard let self else { return }
+      guard allowed, self.matches(request), self.current() == binding,
+        self.navigationID == generation, self.catalog?.id == catalogID, self.access === access
+      else {
+        if self.autoOpenID == generation { self.autoOpenID = nil }
         return
       }
-      mayOpen(binding) { [weak self] allowed in
-        guard let self, allowed, self.matches(request), self.current() == binding,
-          self.navigationID == generation, self.catalog?.id == catalog.id
-        else { return }
-        do {
-          let file = try catalog.openFile(id: fileID, catalogID: catalog.id, hit: hit)
-            .validatingNavigation { [weak self, access] in
-              guard let self, !self.invalidated, self.matches(request), self.current() == binding,
-                self.navigationID == generation, self.catalog?.id == catalog.id,
-                self.access === access
-              else { throw SidebarCatalogError.staleFile }
-            }
-          let completion: (Error?) -> Void = { [weak self] error in
-            guard let self, self.navigationID == generation, self.matches(request),
-              self.catalog?.id == catalog.id
-            else { return }
-            if let error { self.reject(request, error.localizedDescription) }
-          }
-          if let verified = self.openVerifiedFile {
-            verified(file, access, completion)
-          } else {
-            // Legacy callers can still open cards; precise navigation requires verified bytes.
-            guard hit == nil else { throw SidebarCatalogError.staleFile }
-            self.openFile(file.url, access, completion)
-          }
-        } catch { self.reject(request, error.localizedDescription) }
+      do {
+        let file = try resolve().validatingNavigation { [weak self, access] in
+          guard let self, !self.invalidated, self.matches(request), self.current() == binding,
+            self.navigationID == generation, self.catalog?.id == catalogID, self.access === access
+          else { throw SidebarCatalogError.staleFile }
+        }
+        let completion: (Error?) -> Void = { [weak self] error in
+          guard let self else { return }
+          if self.autoOpenID == generation { self.autoOpenID = nil }
+          guard self.navigationID == generation, self.matches(request),
+            self.catalog?.id == catalogID
+          else { return }
+          if let error { self.reportOpenError(request, error) }
+        }
+        if let verified = self.openVerifiedFile {
+          verified(file, access, completion)
+        } else {
+          // Legacy callers can still open cards; precise navigation requires verified bytes.
+          guard !requiresVerifiedFile else { throw SidebarCatalogError.staleFile }
+          self.openFile(file.url, access, completion)
+        }
+      } catch {
+        if self.autoOpenID == generation { self.autoOpenID = nil }
+        self.reportOpenError(request, error)
       }
     }
   }
 
-  private func scan(_ request: Request) {
+  private func reportOpenError(_ request: Request, _ error: Error) {
+    if request.action == .contextMenu {
+      if (error as? CocoaError)?.code != .userCancelled {
+        showMenuError(error.localizedDescription)
+      }
+    } else {
+      reject(request, error.localizedDescription)
+    }
+  }
+
+  private struct MenuSelection {
+    let request: Request
+    let generation: UUID
+    let access: FolderAccess
+    let catalogID: String?
+    let workspace: SidebarCatalog.AuthorizedFolder
+    let target: SidebarCatalog.MenuTarget
+  }
+
+  private func showContextMenu(_ request: Request) {
+    guard let kind = request.targetKind, let access, let identity = access.identity,
+      request.catalogID == nil || request.catalogID == catalog?.id,
+      let point = menuPoint(request)
+    else { return }
+    let workspace = SidebarCatalog.AuthorizedFolder(url: access.url, identity: identity)
+    let target: SidebarCatalog.MenuTarget
+    do {
+      switch kind {
+      case .root:
+        guard request.fileID == nil, request.folderRelativePath == nil else { return }
+        target = workspace.rootTarget
+      case .file:
+        guard !invalidated, let catalog, request.catalogID == catalog.id,
+          let fileID = request.fileID, request.folderRelativePath == nil
+        else { return }
+        target = try catalog.menuFile(fileID)
+      case .folder:
+        guard !invalidated, let catalog, request.catalogID == catalog.id,
+          let path = request.folderRelativePath, request.fileID == nil
+        else { return }
+        target = try catalog.menuFolder(path)
+      }
+      _ = try workspace.checkedURL(for: target)
+    } catch { return }
+    let generation = UUID()
+    menuID = generation
+    let selection = MenuSelection(
+      request: request, generation: generation, access: access, catalogID: catalog?.id,
+      workspace: workspace, target: target)
+    let menu = SidebarContextMenu(kind: kind) { [weak self] action in
+      self?.performMenuAction(action, selection: selection)
+    }
+    menuPresenter(menu, point, webView)
+  }
+
+  private func menuPoint(_ request: Request) -> NSPoint? {
+    guard let clientX = request.clientX, let clientY = request.clientY,
+      clientX.isFinite, clientY.isFinite, clientX >= 0, clientY >= 0
+    else { return nil }
+    guard let webView else { return NSPoint(x: clientX, y: clientY) }
+    let bounds = webView.bounds
+    let x = clientX * webView.pageZoom
+    let y = clientY * webView.pageZoom
+    guard x <= bounds.width, y <= bounds.height else { return nil }
+    return NSPoint(x: bounds.minX + x, y: webView.isFlipped ? bounds.minY + y : bounds.maxY - y)
+  }
+
+  private func isCurrent(_ selection: MenuSelection) -> Bool {
+    matches(selection.request) && menuID == selection.generation && access === selection.access
+      && catalog?.id == selection.catalogID && (!invalidated || selection.catalogID == nil)
+  }
+
+  private func performMenuAction(_ action: SidebarContextMenu.Action, selection: MenuSelection) {
+    guard isCurrent(selection) else { return }
+    do {
+      let url = try selection.workspace.checkedURL(for: selection.target)
+      switch action {
+      case .open:
+        if let binding = current() { open(selection.request, binding: binding) }
+      case .copyPath:
+        copyRelativePath(selection.target.relativePath)
+      case .reveal:
+        workspaceRevealer(url)
+      case .newMarkdown, .newFolder, .rename:
+        let isRename = action == .rename
+        if isRename && hasEditedDocument(in: selection.target, at: url) { return }
+        promptPresenter(
+          .name(action: action, initial: isRename ? selection.target.name : ""), webView?.window
+        ) { [weak self] answer in
+          guard let self, self.isCurrent(selection), case .name(let input) = answer else { return }
+          if isRename {
+            self.changeOnDisk(.rename(input), selection: selection)
+          } else {
+            self.createItem(input, markdown: action == .newMarkdown, selection: selection)
+          }
+        }
+      case .trash:
+        guard !hasEditedDocument(in: selection.target, at: url) else { return }
+        promptPresenter(.confirmTrash(name: selection.target.name), webView?.window) {
+          [weak self] answer in
+          guard let self, self.isCurrent(selection), case .confirmed = answer else { return }
+          self.changeOnDisk(.trash, selection: selection)
+        }
+      }
+    } catch { showMenuError(error.localizedDescription) }
+  }
+
+  private func createItem(_ name: String, markdown: Bool, selection: MenuSelection) {
+    do {
+      let created = try selection.workspace.create(name, markdown: markdown, at: selection.target)
+      scan(selection.request) { [weak self] in
+        guard let self, let created, let binding = self.current() else { return }
+        self.openValidated(
+          selection.request, binding: binding, access: selection.access, autoOpen: true
+        ) {
+          try selection.workspace.openCreatedMarkdown(created)
+        }
+      }
+    } catch { showMenuError(error.localizedDescription) }
+  }
+
+  private enum DiskChange {
+    case rename(String)
+    case trash
+  }
+
+  private struct DocumentMatch: Equatable {
+    let document: InkoraDocument
+    let originalURL: URL
+    let suffix: [String]
+    let revision: Int
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.document === rhs.document && lhs.originalURL == rhs.originalURL
+        && lhs.suffix == rhs.suffix
+        && lhs.revision == rhs.revision
+    }
+  }
+
+  private func documents(matching target: SidebarCatalog.MenuTarget, at url: URL) -> [DocumentMatch]
+  {
+    let targetPath = url.standardizedFileURL.path
+    return openDocuments().compactMap { document in
+      guard let original = document.fileURL else { return nil }
+      let file = original.resolvingSymlinksInPath().standardizedFileURL
+      if target.kind == .file {
+        guard file.path == targetPath || target.identifies(file) else { return nil }
+        return DocumentMatch(
+          document: document, originalURL: original, suffix: [], revision: document.bridgeRevision)
+      }
+      // A document may have been opened through a symlink. Protect both the URL
+      // that the document owns and the resolved location of its data.
+      guard
+        let suffix = descendantSuffix(
+          original.standardizedFileURL, target: target, path: targetPath)
+          ?? descendantSuffix(file, target: target, path: targetPath)
+      else { return nil }
+      return DocumentMatch(
+        document: document, originalURL: original, suffix: suffix, revision: document.bridgeRevision
+      )
+    }
+  }
+
+  private func descendantSuffix(_ file: URL, target: SidebarCatalog.MenuTarget, path: String)
+    -> [String]?
+  {
+    var suffix = [file.lastPathComponent]
+    var parent = file.deletingLastPathComponent()
+    while parent.pathComponents.count > 1 {
+      if parent.path == path || target.identifies(parent) { return suffix.reversed() }
+      suffix.append(parent.lastPathComponent)
+      parent.deleteLastPathComponent()
+    }
+    return nil
+  }
+
+  private static let editedDocumentMessage = "请先保存或关闭正在编辑的文档后再执行此操作。"
+
+  private func hasEditedDocument(in target: SidebarCatalog.MenuTarget, at url: URL) -> Bool {
+    guard documents(matching: target, at: url).contains(where: { $0.document.isDocumentEdited })
+    else { return false }
+    showMenuError(Self.editedDocumentMessage)
+    return true
+  }
+
+  private func changeOnDisk(_ change: DiskChange, selection: MenuSelection) {
+    do {
+      let url = try selection.workspace.checkedURL(for: selection.target)
+      let opened = documents(matching: selection.target, at: url)
+      reviewClean(opened[...]) { [weak self] allowed in
+        guard let self, self.isCurrent(selection) else { return }
+        guard allowed, self.documents(matching: selection.target, at: url) == opened,
+          opened.allSatisfy({ !$0.document.isDocumentEdited })
+        else {
+          self.showMenuError(Self.editedDocumentMessage)
+          return
+        }
+        do {
+          switch change {
+          case .rename(let input):
+            let renamed = try selection.workspace.rename(selection.target, to: input)
+            for match in opened {
+              // An independent hard link still names the original inode after this move.
+              if selection.target.kind != .file || !selection.target.identifies(match.originalURL) {
+                match.document.fileURL = match.suffix.reduce(renamed) {
+                  $0.appendingPathComponent($1)
+                }
+              }
+              match.document.refreshFileState()
+              for controller in match.document.windowControllers {
+                controller.synchronizeWindowTitleWithDocumentName()
+              }
+            }
+          case .trash:
+            try selection.workspace.trash(selection.target, using: self.trashItem)
+            for match in opened { match.document.close() }
+          }
+          self.scan(selection.request)
+        } catch { self.showMenuError(error.localizedDescription) }
+      }
+    } catch { showMenuError(error.localizedDescription) }
+  }
+
+  private func reviewClean(
+    _ documents: ArraySlice<DocumentMatch>, completion: @escaping (Bool) -> Void
+  ) {
+    guard let match = documents.first else {
+      completion(true)
+      return
+    }
+    guard !match.document.isDocumentEdited else {
+      completion(false)
+      return
+    }
+    reviewDocument(match.document) { [weak self] allowed in
+      guard let self, allowed else {
+        completion(false)
+        return
+      }
+      self.reviewClean(documents.dropFirst(), completion: completion)
+    }
+  }
+
+  private func showMenuError(_ message: String) {
+    promptPresenter(.error(message), webView?.window) { _ in }
+  }
+
+  private func scan(_ request: Request, didScan: (() -> Void)? = nil) {
     guard let access, access.identity != nil else {
       reject(request, "请先打开一个文件夹。")
       return
@@ -436,6 +750,7 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
         self.startWatching()
       case .failure(let error): self.reject(request, error.localizedDescription)
       }
+      didScan?()
     }
   }
 
@@ -505,10 +820,12 @@ final class SidebarWorkspaceBridge: NSObject, WKScriptMessageHandler {
     send(
       Reply(
         requestID: request.requestID, documentID: request.documentID,
-        contextID: contextID, kind: "catalog",
+        contextID: contextID, kind: request.action == .contextMenu ? "workspaceChanged" : "catalog",
         catalog: CatalogReply(
           id: catalog.id, rootName: catalog.root.lastPathComponent, files: files,
-          incomplete: catalog.incomplete, skippedFiles: catalog.skippedFiles)))
+          folders: catalog.folders,
+          incomplete: catalog.incomplete, skippedFiles: catalog.skippedFiles),
+        catalogID: request.action == .contextMenu ? request.catalogID : nil))
   }
 
   private func reject(_ request: Request, _ message: String) {
