@@ -10855,6 +10855,42 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testParagraphTaskShortcutCreatesCheckboxAndExactSnapshot() async throws {
+    for (keys, checked) in [("[ ] sd", false), ("[x] sd", true)] {
+      let (document, controller, web) = try await loadedEditor(initialText: "")
+      defer { _ = document }
+      let literal = try XCTUnwrap(String(data: JSONEncoder().encode(keys), encoding: .utf8))
+      _ = try await web.evaluateJavaScript("document.querySelector('#editor').focus()")
+      // Each keydown runs the real auto-pair handler. WebKit inserts the
+      // uncanceled keys and gives ProseMirror its normal text input events.
+      _ = try await web.callAsyncJavaScript(
+        """
+        const editor = document.querySelector('#editor');
+        for (const key of \(literal)) {
+          const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+          if (editor.dispatchEvent(event)) document.execCommand('insertText', false, key);
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        """,
+        arguments: [:], in: nil, contentWorld: .page
+      )
+      let result = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const box = document.querySelector('#editor .inkora-task-checkbox');
+          const label = document.querySelector('#editor .inkora-task-content p');
+          return box && label ? { checked: box.checked, text: label.textContent } : null;
+        })()
+        """)
+      let task = try XCTUnwrap(result as? [String: Any], keys)
+      XCTAssertEqual(task["checked"] as? Bool, checked)
+      XCTAssertEqual(task["text"] as? String, "sd")
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.text, "- " + keys)
+    }
+  }
+
+  @MainActor
   func testTaskCheckboxGeometryInVisualEditorAndSplitPreview() async throws {
     let raw = """
       - 普通项

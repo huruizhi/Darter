@@ -16,6 +16,8 @@ Tab 与 Shift-Tab 只移动 cell 选区，不产生 dirty/history；末数据格
 
 任务 label 是普通可编辑 inline 投影，保留 marks 与链接。任务末尾 Enter 通过现有列表 keymap 创建相同列表样式的未完成任务；空任务 Enter 退出列表并移除假 checkbox。任务 marker 是非可见语法，不计入内容字符和写作单元统计。
 
+在可视编辑器的段落行首输入 `[ ]`、`[]`、`[x]` 或 `[X]`，再按空格，即可创建 `-` 任务项。在已有列表项首段使用同一快捷输入时，保留原有的列表标记。转换后可以立即按 Backspace 或 ⌘Z 撤销。磁盘上已有的普通段落（如 `[ ] 正文`）打开后仍是原样。
+
 ## 会话、安全与验证边界
 
 表格和任务复用统一 composition、revision、history、snapshot、markSaved、源码草稿与过期事务拒绝路径。composition 期间 Tab、Enter、工具栏与 checkbox 不提交结构事务，也不阻止输入法候选键。源码显式提交后重新派生表格/任务节点；可视/源码 no-op 不改原文、选区历史或保存点。
