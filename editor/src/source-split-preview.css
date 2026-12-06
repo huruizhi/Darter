@@ -22,6 +22,18 @@
   line-height: 1.65;
 }
 
+.source-split-preview :is(ul, ol) {
+  padding-left: 1.7em;
+}
+
+.source-split-preview li[data-task-state] p {
+  margin: .15em 0;
+}
+
+.source-split-preview li[data-task-state] > .inkora-task-content > :is(ul, ol) {
+  margin: .25em 0;
+}
+
 .source-split-preview pre {
   overflow: auto;
   white-space: pre;

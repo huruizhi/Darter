@@ -70,8 +70,7 @@ div#editor {
   font: inherit;
   font-size: 11px;
 }
-.inkora-table-toolbar button:focus-visible,
-.inkora-task-checkbox:focus-visible {
+.inkora-table-toolbar button:focus-visible {
   outline: 2px solid AccentColor;
   outline-offset: 1px;
 }
@@ -87,15 +86,69 @@ div#editor {
   vertical-align: top;
 }
 li[data-task-state] {
+  --task-checkbox-size: 15px;
+  --task-checkbox-gap: 8px;
   list-style: none;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  column-gap: 7px;
+  column-gap: var(--task-checkbox-gap);
 }
-.inkora-task-checkbox { margin-top: 0.45em; }
-.inkora-task-content > :first-child { margin-top: 0; }
-.inkora-task-content > :last-child { margin-bottom: 0; }
+:is(ul, ol) > li[data-task-state] {
+  margin-left: calc(0px - var(--task-checkbox-size) - var(--task-checkbox-gap));
+}
+.inkora-task-checkbox {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  width: var(--task-checkbox-size);
+  height: var(--task-checkbox-size);
+  min-width: var(--task-checkbox-size);
+  min-height: var(--task-checkbox-size);
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  margin-top: calc((1lh - var(--task-checkbox-size)) / 2);
+  border: 1.5px solid color-mix(in srgb, CanvasText 36%, Canvas);
+  border-radius: 4px;
+  background: Canvas;
+  cursor: pointer;
+}
+.inkora-task-checkbox:hover:not(:checked, :disabled) {
+  border-color: color-mix(in srgb, CanvasText 52%, Canvas);
+}
+.inkora-task-checkbox:checked {
+  background: AccentColor;
+  border-color: AccentColor;
+}
+.inkora-task-checkbox:checked::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 4px;
+  height: 7px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.inkora-task-checkbox:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: 2px;
+}
+.inkora-task-checkbox:disabled {
+  opacity: 1;
+  cursor: default;
+}
+:is(div#editor, .source-split-preview) li[data-task-state] > .inkora-task-content > :first-child {
+  margin-top: 0;
+}
+:is(div#editor, .source-split-preview) li[data-task-state] > .inkora-task-content > :last-child {
+  margin-bottom: 0;
+}
 div#editor { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 
 .image-node {
