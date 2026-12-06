@@ -515,6 +515,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   var canPresentDocument: Bool { lifecycle == .ready && acceptedLoadRequestID != nil }
 
+  func matchesContextMenuLoad(_ snapshot: EditorContextMenuSnapshot) -> Bool {
+    lifecycle == .ready && acceptedLoadRequestID == snapshot.loadRequestID
+      && pendingLoadRequestID == snapshot.loadRequestID
+      && revisionTracker.documentID == snapshot.documentID
+      && revisionTracker.latestRevision == snapshot.revision
+  }
+
   func updateDocumentEditingAllowed(_ allowed: Bool, invalidatingTableCommands: Bool = false) {
     if blockMathEditingAllowed != allowed {
       documentEditingPermissionGeneration += 1
@@ -616,7 +623,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     isCurrent: @escaping () -> Bool,
     completion: @escaping (Error?) -> Void = { _ in }
   ) {
-    guard command.bindsSelection, let anchor = state.selectionAnchor, let head = state.selectionHead
+    guard command.bindsSelection || command == .blockSource,
+      let anchor = state.selectionAnchor, let head = state.selectionHead
     else {
       completion(EditorBridgeError.invalidMessage)
       return

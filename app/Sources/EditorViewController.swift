@@ -215,10 +215,24 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     configuration.userContentController.add(sidebarBridge, name: "darterSidebar")
 
     let webView = InkoraWebView(frame: .zero, configuration: configuration)
+    let contextMenu = EditorContextMenu(
+      currentEpoch: { [weak self] snapshot in
+        guard let self, self.ownsEditorCommandFocus,
+          self.bridge?.matchesContextMenuLoad(snapshot) == true
+        else { return nil }
+        return self.documentEpoch
+      },
+      canWrite: { [weak self] in self?.document?.canEditOriginalNow() == true },
+      pasteboard: clipboardPasteboard,
+      performCommand: { [weak self] command, snapshot, isCurrent in
+        self?.performEditorCommand(command, contextMenuOrigin: snapshot, isCurrent: isCurrent)
+      })
+    configuration.userContentController.add(contextMenu, name: "darterContextMenu")
+    webView.editorContextMenu = contextMenu
     webView.imageFileHandler = { [weak self] url in self?.beginImageImport(fileURL: url) }
     webView.bitmapPNGHandler = { [weak self] data in self?.beginPastedImageImport(data) }
     webView.sourceShortcut = { [weak self] command in
-      guard let self, self.isSourceShortcutCommand(command, at: self.editorState),
+      guard let self, self.isSourceShortcutCommand(command, in: self.editorState?.viewMode),
         self.editorState?.sourceShortcutBinding != nil, self.hasWritableDocument,
         self.ownsEditorCommandFocus,
         !(command.isSourceInlineFormat || command.isSourceBlockFormat)
@@ -557,7 +571,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     {
       return false
     }
-    let sourceShortcut = isSourceShortcutCommand(command, at: editorState)
+    let sourceShortcut = isSourceShortcutCommand(command, in: editorState.viewMode)
     if command == .removeLink, !hasWritableDocument {
       return false
     }
@@ -597,11 +611,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   private func isSourceShortcutCommand(
-    _ command: BridgeEditorCommand, at state: BridgeEditorState?
+    _ command: BridgeEditorCommand, in viewMode: BridgeEditorViewMode?
   ) -> Bool {
     (command.isSourceInlineFormat || command.isSourceBlockFormat || command == .insertLink
       || command == .insertClipboardLink || command == .insertCodeBlock || command == .insertTable)
-      && (state?.viewMode == .source || state?.viewMode == .split)
+      && (viewMode == .source || viewMode == .split)
   }
 
   private var ownsEditorCommandFocus: Bool {
@@ -695,7 +709,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   }
 
   func performEditorCommand(
-    _ command: BridgeEditorCommand, sourceShortcut: Bool = false, isCurrent: (() -> Bool)? = nil
+    _ command: BridgeEditorCommand, sourceShortcut: Bool = false,
+    contextMenuOrigin: EditorContextMenuSnapshot? = nil, isCurrent: (() -> Bool)? = nil
   ) {
     guard isCurrent?() != false else { return }
     if command == .insertClipboardImage {
@@ -717,11 +732,12 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       return
     }
     let insertsInlineMath = command == .insertInlineMath
+    let originMode = contextMenuOrigin?.viewMode ?? editorState?.viewMode
     let sourceDraftCommand =
-      isSourceShortcutCommand(command, at: editorState)
+      isSourceShortcutCommand(command, in: originMode)
       || ((insertsInlineMath || command == .insertMathBlock || command == .insertMermaid
         || command == .insertFootnote)
-        && editorState?.sourceDraftBinding != nil)
+        && (contextMenuOrigin?.sourceDraftBinding ?? editorState?.sourceDraftBinding) != nil)
     let clipboardLink = command == .insertClipboardLink
     let removesLink = command == .removeLink
     let clearsInline = command == .formatClearInline
@@ -750,10 +766,14 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       || (sourceDraftCommand && !sourceShortcut) || clipboardLink
       || ((removesLink || clearsInline) && !sourceShortcut) || visualBoundFormat
     if command.isVisualFormat || bindsMenuOrigin || insertsTable, !ownsEditorCommandFocus { return }
-    let menuOrigin = bindsMenuOrigin ? editorState : nil
+    let menuOrigin = bindsMenuOrigin && contextMenuOrigin == nil ? editorState : nil
     let menuWindow = webView?.window
     let hadMenuWindow = menuWindow != nil
-    if bindsMenuOrigin {
+    if let contextMenuOrigin {
+      guard ownsEditorCommandFocus, contextMenuOrigin.availableCommands.contains(command) else {
+        return
+      }
+    } else if bindsMenuOrigin {
       guard
         visualBoundFormat
           ? menuOrigin?.viewMode == .visual && document?.canEditOriginalNow() == true
@@ -765,7 +785,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     // before opening a panel or sending an action; Web repeats the live guards.
     let epoch = documentEpoch
     bridge?.requestState(
-      verifyFormats: visualBoundFormat || clearsInline || sourceBlockFormat
+      verifyFormats: (contextMenuOrigin != nil && command.isVisualFormat)
+        || visualBoundFormat || clearsInline || sourceBlockFormat
         || (sourceInline && !removesLink),
       verifyTables: command.isTableOperation, verifyInlineMath: insertsInlineMath,
       verifyMathBlock: command == .insertMathBlock,
@@ -778,8 +799,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       guard let self, self.documentEpoch == epoch,
         isCurrent?() != false,
         case .success(let state) = result,
+        contextMenuOrigin?.matches(state) != false,
         command.isVisualFormat && !visualBoundFormat && !clearsInline && !sourceBlockFormat
-          && !sourceInline
+          && !sourceInline && contextMenuOrigin == nil
           ? self.ownsEditorCommandFocus && state.documentID == self.document?.bridgeDocumentID
           : state.availableCommands?.contains(command) == true
             && self.canPerformEditorCommand(command)
@@ -817,10 +839,17 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
         }
         if visualBoundFormat, state.viewMode != .visual { return }
       }
+      if command.requiresTableAuthorization, let contextMenuOrigin,
+        state.tableCommandBinding != contextMenuOrigin.tableCommandBinding
+      {
+        return
+      }
       if command == .insertLink || clipboardLink || command == .insertCodeBlock
         || command == .insertTable || command.isSourceInlineFormat || command.isSourceBlockFormat
       {
-        guard sourceDraftCommand == self.isSourceShortcutCommand(command, at: state) else { return }
+        guard sourceDraftCommand == self.isSourceShortcutCommand(command, in: state.viewMode) else {
+          return
+        }
       }
       if let origin = shortcutOrigin {
         guard state.documentID == origin.documentID, state.revision == origin.revision,
@@ -829,7 +858,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       }
       if command == .insertImage {
         self.chooseImage(nil)
-      } else if command.bindsSelection {
+      } else if command.bindsSelection || (command == .blockSource && contextMenuOrigin != nil) {
         if sourceDraftCommand {
           guard state.sourceDraftBinding != nil else { return }
         }
@@ -2142,6 +2171,7 @@ enum InkoraPastePayload {
 @MainActor
 final class InkoraWebView: WKWebView {
   let titlebarDragSurface = WindowTitlebarDragSurface(frame: .zero)
+  var editorContextMenu: EditorContextMenu?
   var imageFileHandler: ((URL) -> Void)?
   var bitmapPNGHandler: ((Data) -> Void)?
   var sourceShortcut: ((BridgeEditorCommand) -> Bool)?
@@ -2163,6 +2193,15 @@ final class InkoraWebView: WKWebView {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+    super.willOpenMenu(menu, with: event)
+    if let editorContextMenu {
+      editorContextMenu.populate(menu, event: event, in: self)
+    } else {
+      menu.removeAllItems()
+    }
+  }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     if let dragSurface = titlebarDragSurface.hitTest(convert(point, from: superview)) {

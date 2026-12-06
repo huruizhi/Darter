@@ -48,6 +48,24 @@ export function applyNativePatches(source: string, patches: readonly NativePatch
   return candidate;
 }
 
+export function mapRawOffset(offset: number, patches: readonly NativePatch[], side: -1 | 1): number {
+  let delta = 0;
+  for (const patch of [...patches].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    if (offset < patch.from) break;
+    const mappedFrom = patch.from + delta;
+    if (patch.from === patch.to) {
+      if (offset === patch.from) return mappedFrom + (side < 0 ? 0 : patch.insert.length);
+      delta += patch.insert.length;
+      continue;
+    }
+    if (offset === patch.from) return mappedFrom;
+    if (offset === patch.to) return mappedFrom + patch.insert.length;
+    if (offset < patch.to) return mappedFrom + (side < 0 ? 0 : patch.insert.length);
+    delta += patch.insert.length - (patch.to - patch.from);
+  }
+  return offset + delta;
+}
+
 export function eolForLine(
   source: string,
   offset: number,

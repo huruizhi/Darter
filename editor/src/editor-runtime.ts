@@ -32,6 +32,8 @@ import type { ManagedImageInsertion, ManagedImageRewrite, RawSelection } from ".
 import type { CanonicalImageOwnership } from "./source-authority";
 import { normalizeMarkdownLink, parse as parseCanonicalSource } from "./source-document";
 import { revealTextareaOffset } from "./textarea-visibility";
+import { prepareSourceContextSelection, prepareVisualContextSelection, sourceContextDetails,
+  visualContextDetails, type ContextMenuDetails } from "./context-menu";
 import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
@@ -43,7 +45,7 @@ import { planDraftHorizontalRule } from "./horizontal-rule-source";
 import { planDraftCodeBlock, planDraftMathBlock, planDraftMermaid, planDraftTable } from "./source-draft-block";
 import { planDraftFootnote } from "./source-draft-footnote";
 import { planDraftInlineMath, type InlineMathTarget } from "./inline-math-source";
-import { sourceDraftLinkPlan, type SourceDraftLinkPlan } from "./source-draft-link";
+import { sourceDraftExistingLinkPlan, sourceDraftLinkPlan, sourceLinkAtSelection, type SourceDraftLinkPlan } from "./source-draft-link";
 import { clearableInlineMarks, planSourceDraftInline, sourceDraftInlineContext, type SourceDraftInlineCommand, type SourceDraftInlinePlan } from "./source-draft-inline";
 import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
@@ -153,7 +155,7 @@ export interface EditorRuntimeOptions {
   readonly allowsInlineEditing?: () => boolean;
   readonly onImageAccessRequest?: (href: string) => void;
   readonly onLinkRequest?: (binding: LinkEditBinding, clipboard?: ClipboardLinkPrefill) => void;
-  readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation, clipboard?: ClipboardLinkPrefill) => void;
+  readonly onSourceLinkRequest?: (confirm: SourceLinkConfirmation, clipboard?: ClipboardLinkPrefill, attrs?: LinkAttrs) => void;
   readonly searchIdentity?: {
     readonly documentID: string;
     readonly epoch: number;
@@ -176,6 +178,7 @@ export interface EditorRuntime {
   analyzeDocument(revision: number, raw?: string): DocumentAnalysis;
   readonly status: EditorRuntimeStatus;
   readonly directedSelection: { selectionAnchor: number; selectionHead: number };
+  contextMenu?(event: MouseEvent, target: Element, composing: boolean): (ContextMenuDetails & { composing: boolean }) | undefined;
   queryDirectedSelection?(): { selectionAnchor: number | undefined; selectionHead: number | undefined };
   readonly mode: EditorMode;
   readonly sourceNavigation: boolean;
@@ -535,8 +538,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const target = this.sourceDraftTarget();
     if (!target) return;
     if (!sameDraftTarget(this.sourceLinkProof?.target, target)) {
-      const plan = sourceDraftLinkPlan(this.inlineContextFor(target.raw), target.selection);
-      this.sourceLinkProof = { target, plan: plan?.({ href: "./link" }) ? plan : undefined };
+      const context = this.inlineContextFor(target.raw);
+      const existing = sourceLinkAtSelection(context, target.selection);
+      const plan = context && existing ? sourceDraftExistingLinkPlan(context, target.selection, existing) :
+        sourceDraftLinkPlan(context, target.selection);
+      this.sourceLinkProof = { target, plan: plan?.({ href: "./link", title: existing?.title }) ? plan : undefined };
     }
     return this.sourceLinkProof?.plan ? target : undefined;
   }
@@ -548,6 +554,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { plan } = proof;
     const target = this.sourceDraftTarget();
     if (!target || !sameDraftTarget(proof.target, target)) return false;
+    const existing = sourceLinkAtSelection(this.inlineContextFor(target.raw), target.selection);
     this.openingSourcePanel = true;
     try {
       request(attrs => {
@@ -558,6 +565,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         try {
           normalizedLinkAttrs(attrs);
           const insertion = plan(attrs);
+          if (insertion?.raw === target.raw) return { ok: true, value: { changed: false } };
           if (insertion && this.applySourceDraftEdit(target, insertion)) {
             return { ok: true, value: { changed: true } };
           }
@@ -565,7 +573,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         } catch (error) {
           return { ok: false, message: error instanceof Error ? error.message : "链接属性无效" };
         }
-      }, clipboard);
+      }, clipboard, existing ? { href: existing.href, title: existing.title } : undefined);
     } finally {
       this.openingSourcePanel = false;
     }
@@ -632,6 +640,25 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       selectionAnchor: selection.ok ? selection.value.anchor : undefined,
       selectionHead: selection.ok ? selection.value.head : undefined,
     };
+  }
+
+  contextMenu(event: MouseEvent, target: Element, composing: boolean): (ContextMenuDetails & { composing: boolean }) | undefined {
+    if (this.blockSourceOpen || this.sourceTableDialogOpen || this.tableDialog) return;
+    const area = this.textArea;
+    const draft = this.session.draft;
+    if (area === target && draft) {
+      composing ||= this.sourceCompositionSettling;
+      const offset = composing ? undefined : prepareSourceContextSelection(area, event);
+      const current = this.readSourceTextareaSelection(draft.raw, area);
+      const offsetInRaw = offset === undefined ? undefined : readRawSelection(draft.raw, area.value, offset, offset, "none");
+      return { ...sourceContextDetails(this.inlineContextFor(draft.raw), current.ok ? current.value : draft.selection,
+        offsetInRaw?.ok ? offsetInRaw.value : undefined), composing };
+    }
+    const view = this.view;
+    if (!view?.editable || !view.dom.contains(target) || target.closest('input, textarea, select, button, dialog, [role="toolbar"]')) return;
+    composing ||= view.composing;
+    if (!composing) prepareVisualContextSelection(view, event);
+    return { ...visualContextDetails(view, target, !composing && !!captureSourceBlock(this.session.currentRaw, view.state)), composing };
   }
 
   analyzeDocument(revision: number, raw = this.getText()): DocumentAnalysis {

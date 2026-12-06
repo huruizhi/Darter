@@ -31,6 +31,7 @@ interface SentMessage {
 interface Harness {
   dom: JSDOM;
   sent: SentMessage[];
+  contextMenus: unknown[];
   receive(message: Record<string, unknown>): void;
   stateMessages(): SentMessage[];
   lastRevision(): number;
@@ -99,9 +100,11 @@ async function bootMain(authorizeFootnote = () => Promise.resolve(true)): Promis
   Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
   Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
   const sent: SentMessage[] = [];
+  const contextMenus: unknown[] = [];
   (dom.window as unknown as { webkit: unknown }).webkit = {
     messageHandlers: {
       darter: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
+      darterContextMenu: { postMessage: (serialized: string): void => void contextMenus.push(JSON.parse(serialized)) },
       darterTableCommand: { postMessage: (): Promise<boolean> => Promise.resolve(true) },
       darterFootnoteCommand: { postMessage: authorizeFootnote },
     },
@@ -117,6 +120,7 @@ async function bootMain(authorizeFootnote = () => Promise.resolve(true)): Promis
   return {
     dom,
     sent,
+    contextMenus,
     receive,
     stateMessages,
     lastRevision: () => (stateMessages().at(-1)?.state?.revision ?? 0) as number,
@@ -2318,6 +2322,56 @@ it("源码格式命令拒绝旧权限、选区、模式及加载代次，取消�
   h.sourceCancel().click();
   h.receive({ type: "createSnapshot", requestID: "source-format-cancelled", documentID, revision: 0 });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+});
+
+it("分栏右键立即发布已验证的有向源码选区，右侧预览清除快照", async () => {
+  const h = await bootMain();
+  h.receive({ type: "loadDocument", requestID: "context-load", documentID: "context", revision: 0,
+    text: "## **正文**\r\n" });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  area.setSelectionRange(5, 7, "backward");
+  const menuEvent = () => new h.dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+  const selectStart = () => new h.dom.window.Event("selectstart", { bubbles: true, cancelable: true });
+  area.dispatchEvent(new h.dom.window.MouseEvent("mousedown", { bubbles: true, button: 2 }));
+  expect(area.dispatchEvent(selectStart())).toBe(false);
+  expect(area.dispatchEvent(menuEvent())).toBe(true);
+  expect(area.dispatchEvent(selectStart())).toBe(true);
+  expect(h.contextMenus.at(-1)).toMatchObject({ documentID: "context", revision: 0, loadRequestID: "context-load",
+    viewMode: "split", selectionAnchor: 7, selectionHead: 5, headingLevel: 2, activeInlineMarks: ["bold"],
+    sourceDraftBinding: { viewMode: "split" }, availableCommands: expect.arrayContaining(["formatBold"]) });
+
+  area.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  expect(area.dispatchEvent(menuEvent())).toBe(true);
+  expect(h.contextMenus.at(-1)).toMatchObject({ composing: true, selectionAnchor: 7, selectionHead: 5, availableCommands: [] });
+  expect(area.selectionDirection).toBe("backward");
+  const preview = h.dom.window.document.querySelector(".source-split-preview")!;
+  expect(preview.dispatchEvent(menuEvent())).toBe(false);
+  expect(h.contextMenus.at(-1)).toBeNull();
+});
+
+it("从源码右键上下文编辑已有行内链接，原地保留标签、标题与相邻字节", async () => {
+  const h = await bootMain();
+  const documentID = "source-context-link";
+  const raw = '前 [**标签**](<./old> \'原标题\') 后  \r\n';
+  h.receive({ type: "loadDocument", requestID: "source-context-link-load", documentID, revision: 0, text: raw });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const destination = area.value.indexOf("old");
+  area.setSelectionRange(destination, destination);
+  area.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+  const context = h.contextMenus.at(-1) as Record<string, unknown>;
+  expect(context).toMatchObject({ linkHref: "./old", availableCommands: expect.arrayContaining(["insertLink", "removeLink"]) });
+  h.receive({ ...context, type: "executeCommand", requestID: "source-context-link-edit", command: "insertLink" });
+  const editor = h.linkEditor()!;
+  const href = editor.querySelector<HTMLInputElement>(".link-editor-href")!;
+  expect(href.value).toBe("./old");
+  href.value = "./new";
+  editor.querySelector<HTMLButtonElement>(".link-editor-save")!.click();
+  h.sourceApply().click();
+  h.receive({ type: "createSnapshot", requestID: "source-context-link-snapshot", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 1,
+    text: '前 [**标签**](<./new> \'原标题\') 后  \r\n' });
 });
 
 it.each(["", "前尾\r\n\r\n保留  \n"])("源码光标使用确认 URL 作为链接文字，保留相邻字节 %j", async raw => {
