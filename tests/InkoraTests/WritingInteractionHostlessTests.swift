@@ -147,8 +147,8 @@ final class WritingInteractionHostlessTests: XCTestCase {
   }
 
   @MainActor
-  func testEmptyListEnterAddsItemThenConsecutiveEnterExits() throws {
-    for raw in ["- ", "# 水电费\n\n- 水电费\n- 第三方\n- ", "# 标题\r\n\r\n- 一\r\n- 二\r\n- "] {
+  func testNonemptyListEnterAddsItemThenEmptyEnterExits() throws {
+    for raw in ["- 内容", "# 水电费\n\n- 水电费\n- 第三方", "# 标题\r\n\r\n- 一\r\n- 二"] {
       try withEditor(raw) { controller, web in
         try focus("#editor li:last-child p", in: web)
         let before = try XCTUnwrap(
@@ -170,12 +170,12 @@ final class WritingInteractionHostlessTests: XCTestCase {
   }
 
   @MainActor
-  func testNativeCompositionCancellationBreaksListEnterSequence() throws {
-    try withEditor("- ") { controller, web in
+  func testNativeCompositionCancellationKeepsEmptyListItemUntilEnter() throws {
+    try withEditor("- a") { controller, web in
       XCTAssertTrue(try XCTUnwrap(web.window).makeFirstResponder(web))
       try focus("#editor li p", in: web)
       try pressEnter(in: web)
-      XCTAssertEqual(try snapshot(controller), "- \n- ")
+      XCTAssertEqual(try snapshot(controller), "- a\n- ")
       let client = try XCTUnwrap(web.inputContext?.client)
       client.setMarkedText(
         "du", selectedRange: NSRange(location: 2, length: 0),
@@ -187,26 +187,24 @@ final class WritingInteractionHostlessTests: XCTestCase {
       client.unmarkText()
       // Keep PM's existing Safari confirmation-key protection intact.
       RunLoop.current.run(until: Date().addingTimeInterval(0.55))
-      XCTAssertEqual(try snapshot(controller), "- \n- ")
+      XCTAssertEqual(try snapshot(controller), "- a\n- ")
       try pressEnter(in: web)
-      XCTAssertEqual(try snapshot(controller), "- \n- \n- ")
-      try pressEnter(in: web)
-      XCTAssertEqual(try snapshot(controller), "- \n- \n\n")
+      XCTAssertEqual(try snapshot(controller), "- a\n\n")
+      XCTAssertEqual(try js("document.querySelectorAll('#editor li').length", in: web) as? Int, 1)
     }
   }
 
   @MainActor
   func testMiddleEmptyItemCanExitTypeAndBackspaceToPreviousLine() throws {
-    try withEditor("- \n- b") { controller, web in
-      try focus("#editor li:first-child p", in: web)
+    try withEditor("- a\n- \n- b") { controller, web in
+      try focus("#editor li:nth-child(2) p", in: web)
       try pressEnter(in: web)
-      try pressEnter(in: web)
-      XCTAssertEqual(try snapshot(controller), "- \n\n- b")
+      XCTAssertEqual(try snapshot(controller), "- a\n\n\n\n- b")
       try keys(["水电费"], in: web)
-      XCTAssertEqual(try snapshot(controller), "- \n水电费\n- b")
+      XCTAssertEqual(try snapshot(controller), "- a\n\n水电费\n\n- b")
       try focus("#editor > p", atStart: true, in: web)
       try keys(["<Backspace>"], in: web)
-      XCTAssertEqual(try snapshot(controller), "- 水电费\n- b")
+      XCTAssertEqual(try snapshot(controller), "- a水电费\n\n- b")
     }
   }
 
@@ -546,24 +544,30 @@ final class WritingInteractionHostlessTests: XCTestCase {
   @MainActor
   func testEmptyLinesAfterListBackspaceCanSaveAndClose() throws {
     let cases = [
-      ("- ", 3), ("- \r\n", 3), ("", 2), ("正文", 2), ("**正文**", 2), ("# 标题", 2),
-      ("- \n   \n", 3), ("正文\n   \n", 2), ("**正文**\r\n \t\r\n", 2), ("# 标题\r\n \t\r\n", 2),
+      "- ", "- \r\n", "", "正文", "**正文**", "# 标题",
+      "- \n   \n", "正文\n   \n", "**正文**\r\n \t\r\n", "# 标题\r\n \t\r\n",
     ]
-    for (raw, enters) in cases {
+    for raw in cases {
       try withEditor(raw) { controller, web in
-        try focus(
-          raw.hasPrefix("- ") ? "#editor li:last-child p" : "#editor > :last-child", in: web)
-        for _ in 0..<enters { try pressEnter(in: web) }
+        let emptyList = raw.hasPrefix("- ")
+        let expected = emptyList ? String(raw.dropFirst(2)) : raw
+        try focus(emptyList ? "#editor li:last-child p" : "#editor > :last-child", in: web)
+        if emptyList {
+          try pressEnter(in: web)
+          XCTAssertEqual(try snapshot(controller), expected)
+          XCTAssertEqual(try js("!!document.querySelector('#editor li')", in: web) as? Bool, false)
+        }
+        try pressEnter(in: web)
+        try pressEnter(in: web)
         let eol = raw.contains("\r\n") ? "\r\n" : "\n"
-        let boundary = raw.range(of: eol)?.lowerBound ?? raw.endIndex
-        let body = String(raw[..<boundary])
-        let suffix = String(raw[boundary...])
+        let boundary = expected.range(of: eol)?.lowerBound ?? expected.endIndex
+        let body = String(expected[..<boundary])
+        let suffix = String(expected[boundary...])
         for count in [2, 0] {
           try keys(["<Backspace>"], in: web)
           XCTAssertEqual(
-            try? snapshot(controller), body + String(repeating: eol, count: count) + suffix)
+            try snapshot(controller), body + String(repeating: eol, count: count) + suffix)
         }
-        let expected = raw
         let document = try XCTUnwrap(controller.document)
         let output =
           ProcessInfo.processInfo.environment["INKORA_WRITING_ARTIFACTS_DIR"]
