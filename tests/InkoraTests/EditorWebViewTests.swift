@@ -10855,6 +10855,100 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testTaskCheckboxGeometryInVisualEditorAndSplitPreview() async throws {
+    let raw = """
+      - 普通项
+      - [ ] 啊阿萨
+      - [x] \(String(repeating: "中文长段需要自动折行", count: 10))
+
+        后续段落
+
+        - 普通子项
+        - [X] 嵌套任务
+
+      1. 普通有序项
+      2. [ ] 有序任务
+      """
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    web.frame = NSRect(x: 0, y: 0, width: 640, height: 700)
+
+    for (mode, root) in [("visual", "div#editor"), ("split", ".source-split-preview")] {
+      if mode == "split" {
+        _ = try await web.evaluateJavaScript("document.querySelector('.editor-mode-split').click()")
+      }
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelectorAll('\(root) li[data-task-state]').length"
+      ) { $0 as? Int == 4 }
+      let result = try await web.evaluateJavaScript(
+        """
+        (() => {
+          const textRects = paragraph => {
+            const range = document.createRange();
+            range.selectNodeContents(paragraph);
+            return range.getClientRects();
+          };
+          const midY = rect => (rect.top + rect.bottom) / 2;
+          return Array.from(document.querySelectorAll('\(root) li[data-task-state]'), item => {
+            const checkbox = item.querySelector(':scope > .inkora-task-checkbox');
+            const content = item.querySelector(':scope > .inkora-task-content');
+            const paragraph = content.firstElementChild;
+            const text = textRects(paragraph);
+            const box = checkbox.getBoundingClientRect();
+            const row = {
+              width: box.width,
+              height: box.height,
+              firstLineDelta: Math.abs(midY(box) - midY(text[0])),
+              lines: text.length,
+              leftInset: box.left - item.parentElement.getBoundingClientRect().left,
+              checked: checkbox.checked,
+              disabled: checkbox.disabled,
+              firstMargin: parseFloat(getComputedStyle(paragraph).marginTop),
+              lastMargin: parseFloat(getComputedStyle(content.lastElementChild).marginBottom)
+            };
+            const plainParagraph = item.previousElementSibling?.querySelector(':scope > p');
+            if (plainParagraph) {
+              row.bodyDelta = Math.abs(content.getBoundingClientRect().left - textRects(plainParagraph)[0].left);
+            }
+            const nested = content.querySelector(':scope > ul');
+            if (nested) {
+              row.nestedGap = nested.getBoundingClientRect().top - paragraph.getBoundingClientRect().bottom;
+              row.paragraphMargin = parseFloat(getComputedStyle(paragraph.nextElementSibling).marginTop);
+            }
+            return row;
+          });
+        })()
+        """)
+      let rows = try XCTUnwrap(result as? [[String: NSNumber]])
+      guard rows.count == 4 else { return XCTFail("\(mode) 应渲染四个任务项") }
+      for (index, row) in rows.enumerated() {
+        let label = "\(mode) 任务 \(index + 1) \(row)"
+        let width = try XCTUnwrap(row["width"]?.doubleValue)
+        let height = try XCTUnwrap(row["height"]?.doubleValue)
+        XCTAssertTrue((14...17).contains(width), label)
+        XCTAssertLessThan(abs(width - height), 0.5, label)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(row["firstLineDelta"]?.doubleValue), 2, label)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(row["leftInset"]?.doubleValue), 0, label)
+        XCTAssertEqual(row["checked"]?.boolValue, index == 1 || index == 2, label)
+        XCTAssertEqual(row["disabled"]?.boolValue, mode == "split", label)
+        XCTAssertEqual(row["firstMargin"]?.doubleValue, 0, label)
+        XCTAssertEqual(row["lastMargin"]?.doubleValue, 0, label)
+        if index == 1 {
+          XCTAssertGreaterThan(try XCTUnwrap(row["lines"]?.intValue), 1, label)
+          XCTAssertGreaterThanOrEqual(try XCTUnwrap(row["nestedGap"]?.doubleValue), -1, label)
+          XCTAssertGreaterThan(try XCTUnwrap(row["paragraphMargin"]?.doubleValue), 0, label)
+        } else {
+          XCTAssertEqual(row["lines"]?.intValue, 1, label)
+          XCTAssertLessThanOrEqual(try XCTUnwrap(row["bodyDelta"]?.doubleValue), 1.5, label)
+        }
+      }
+    }
+    XCTAssertEqual(document.bridgeRevision, 0)
+    XCTAssertEqual(try document.data(ofType: "net.daringfireball.markdown"), Data(raw.utf8))
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+  }
+
+  @MainActor
   func testNativeListFormatMenuActionsAndShortcutsPreserveBytesAndState() async throws {
     let raw = "* 父项\r\n* 中文正文  \r\n\r\n保留   \n"
     let task = "* 父项\r\n* [ ] 中文正文  \r\n\r\n保留   \n"

@@ -30,7 +30,8 @@ div#editor h6 { color: color-mix(in srgb, CanvasText 58%, Canvas); }
 div#editor ul, div#editor ol { margin: .8em 0 1.2em; padding-left: 1.7em; }
 div#editor li > p { margin: .25em 0; }
 div#editor li[data-task-state] p { margin: .15em 0; }
-div#editor li > ul, div#editor li > ol { margin: .25em 0; }
+div#editor li > ul, div#editor li > ol,
+div#editor li[data-task-state] > .inkora-task-content > :is(ul, ol) { margin: .25em 0; }
 div#editor blockquote {
   margin: 1.2em 0;
   padding: 0 1em;

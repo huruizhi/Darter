@@ -1847,6 +1847,33 @@ it.each([
   });
 });
 
+it("在分栏预览渲染只读任务复选框，并将嵌套列表放在任务正文内", async () => {
+  const h = await bootMain();
+  const text = "- 普通项\r\n- [ ] 未完成  \r\n  - [x] 已完成\r\n- [X] 大写标记\r\n";
+  h.receive({ type: "loadDocument", requestID: "task-preview-load", documentID: "task-preview", revision: 0, text });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+
+  const list = h.editorHost().querySelector(".source-split-preview > ul")!;
+  const plainItem = list.querySelector(":scope > li:first-child")!;
+  expect(plainItem.querySelector(":scope > p")?.textContent).toBe("普通项");
+  expect(plainItem.querySelector("input")).toBeNull();
+  const items = Array.from(list.querySelectorAll("li[data-task-state]"));
+  expect(items.map(item => item.getAttribute("data-task-state"))).toEqual([" ", "x", "X"]);
+  for (const [index, item] of items.entries()) {
+    const checkbox = item.querySelector<HTMLInputElement>(":scope > input.inkora-task-checkbox");
+    expect(checkbox).toMatchObject({ type: "checkbox", disabled: true, checked: index > 0 });
+    expect(checkbox?.hasAttribute("checked")).toBe(index > 0);
+    expect(checkbox?.getAttribute("aria-hidden")).toBe("true");
+    expect(item.querySelector(":scope > .inkora-task-content > p")?.textContent?.trim())
+      .toBe(["未完成", "已完成", "大写标记"][index]);
+  }
+  expect(items[0].querySelector(":scope > .inkora-task-content > p + ul > li")).toBe(items[1]);
+  expect(items[0].textContent?.trim()).toBe("未完成已完成");
+  h.sourceCancel().click();
+  h.receive({ type: "createSnapshot", requestID: "task-preview-snapshot", documentID: "task-preview", revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text });
+});
+
 it("从分栏源码插入最小可用脚注编号，保留反向选区内容及相邻原文字节", async () => {
   const h = await bootMain();
   const documentID = "footnote";
