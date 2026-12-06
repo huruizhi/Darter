@@ -168,19 +168,20 @@ it.each(['', '正文', '**正文**', '# 标题'])('deletes newly-created EOF bla
 });
 
 it.each([
-  ['正文\n   \n', 3, 3],
-  ['\uFEFF\r\n   \r\n', 3, 3],
-    ['**正文**\r\n \t\r\n', 3, 3],
-  ['# 标题\r\n \t\r\n', 3, 3],
-] as const)('retains original blank-line whitespace through EOF edits: %j', (source, enters, backs) => {
+  ['正文\n   \n', 3],
+  ['\uFEFF\r\n   \r\n', 3],
+  ['- \n   \n', 2, '\n   \n'],
+  ['**正文**\r\n \t\r\n', 3],
+  ['# 标题\r\n \t\r\n', 3],
+] as const)('retains original blank-line whitespace through EOF edits: %j', (source, backs, expected?: string) => {
   const { runtime, press, currentView } = setup(source);
   const view = currentView();
   view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
-  for (let count = 0; count < enters; count++) press('Enter');
+  for (let count = 0; count < 3; count++) press('Enter');
   for (let count = 0; count < backs; count++) {
     press('Backspace');
     expect(runtime.snapshotText()).toEqual({ ok: true, value: runtime.getText() });
   }
-  expect(runtime.getText()).toBe(source);
+  expect(runtime.getText()).toBe(expected ?? source);
   expect(runtime.status.saveEligible).toBe(true);
 });
