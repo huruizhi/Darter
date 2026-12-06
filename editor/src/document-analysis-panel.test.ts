@@ -46,6 +46,54 @@ function statValue(panel: DocumentAnalysisPanel, term: string): string {
 }
 
 describe("DocumentAnalysisPanel：真实分析 + 真实 DOM", () => {
+  it("文件夹视图为文件、空子目录和空白区请求原生右键菜单", async () => {
+    const { parent } = stubDom();
+    const actions: unknown[] = [];
+    const panel = new DocumentAnalysisPanel(parent, undefined, undefined, undefined, action => actions.push(action));
+    const rightClick = (target: Element) => {
+      const event = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 23, clientY: 41 });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const body = panel.element.querySelector(".analysis-panel-body")!;
+    let bubbled = 0;
+    parent.addEventListener("contextmenu", () => { bubbled++; });
+    panel.showView("files");
+    expect(rightClick(body)).toBe(false);
+    panel.updateWorkspace({ id: "cat", rootName: "笔记", folders: ["归档", "归档/空文件夹"], files: [
+      { id: "note", name: "a.md", relativePath: "归档/a.md", summary: "正文" },
+    ], incomplete: false, skippedFiles: 0 });
+    await Promise.resolve();
+    expect(rightClick(body.querySelector(".sidebar-file-card strong")!)).toBe(true);
+    const empty = Array.from(body.querySelectorAll("[data-folder-relative-path]"))
+      .find(item => item.textContent === "空文件夹")!;
+    expect(rightClick(empty)).toBe(true);
+    expect(rightClick(body)).toBe(true);
+    const point = { type: "contextMenu", catalogID: "cat", clientX: 23, clientY: 41 };
+    expect(actions).toEqual([
+      { ...point, targetKind: "file", fileID: "note" },
+      { ...point, targetKind: "folder", folderRelativePath: "归档/空文件夹" },
+      { ...point, targetKind: "root" },
+    ]);
+    panel.updateWorkspace({ id: "empty", rootName: "空目录", folders: [], files: [], incomplete: false, skippedFiles: 0 });
+    expect(rightClick(body.querySelector(".sidebar-file-list")!)).toBe(true);
+    expect(actions.at(-1)).toEqual({ ...point, catalogID: "empty", targetKind: "root" });
+    panel.findInFolder(true);
+    const input = body.querySelector("input")!;
+    input.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
+    input.value = "zhong";
+    const controlClick = new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, ctrlKey: true });
+    body.dispatchEvent(controlClick);
+    expect(controlClick.defaultPrevented).toBe(true);
+    expect(rightClick(input)).toBe(false);
+    expect(rightClick(body)).toBe(true);
+    expect(bubbled).toBe(2);
+    expect(actions.filter(action => (action as { type: string }).type === "contextMenu")).toHaveLength(4);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("zhong");
+    panel.destroy();
+  });
+
   it("按层级渲染大纲并保留重复标题", () => {
     const { parent } = stubDom();
     const panel = new DocumentAnalysisPanel(parent);

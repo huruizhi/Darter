@@ -11,6 +11,24 @@ function setup() {
   return { connection, receive, sent, catalogs, results, errors, resets: () => resets, changeDocument: () => { binding = { documentID: "other", revision: 0 }; } };
 }
 describe("侧栏请求代际", () => {
+  it("右键绑定当前目录，且只接收基于当前目录的原生操作结果", () => {
+    const s = setup();
+    const point = { type: "contextMenu", clientX: 23, clientY: 41 } as const;
+    s.connection.perform({ ...point, targetKind: "file", catalogID: "old", fileID: "file" });
+    expect(s.sent).toHaveLength(1);
+    s.connection.perform({ ...point, targetKind: "root", catalogID: "cat" });
+    const request = s.sent.at(-1)!;
+    expect(request).toEqual({ action: "contextMenu", targetKind: "root", requestID: expect.any(String),
+      contextID: "ctx", catalogID: "cat", documentID: "doc", revision: 1, clientX: 23, clientY: 41 });
+    const next = { ...catalog, id: "next", folders: ["空目录"] };
+    s.receive({ kind: "workspaceChanged", requestID: request.requestID, catalogID: "old", catalog: next });
+    expect(s.catalogs).toHaveLength(1);
+    s.receive({ kind: "workspaceChanged", requestID: request.requestID, catalogID: "cat", catalog: next });
+    expect(s.catalogs).toEqual([catalog, next]);
+    s.receive({ kind: "workspaceChanged", requestID: request.requestID, catalogID: "cat", catalog });
+    expect(s.catalogs).toHaveLength(2);
+  });
+
   it("原生通道断开时提示在 Darter 应用中使用文件夹侧栏", () => {
     const errors: string[] = [];
     let readyRequestID: string | undefined;

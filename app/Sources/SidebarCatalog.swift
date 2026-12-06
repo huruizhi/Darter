@@ -40,6 +40,9 @@ enum SidebarCatalogError: LocalizedError {
   case unavailable
   case staleFile
   case unsafeFile
+  case invalidName
+  case nameConflict
+  case writeFailed
   case sizeLimit
   case invalidEncoding
   case invalidPattern
@@ -52,6 +55,9 @@ enum SidebarCatalogError: LocalizedError {
     case .unavailable: "无法读取所选文件夹，请重新选择。"
     case .staleFile: "文档列表已更新，请从当前列表重新打开。"
     case .unsafeFile: "文件已移动或为符号链接，请刷新列表。"
+    case .invalidName: "请输入有效名称，名称不能包含斜线、冒号或空字符。"
+    case .nameConflict: "此处已有同名文件或文件夹。"
+    case .writeFailed: "无法修改此文件或文件夹，请检查访问权限。"
     case .sizeLimit: "文件超过侧栏读取上限，请通过文件菜单单独打开。"
     case .invalidEncoding: "文件不是有效UTF-8文本，未参与侧栏搜索。"
     case .invalidPattern: "正则表达式无效。"
@@ -141,22 +147,37 @@ struct SidebarCatalog: Sendable {
     let inode: ino_t
   }
 
+  private struct Directory: Sendable {
+    let relativePath: String
+    let identity: RootIdentity
+  }
+
   let id: String
   let root: URL
   let files: [SidebarFile]
   let incomplete: Bool
   let skippedFiles: Int
   private let entries: [String: Entry]
+  private let directories: [Directory]
   private let limits: Limits
   private let rootDevice: dev_t
   private let rootInode: ino_t
+
+  var folders: [String] { directories.map(\.relativePath) }
 
   var contentVersion: String {
     let listing = files.map { file in
       "\(file.relativePath):\(entries[file.id]?.device ?? 0):\(entries[file.id]?.inode ?? 0):\(entries[file.id]?.version ?? "")"
     }.joined(separator: "\n")
+    let directoryListing = directories.map { directory in
+      let path = directory.relativePath
+      let identity = directory.identity
+      return "\(path.utf8.count):\(path):\(identity.device):\(identity.inode)"
+    }.joined(separator: "\n")
     return Self.version(
-      Data("\(rootDevice):\(rootInode):\(incomplete):\(skippedFiles):\(listing)".utf8))
+      Data(
+        "\(rootDevice):\(rootInode):\(incomplete):\(skippedFiles):\(directoryListing)\n\(listing)"
+          .utf8))
   }
 
   static func scan(
@@ -177,6 +198,7 @@ struct SidebarCatalog: Sendable {
     var visited = 0
     var files: [SidebarFile] = []
     var entries: [String: Entry] = [:]
+    var directories: [Directory] = []
     var totalBytes = 0
     var incomplete = false
     var skippedFiles = 0
@@ -232,9 +254,24 @@ struct SidebarCatalog: Sendable {
         let kind = metadata.st_mode & S_IFMT
         let path = components + [name]
         if kind == S_IFDIR {
+          guard path.count <= limits.depth, directories.count < limits.files else {
+            incomplete = true
+            continue
+          }
           let child = openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
           if child >= 0 {
             defer { Darwin.close(child) }
+            var opened = stat()
+            guard fstat(child, &opened) == 0,
+              opened.st_dev == metadata.st_dev, opened.st_ino == metadata.st_ino
+            else {
+              skippedFiles += 1
+              continue
+            }
+            directories.append(
+              Directory(
+                relativePath: path.joined(separator: "/"),
+                identity: RootIdentity(device: opened.st_dev, inode: opened.st_ino)))
             try walk(child, path)
           } else {
             skippedFiles += 1
@@ -284,7 +321,8 @@ struct SidebarCatalog: Sendable {
     try check()
     return SidebarCatalog(
       id: UUID().uuidString, root: root, files: files, incomplete: incomplete,
-      skippedFiles: skippedFiles, entries: entries, limits: limits,
+      skippedFiles: skippedFiles, entries: entries, directories: directories,
+      limits: limits,
       rootDevice: rootMetadata.st_dev, rootInode: rootMetadata.st_ino)
   }
 
@@ -320,15 +358,19 @@ struct SidebarCatalog: Sendable {
       url: entry.components.reduce(root) { $0.appendingPathComponent($1) }, data: data,
       version: entry.version, location: location,
       // Match URLResourceValues' Date precision before comparing disk baselines.
-      modified: Date(
-        timeIntervalSinceReferenceDate: Double(read.metadata.st_mtimespec.tv_sec)
-          - Date.timeIntervalBetween1970AndReferenceDate
-          + Double(read.metadata.st_mtimespec.tv_nsec) / 1_000_000_000),
+      modified: Self.modificationDate(read.metadata),
       revalidation: { try self.openFile(id: fileID, catalogID: catalogID, hit: hit) })
   }
 
   static func version(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func modificationDate(_ metadata: stat) -> Date {
+    Date(
+      timeIntervalSinceReferenceDate: Double(metadata.st_mtimespec.tv_sec)
+        - Date.timeIntervalBetween1970AndReferenceDate
+        + Double(metadata.st_mtimespec.tv_nsec) / 1_000_000_000)
   }
 
   func search(
@@ -464,6 +506,175 @@ struct SidebarCatalog: Sendable {
       }
       guard data.count + count <= maximum else { throw SidebarCatalogError.sizeLimit }
       data.append(contentsOf: bytes.prefix(count))
+    }
+  }
+}
+
+extension SidebarCatalog {
+  struct MenuTarget: Equatable, Sendable {
+    enum Kind: String, Decodable, Sendable { case root, folder, file }
+
+    let kind: Kind
+    fileprivate let components: [String]
+    fileprivate let identity: RootIdentity
+
+    var name: String { components.last ?? "" }
+    var relativePath: String { components.joined(separator: "/") }
+
+    func identifies(_ url: URL) -> Bool {
+      var metadata = stat()
+      return fstatat(AT_FDCWD, url.path, &metadata, 0) == 0
+        && RootIdentity(device: metadata.st_dev, inode: metadata.st_ino) == identity
+    }
+  }
+
+  func menuFile(_ id: String) throws -> MenuTarget {
+    guard let entry = entries[id] else { throw SidebarCatalogError.staleFile }
+    return MenuTarget(
+      kind: .file, components: entry.components,
+      identity: RootIdentity(device: entry.device, inode: entry.inode))
+  }
+
+  func menuFolder(_ path: String) throws -> MenuTarget {
+    guard
+      let directory = directories.first(where: { $0.relativePath.utf8.elementsEqual(path.utf8) })
+    else { throw SidebarCatalogError.staleFile }
+    return MenuTarget(
+      kind: .folder, components: directory.relativePath.components(separatedBy: "/"),
+      identity: directory.identity)
+  }
+
+  // Each operation reopens the grant, walks real directories without following
+  // links, and verifies the indexed identity before acting on a name.
+  struct AuthorizedFolder: Sendable {
+    let url: URL
+    let identity: RootIdentity
+
+    var rootTarget: MenuTarget { MenuTarget(kind: .root, components: [], identity: identity) }
+
+    func checkedURL(for target: MenuTarget) throws -> URL {
+      try withTarget(target) { url, _ in url }
+    }
+
+    func create(_ input: String, markdown: Bool, at target: MenuTarget) throws -> MenuTarget? {
+      var name = try Self.checkedName(input)
+      let lowercase = name.lowercased()
+      if markdown, !lowercase.hasSuffix(".md"), !lowercase.hasSuffix(".markdown") { name += ".md" }
+      return try withTarget(target) { _, parent in
+        let directory: Int32
+        if target.kind == .folder {
+          directory = openat(parent, target.name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+          guard directory >= 0 else { throw SidebarCatalogError.unsafeFile }
+        } else {
+          directory = parent
+        }
+        defer { if directory != parent { Darwin.close(directory) } }
+        if target.kind == .folder, Self.identity(of: directory) != target.identity {
+          throw SidebarCatalogError.staleFile
+        }
+        guard markdown else {
+          guard mkdirat(directory, name, 0o777) == 0 else { throw Self.writeError() }
+          return nil
+        }
+        let file = openat(
+          directory, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o666)
+        guard file >= 0 else { throw Self.writeError() }
+        defer { Darwin.close(file) }
+        var metadata = stat()
+        guard fstat(file, &metadata) == 0 else { throw Self.writeError() }
+        let components =
+          target.kind == .file ? Array(target.components.dropLast()) : target.components
+        return MenuTarget(
+          kind: .file, components: components + [name],
+          identity: RootIdentity(device: metadata.st_dev, inode: metadata.st_ino))
+      }
+    }
+
+    func openCreatedMarkdown(_ target: MenuTarget) throws -> OpenedFile {
+      guard target.kind == .file else { throw SidebarCatalogError.unsafeFile }
+      return try withTarget(target) { url, parent in
+        let read = try SidebarCatalog.read(
+          rootDescriptor: parent, components: [target.name], maximum: 0)
+        guard
+          RootIdentity(device: read.metadata.st_dev, inode: read.metadata.st_ino) == target.identity
+        else { throw SidebarCatalogError.staleFile }
+        return OpenedFile(
+          url: url, data: read.data, version: SidebarCatalog.version(read.data), location: nil,
+          modified: SidebarCatalog.modificationDate(read.metadata),
+          revalidation: { try self.openCreatedMarkdown(target) })
+      }
+    }
+
+    func rename(_ target: MenuTarget, to input: String) throws -> URL {
+      guard target.kind != .root else { throw SidebarCatalogError.unsafeFile }
+      let name = try Self.checkedName(input)
+      return try withTarget(target) { url, parent in
+        var existing = stat()
+        guard fstatat(parent, name, &existing, AT_SYMLINK_NOFOLLOW) != 0 else {
+          throw SidebarCatalogError.nameConflict
+        }
+        guard errno == ENOENT else { throw Self.writeError() }
+        guard renameatx_np(parent, target.name, parent, name, UInt32(RENAME_EXCL)) == 0 else {
+          throw Self.writeError()
+        }
+        return url.deletingLastPathComponent().appendingPathComponent(name)
+      }
+    }
+
+    func trash(_ target: MenuTarget, using trashItem: (URL) throws -> Void) throws {
+      guard target.kind != .root else { throw SidebarCatalogError.unsafeFile }
+      try withTarget(target) { url, _ in try trashItem(url) }
+    }
+
+    private func withTarget<T>(_ target: MenuTarget, _ action: (URL, Int32) throws -> T) throws -> T
+    {
+      let root = url.standardizedFileURL
+      let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+      var descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+      guard descriptor >= 0 else { throw SidebarCatalogError.unavailable }
+      defer { Darwin.close(descriptor) }
+      guard Self.identity(of: descriptor) == identity else { throw SidebarCatalogError.unsafeFile }
+      var parent = resolvedRoot
+      for component in target.components.dropLast() {
+        let next = openat(descriptor, component, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard next >= 0 else { throw SidebarCatalogError.unsafeFile }
+        Darwin.close(descriptor)
+        descriptor = next
+        parent.appendPathComponent(component, isDirectory: true)
+      }
+      let resolvedParent = parent.resolvingSymlinksInPath().standardizedFileURL
+      // Check the path used for URL-based APIs too, including root replacement.
+      guard resolvedParent.path == parent.standardizedFileURL.path,
+        resolvedParent.pathComponents.starts(with: resolvedRoot.pathComponents),
+        try SidebarCatalog.rootIdentity(folder: resolvedRoot) == identity,
+        let parentIdentity = Self.identity(of: descriptor),
+        try SidebarCatalog.rootIdentity(folder: resolvedParent) == parentIdentity
+      else { throw SidebarCatalogError.unsafeFile }
+      if target.kind == .root { return try action(resolvedRoot, descriptor) }
+      var metadata = stat()
+      guard fstatat(descriptor, target.name, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
+        metadata.st_mode & S_IFMT == (target.kind == .file ? S_IFREG : S_IFDIR),
+        RootIdentity(device: metadata.st_dev, inode: metadata.st_ino) == target.identity
+      else { throw SidebarCatalogError.staleFile }
+      return try action(resolvedParent.appendingPathComponent(target.name), descriptor)
+    }
+
+    private static func identity(of descriptor: Int32) -> RootIdentity? {
+      var metadata = stat()
+      guard fstat(descriptor, &metadata) == 0 else { return nil }
+      return RootIdentity(device: metadata.st_dev, inode: metadata.st_ino)
+    }
+
+    private static func checkedName(_ name: String) throws -> String {
+      let forbidden = CharacterSet(charactersIn: "/:\0")
+      guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name != ".",
+        name != "..", name.rangeOfCharacter(from: forbidden) == nil
+      else { throw SidebarCatalogError.invalidName }
+      return name
+    }
+
+    private static func writeError() -> SidebarCatalogError {
+      errno == EEXIST ? .nameConflict : .writeFailed
     }
   }
 }
