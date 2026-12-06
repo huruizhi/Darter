@@ -800,27 +800,47 @@ function listJoinPlan(source: string, state: EditorState, tr: Transaction, posit
     { patches: [{ from: markerStart, to: contentStart, insert: liftInsert }], description: 'lift list item' },
     { patches: [{ from: separatorStart, to: contentStart, insert: '' }], description: 'join list contents' },
   ];
-  const matched = matchingStructuralPlan(source, tr.doc, candidates, true);
+  const emptyItem = state.selection.$from.parent.content.size === 0;
+  const matched = matchingStructuralPlan(source, tr.doc, emptyItem ? candidates.slice(0, 1) : candidates, true);
   if (matched) return { ...matched, kind: 'list-join' };
-  // At EOF an empty lifted paragraph is represented by the blank source line,
-  // not by a parser paragraph. Prove the complete remaining document and the
-  // single empty caret block before accepting that bounded projection.
+  // A blank source line can carry the lifted caret without a parser paragraph.
+  // Prove the complete document around that gap before publishing the caret.
   const targetCaret = tr.selection.$from;
-  const last = targetCaret.parent;
-  const quotedEof = targetCaret.depth > 1 && Array.from({ length: targetCaret.depth - 1 }, (_, index) => index + 1)
-    .every(depth => targetCaret.node(depth).type.name === 'blockquote' &&
-      targetCaret.index(depth - 1) === targetCaret.node(depth - 1).childCount - 1);
-  if (state.selection.$from.parent.content.size === 0 &&
-      /^[\t \r\n]*$/.test(source.slice(contentStart)) && last.type.name === 'paragraph' &&
-      last.content.size === 0 && tr.selection.empty &&
-      targetCaret.index(-1) === targetCaret.node(-1).childCount - 1 &&
-      (targetCaret.depth === 1 || quotedEof)) {
-    const withoutEmpty = tr.doc.replace(targetCaret.before(), targetCaret.after(), tr.doc.slice(0, 0));
-    const lifted = matchingStructuralPlan(source, withoutEmpty, [candidates[0]], true);
-    if (lifted) return { ...lifted, kind: 'list-join',
-      sourceCaret: lifted.patches[0].from + lifted.patches[0].insert.length };
+  const paragraph = targetCaret.parent;
+  if (!emptyItem || !tr.selection.empty || targetCaret.depth < 1 ||
+      paragraph.type.name !== 'paragraph' || paragraph.content.size !== 0) return null;
+  const listParent = targetCaret.node(-1);
+  if (targetCaret.depth !== 1 && listParent.type.name !== 'blockquote') return null;
+  const list = state.selection.$from.node(-2);
+  const index = state.selection.$from.index(-2);
+  const gapIndex = targetCaret.index(-1);
+  if ((index !== 0 && index !== list.childCount - 1) || !listParent.canReplace(gapIndex, gapIndex + 1)) return null;
+  const following = source.slice(contentStart);
+  const patches = [...candidates[0].patches];
+  const blankLine = /^(?:\r\n|\n)(?:[\t ]*>[\t ]*)*[\t ]*(?:\r\n|\n)/.test(following);
+  if (gapIndex < listParent.childCount - 1 && !blankLine) {
+    if (!following.startsWith(eol)) return null;
+    const nextLine = contentStart + eol.length;
+    patches.push({ from: nextLine, to: nextLine, insert: marker[2] + eol });
   }
-  return null;
+  const gap = targetCaret.before();
+  const withoutEmpty = tr.doc.replace(gap, targetCaret.after(), tr.doc.slice(0, 0));
+  const candidate = applyNativePatches(source, patches);
+  const parsed = parse(candidate);
+  if (parsed.issues.length || !sameListContent(parsed.doc, withoutEmpty)) return null;
+  // The parser omits the empty paragraph. Retain its caret and copy only
+  // the tightness of the lists whose complete contents were just proved.
+  parsed.doc.descendants((node, pos) => {
+    if (node.type.name !== 'bullet_list' && node.type.name !== 'ordered_list') return;
+    const targetPos = pos < gap ? pos : pos + paragraph.nodeSize;
+    if (node.attrs.tight !== tr.doc.nodeAt(targetPos)?.attrs.tight) {
+      tr.setNodeAttribute(targetPos, 'tight', node.attrs.tight);
+    }
+  });
+  const sourceCaret = markerStart + liftInsert.length;
+  return { patches, candidate, kind: 'list-join', resolvePlacement: target => ({
+    sourceCaret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: sourceCaret },
+  }) };
 }
 
 type SourceLine = { start: number; contentEnd: number; end: number; eol: string };
@@ -1396,17 +1416,32 @@ function trailingMarkedSpacePlan(source: string, state: EditorState, tr: Transac
 
 function middleListExitPlan(source: string, state: EditorState, tr: Transaction, position: SourcePosition): NativePlan | null {
   const { $from, empty } = state.selection;
-  if (tr.getMeta('inkoraListEnterExit') !== true || !empty || $from.depth !== 3 ||
+  if (!(tr.getMeta('inkoraListEnterExit') === true || tr.getMeta('inkoraListBoundaryLift') === true) ||
+      !empty || $from.depth < 3 ||
       $from.parent.type.name !== 'paragraph' || $from.parent.content.size !== 0 ||
       $from.node(-1).type.name !== 'list_item' || $from.node(-1).childCount !== 1 ||
       $from.index(-2) === 0 || $from.index(-2) >= $from.node(-2).childCount - 1) return null;
+  const quoteDepth = $from.depth - 3;
+  for (let depth = 1; depth <= quoteDepth; depth++) {
+    if ($from.node(depth).type.name !== 'blockquote') return null;
+  }
   const to = position($from.pos, 'from');
-  const from = source.lastIndexOf('\n', to - 1) + 1;
-  if (!/^[\t ]{0,3}(?:[-+*]|\d+[.)])[\t ]*$/.test(source.slice(from, to)) || !/^(?:\r\n|\n)/.test(source.slice(to))) return null;
-  const patches = [{ from, to, insert: '' }], candidate = applyNativePatches(source, patches), parsed = parse(candidate);
+  const lineStart = source.lastIndexOf('\n', to - 1) + 1;
+  const prefix = new RegExp(`^(?:[\\t ]{0,3}>[\\t ]?){${quoteDepth}}`).exec(source.slice(lineStart, to));
+  if (!prefix) return null;
+  const quote = prefix[0];
+  const from = lineStart + quote.length;
+  if (!/^[\t ]{0,3}(?:[-+*]|\d+[.)])[\t ]*(?:\[[ xX]\][\t ]*)?$/.test(source.slice(from, to)) ||
+      !/^(?:\r\n|\n)/.test(source.slice(to))) return null;
+  // Keep a blank separator on both sides when the caret gains text.
+  const eol = eolForLine(source, from);
+  const caret = from + eol.length + quote.length;
+  const nextLine = to + eol.length;
+  const patches = [{ from, to, insert: eol + quote }, { from: nextLine, to: nextLine, insert: quote + eol }];
+  const candidate = applyNativePatches(source, patches), parsed = parse(candidate);
   const base = buildSourceLedger(candidate, parsed.doc, parsed.ranges, parsed.tokenEvidence);
-  if (!base.ok || !listGapProjection(candidate, parsed, tr.doc, [{ visual: tr.selection.head, raw: from }], base.ledger)) return null;
-  return { patches, candidate, kind: 'list-join', sourceCaret: from };
+  if (!base.ok || !listGapProjection(candidate, parsed, tr.doc, [{ visual: tr.selection.head, raw: caret }], base.ledger)) return null;
+  return { patches, candidate, kind: 'list-join', sourceCaret: caret };
 }
 
 export function planNativeTransaction(

@@ -2379,7 +2379,9 @@ export class SourceAuthoritySession {
           node.sameMarkup(target.doc.child(index)) && /^ +$/.test(target.doc.child(index).textContent) &&
           parsed.doc.content.content.every((other, sibling) => sibling === index || other.eq(target.doc.child(sibling))));
       let listGap: ProjectionContext | null = null;
-      if (!parsed.issues.length && target.doc.childCount >= parsed.doc.childCount + 2) {
+      if (!parsed.issues.length && (target.doc.childCount >= parsed.doc.childCount + 2 ||
+          (target.doc.content.size > parsed.doc.content.size && target.selection.$head.depth > 1 &&
+            target.selection.$head.node(-1).type.name === 'blockquote' && target.selection.$head.parent.content.size === 0))) {
         const gapAnchors = this.projection.anchors.map(anchor => ({ visual: tr.mapping.map(anchor.visual, -1),
           raw: mapRawOffset(anchor.raw, plan.patches, -1) }));
         if (sourceCaret !== undefined) gapAnchors.push({ visual: target.selection.head, raw: sourceCaret });

@@ -416,76 +416,104 @@ it.each(['-', '+', '*'])('allows Enter after an uncompleted %j without activatin
   expect(runtime.snapshotText()).toEqual({ok:true,value:marker+'\n\nafter'});
 });
 
-it.each(['- ', '# 水电费\n\n- 水电费\n- 第三方\n- '])('creates an empty item on first Enter then exits on consecutive Enter in %j', raw => {
-  const {runtime,view,dom}=setup(raw);
-  let at=-1;view.state.doc.descendants((node,pos)=>{if(node.type.name==='paragraph' && node.content.size===0)at=pos+1;});
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,at)));
-  const before=view.dom.querySelectorAll('li').length;
-  const enter=()=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  enter();
-  expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
-  expect(view.dom.querySelectorAll('li').length).toBe(before+1);
-  expect(runtime.getText()).toBe(raw+'\n- ');
-  enter();
-  expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
-  expect(view.dom.querySelectorAll('li').length).toBe(before);
-  expect(view.state.selection.$from.depth).toBe(1);
-  expect(runtime.getText()).toBe(raw+'\n\n');
-  type(view,'正文');
-  expect(runtime.snapshotText()).toEqual({ok:true,value:raw+'\n\n正文'});
-});
 it.each([
-  ['- ','- \n- ','- \n\n'],
-  ['\uFEFF- \r\n','\uFEFF- \r\n- \r\n','\uFEFF- \r\n\r\n\r\n'],
-  ['1. ','1. \n1. ','1. \n\n'],
-])('retains exact source bytes across two Enters: %j', (raw,first,second)=>{
-  const {runtime,view,dom}=setup(raw);let at=-1;
-  view.state.doc.descendants((node,pos)=>{if(node.type.name==='paragraph'&&node.content.size===0)at=pos+1;});
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,at)));
-  const enter=()=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  enter();expect(runtime.snapshotText(),evidence(runtime,view)).toEqual({ok:true,value:first});
-  enter();expect(runtime.snapshotText(),evidence(runtime,view)).toEqual({ok:true,value:second});
-  expect(runtime.undo()).toBe(true);expect(runtime.getText()).toBe(first);
-  expect(runtime.undo()).toBe(true);expect(runtime.getText()).toBe(raw);
+  ['- dsf', '- dsf\n- ', '- dsf\n\n', '- dsf\n\n后续'],
+  ["+ a", "+ a\n+ ", "+ a\n\n", "+ a\n\n后续"],
+  ["* a", "* a\n* ", "* a\n\n", "* a\n\n后续"],
+  ["1. a", "1. a\n1. ", "1. a\n\n", "1. a\n\n后续"],
+  ["1) a", "1) a\n1) ", "1) a\n\n", "1) a\n\n后续"],
+  ["- [x] a", "- [x] a\n- [ ] ", "- [x] a\n\n", "- [x] a\n\n后续"],
+  ["> - a", "> - a\n> - ", "> - a\n> \n> ", "> - a\n> \n> 后续"],
+  ["\uFEFF保留\r\n\r\n- a\r\n", "\uFEFF保留\r\n\r\n- a\r\n- \r\n", "\uFEFF保留\r\n\r\n- a\r\n\r\n\r\n", "\uFEFF保留\r\n\r\n- a\r\n\r\n后续\r\n"],
+])("continues then exits the original list syntax: %j", (raw, split, exited, edited) => {
+  const { runtime, view, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  const enter = () => view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", {
+    key: "Enter", keyCode: 13, bubbles: true, cancelable: true,
+  }));
+  for (const expected of [split, exited]) {
+    enter();
+    expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: expected });
+    expect(runtime.status).toMatchObject({ unresolved: false, saveEligible: true });
+  }
+  for (const [move, expected] of [[runtime.undo.bind(runtime), split], [runtime.undo.bind(runtime), raw],
+    [runtime.redo.bind(runtime), split], [runtime.redo.bind(runtime), exited]] as const) {
+    expect(move()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+  }
+  type((runtime as unknown as { view: EditorView }).view, "后续");
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: edited });
 });
-it.each(['selection','pointer','arrow','modifier','composition','edit'] as const)('resets the Enter sequence on %s',action=>{
-  const {runtime,view,dom}=setup('- ');
-  const enter=()=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  enter();
-  if(action==='selection'){
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,3)));
-    view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
-  }else if(action==='pointer')view.dom.dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true}));
-  else if(action==='arrow')view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
-  else if(action==='modifier')view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}));
-  else if(action==='composition'){
-    // The public UI event resets only the gesture; native composition itself
-    // has dedicated WK coverage and must not be fabricated as text here.
-    view.someProp('handleDOMEvents',handlers=>{handlers.compositionstart?.(view,new dom.window.CompositionEvent('compositionstart'));return false;});
-  }else{type(view,'x');view.dispatch(view.state.tr.delete(view.state.selection.head-1,view.state.selection.head));}
-  enter();expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
-  expect(view.dom.querySelectorAll('li').length).toBe(3);
+
+it("lifts a nested empty item one level per Enter", () => {
+  const raw = "- a\n  - b";
+  const { runtime, view, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  for (const [expected, depth] of [["- a\n  - b\n  - ", 5], ["- a\n  - b\n- ", 3], ["- a\n  - b\n\n", 1]] as const) {
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+    expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: expected });
+    expect(view.state.selection.$from.depth).toBe(depth);
+    expect(runtime.status.saveEligible).toBe(true);
+  }
+  type(view, "后续");
+  expect(runtime.getText()).toBe("- a\n  - b\n\n后续");
 });
-it('does not restore a consecutive Enter gesture through Undo and a rebuilt view',()=>{
-  const {runtime,view,dom}=setup('- ');
-  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  type(view,'x');expect(runtime.undo()).toBe(true);
-  const current=(runtime as unknown as {view:EditorView}).view;
-  current.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  expect(runtime.status.unresolved,evidence(runtime,current)).toBe(false);
-  expect(current.dom.querySelectorAll('li').length).toBe(3);
-});
-it.each(['- \n- b','- a\n- \n- b'])('exits a middle empty item into an editable source gap: %j',raw=>{
-  const {runtime,view,dom}=setup(raw);let at=-1;
-  view.state.doc.descendants((node,pos)=>{if(at<0&&node.type.name==='paragraph'&&node.content.size===0)at=pos+1;});
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,at)));
-  const enter=()=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  enter();enter();expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
+
+it.each([
+  ['[ ] sd\n\n- \n- \n- \n- \n- dsf\n- \n- \n- \n- ', '[ ] sd\n\n- \n- \n- \n- \n- dsf\n- \n- \n- \n\n'],
+  ['- a\n- \n\n- ', '- a\n- \n\n'],
+  ['1) a\n1) \n\n1) ', '1) a\n1) \n\n'],
+])('lifts a final empty item and keeps all preceding list items: %j', (raw, exited) => {
+  const { runtime, view, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: exited });
+  expect(runtime.status).toMatchObject({ unresolved: false, saveEligible: true });
   expect(view.state.selection.$from.depth).toBe(1);
-  type(view,'正文');expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
-  expect(runtime.snapshotText().ok).toBe(true);
-  expect(view.state.doc.child(1).textContent).toBe('正文');
-  expect(runtime.getText()).toContain('- b');
+  type(view, '后续');
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: exited + '后续' });
+});
+
+it.each([
+  ["- \n- b", "\n\n- b", "正文\n\n- b"],
+  ["- a\n- \n- b", "- a\n\n\n\n- b", "- a\n\n正文\n\n- b"],
+  ["- [ ] \n- [x] b", "\n\n- [x] b", "正文\n\n- [x] b"],
+  ["- [x] a\n- [ ] \n- [ ] b", "- [x] a\n\n\n\n- [ ] b", "- [x] a\n\n正文\n\n- [ ] b"],
+  ["- a\n- \n- \n- b", "- a\n\n\n\n- \n- b", "- a\n\n正文\n\n- \n- b"],
+  ["> - \n> - b", "> \n> \n> - b", "> 正文\n> \n> - b"],
+  ["> - a\n> - \n> - b", "> - a\n> \n> \n> \n> - b", "> - a\n> \n> 正文\n> \n> - b"],
+  ["\uFEFF> > - a\r\n> > - \r\n> > - b", "\uFEFF> > - a\r\n> > \r\n> > \r\n> > \r\n> > - b",
+    "\uFEFF> > - a\r\n> > \r\n> > 正文\r\n> > \r\n> > - b"],
+])("exits an empty list item into an editable source gap: %j", (raw, exited, edited) => {
+  const { runtime, view, dom } = setup(raw);
+  let at = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.type.name === "paragraph" && node.content.size === 0) at = pos + 1;
+  });
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+  const listDepth = view.state.selection.$from.depth;
+  view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: exited });
+  expect(view.state.selection.$from.depth).toBe(listDepth - 2);
+  type(view, "正文");
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: edited });
+  expect(view.state.selection.$from.parent.textContent).toBe("正文");
+});
+
+it.each([
+  ['- \n\n- a\n- b', '\n\n- a\n- b'],
+  ['> - [ ] \n>\n> - [x] b', '> \n>\n> - [x] b'],
+])('lifts a leading empty item with Backspace and preserves the remaining list: %j', (raw, lifted) => {
+  const { runtime, view, dom } = setup(raw);
+  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+    key: 'Backspace', keyCode: 8, bubbles: true, cancelable: true,
+  }));
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: lifted });
+  expect(runtime.status).toMatchObject({ unresolved: false, saveEligible: true });
+  expect(runtime.undo()).toBe(true);
+  expect(runtime.getText()).toBe(raw);
+  expect(runtime.redo()).toBe(true);
+  expect(runtime.getText()).toBe(lifted);
 });
 
 it.each(['- abc','- [ ] abc'])('keeps selected-text Enter splitting list items in %j',raw=>{
@@ -496,11 +524,22 @@ it.each(['- abc','- [ ] abc'])('keeps selected-text Enter splitting list items i
   expect(result.doc.firstChild!.child(0).textContent).toBe('a');
   expect(result.doc.firstChild!.child(1).textContent).toBe('c');
 });
-it('continues ordinary Enter and Backspace inside a middle list source gap',()=>{
-  const {runtime,view,dom}=setup('- \n- b');
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,3)));
+
+it.each([{ isComposing: true, keyCode: 13 }, { keyCode: 229 }])('leaves IME confirmation Enter alone: %j', flags => {
+  const raw = '- a\n- ';
+  const { runtime, view, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  const confirm = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...flags });
+  view.dom.dispatchEvent(confirm);
+  expect(confirm.defaultPrevented).toBe(false);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+  expect(view.state.selection.$from.depth).toBe(3);
+});
+it('continues ordinary Enter inside a middle list source gap',()=>{
+  const {runtime,view,dom}=setup('- a\n- \n- b');
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,8)));
   const key=(key:string)=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key,keyCode:key==='Enter'?13:8,bubbles:true,cancelable:true}));
-  key('Enter');key('Enter');key('Enter');
+  key('Enter');key('Enter');
   expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
   type(view,'正文');expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
   expect(runtime.snapshotText().ok).toBe(true);
@@ -517,19 +556,26 @@ it.each(['- \n\n水电费\n\n- 第三方\n- ', '- \n\n水电费\n- 第三方\n- 
   expect(runtime.undo()).toBe(true);expect(runtime.getText()).toBe(raw);
 });
 it('Backspace returns from an empty middle paragraph to the preceding list line',()=>{
-  const {runtime,view,dom}=setup('- \n- b');view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,3)));
+  const {runtime,view,dom}=setup('- a\n- \n- b');view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,8)));
   const key=(key:string)=>view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key,keyCode:key==='Enter'?13:8,bubbles:true,cancelable:true}));
-  key('Enter');key('Enter');key('Backspace');
+  key('Enter');key('Backspace');
   expect(runtime.status.unresolved,evidence(runtime,view)).toBe(false);
   expect(view.state.selection.$from.depth).toBe(3);
   expect(runtime.snapshotText().ok).toBe(true);
 });
 
-it('rejects an unrelated text mutation attached to a middle list exit',()=>{
-  const {runtime,view,dom}=setup('- \n- b');view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,3)));
-  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));
-  const before=runtime.getText();
-  blockKeyBindings.Enter(view.state,tr=>view.dispatch(tr.insertText('X',tr.doc.content.size-3)),view);
-  expect(runtime.getText()).toBe(before);
-  expect(runtime.status.unresolved).toBe(true);
+it.each(['- a\n- \n- b', '> - a\n> - \n> - b'])('rejects an unrelated text mutation attached to a middle exit: %j', raw => {
+  const { runtime, view } = setup(raw);
+  let at = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'paragraph' && node.content.size === 0) at = pos + 1;
+  });
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+  blockKeyBindings.Enter(view.state, tr => {
+    let end = 0;
+    tr.doc.descendants((node, pos) => { if (node.isText) end = pos + node.nodeSize; });
+    view.dispatch(tr.insertText('X', end));
+  }, view);
+  expect(runtime.getText()).toBe(raw);
+  expect(runtime.status).toMatchObject({ unresolved: true, saveEligible: false });
 });

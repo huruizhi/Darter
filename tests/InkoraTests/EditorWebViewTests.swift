@@ -10891,6 +10891,51 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testConsecutiveListEntersExitBeforeChineseInput() async throws {
+    for (raw, marker) in [
+      ("- dsf", "- "),
+      ("- [x] dsf", "- [ ] "),
+      ("[ ] sd\n\n- \n- \n\n- dsf", "- "),
+    ] {
+      let (document, controller, web) = try await loadedEditor(initialText: raw)
+      defer { _ = document }
+      _ = try await web.callAsyncJavaScript(
+        """
+        const editor = document.querySelector('#editor');
+        editor.focus();
+        const text = Array.from(editor.querySelectorAll('li p')).at(-1).lastChild;
+        getSelection().collapse(text, text.length);
+        document.dispatchEvent(new Event('selectionchange'));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        """,
+        arguments: [:], in: nil, contentWorld: .page
+      )
+      for expected in [raw + "\n" + marker, raw + "\n\n"] {
+        let handled = try await web.evaluateJavaScript(
+          """
+          !document.querySelector('#editor').dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', keyCode: 13, bubbles: true, cancelable: true
+          }))
+          """)
+        XCTAssertEqual(handled as? Bool, true, raw)
+        let snapshot = try await requestSnapshot(from: controller)
+        XCTAssertEqual(snapshot.text, expected, raw)
+      }
+      let inserted = try await web.evaluateJavaScript(
+        "document.execCommand('insertText', false, '后续')")
+      XCTAssertEqual(inserted as? Bool, true, raw)
+      _ = try await waitForJavaScriptValue(
+        in: web, script: "document.querySelector('#editor > p:last-child')?.textContent ?? ''"
+      ) { $0 as? String == "后续" }
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(snapshot.text, raw + "\n\n后续", raw)
+      let blocked = try await web.evaluateJavaScript(
+        "document.body.textContent.includes('当前原文需要源码修复，保存已阻断')")
+      XCTAssertEqual(blocked as? Bool, false, raw)
+    }
+  }
+
+  @MainActor
   func testTaskCheckboxGeometryInVisualEditorAndSplitPreview() async throws {
     let raw = """
       - 普通项

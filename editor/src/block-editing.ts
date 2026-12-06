@@ -206,8 +206,6 @@ const splitTaskListItem: Command = (state, dispatch, view) => {
   return false;
 };
 
-type EmptyListEnter = { doc: PMNode; head: number };
-const listEnterSequences = new WeakMap<EditorView, EmptyListEnter>();
 const taskPairClosures = new WeakSet<EditorState>();
 const taskShortcutUndos = new WeakMap<EditorState, Transaction>();
 
@@ -225,40 +223,17 @@ export function taskShortcutUndo(state: EditorState): Transaction | undefined {
   return taskShortcutUndos.get(state);
 }
 
-// Empty items split on the first Enter, and leave the list on the next
-// consecutive Enter. Only the exact accepted document/caret can continue it.
+const splitItem = chainCommands(splitTaskListItem, splitListItem(inkoraSchema.nodes.list_item));
+
 const enterListItem: Command = (state, dispatch, view) => {
   const { $from, empty } = state.selection;
   if (view?.composing || $from.depth < 3 ||
       $from.parent.type !== inkoraSchema.nodes.paragraph ||
       $from.node(-1).type !== inkoraSchema.nodes.list_item) return false;
-  const split = chainCommands(splitTaskListItem, splitListItem(inkoraSchema.nodes.list_item));
-  if (!view || $from.node(-1).attrs.task) return split(state, dispatch, view);
-  const last = listEnterSequences.get(view);
-  const send = dispatch ? (tr: Transaction) => {
-    dispatch(tr);
-    const selected = view.state.selection;
-    if (view.state.doc === tr.doc && selected.empty && selected.$from.depth >= 3 &&
-        selected.$from.parent.type === inkoraSchema.nodes.paragraph && selected.$from.parent.content.size === 0 &&
-        selected.$from.node(-1).type === inkoraSchema.nodes.list_item) {
-      listEnterSequences.set(view, { doc: view.state.doc, head: selected.head });
-    } else listEnterSequences.delete(view);
-  } : undefined;
-  const isEmpty = empty && $from.parent.content.size === 0;
-  const consecutive = last?.doc === state.doc && last.head === state.selection.head;
-  if (isEmpty && !consecutive && $from.index(-1) === 0 && $from.node(-1).childCount === 1) {
-    const item = $from.node(-1);
-    const types = [{ type: item.type, attrs: item.attrs },
-      { type: $from.parent.type, attrs: $from.parent.attrs }];
-    const tr = state.tr;
-    try { tr.split($from.pos, 2, types); } catch { return false; }
-    send?.(tr.scrollIntoView());
-    return true;
+  if (empty && $from.parent.content.size === 0 && $from.node(-1).childCount === 1) {
+    return listBoundaryBackspace(state, dispatch && (tr => dispatch(tr.setMeta("inkoraListEnterExit", true))), view);
   }
-  if (isEmpty && consecutive) {
-    return listBoundaryBackspace(state, send ? tr => send(tr.setMeta('inkoraListEnterExit', true)) : undefined, view);
-  }
-  return split(state, send, view);
+  return splitItem(state, dispatch, view);
 };
 
 const insertTabInCode: Command = (state, dispatch) => {
@@ -357,15 +332,19 @@ export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
     commands[shortcut] = withFormatProof(command, proveFormat);
   }
   const bindings = keymap(commands);
-  const reset = (view: EditorView) => { listEnterSequences.delete(view); return false; };
-  const clearPairClosure = (view: EditorView) => { taskPairClosures.delete(view.state); return reset(view); };
+  const clearPairClosure = (view: EditorView) => {
+    taskPairClosures.delete(view.state);
+    return false;
+  };
+  const isCompositionKey = (view: EditorView, event: KeyboardEvent) =>
+    view.composing || event.isComposing || event.keyCode === 229;
   return new Plugin({
     ...bindings.spec,
     props: {
       handleKeyDown(view, event) {
         const paired = taskPairClosures.delete(view.state);
-        if (!view.composing && !event.isComposing && event.keyCode !== 229 &&
-            !event.metaKey && !event.altKey && !event.ctrlKey) {
+        if (isCompositionKey(view, event)) return false;
+        if (!event.metaKey && !event.altKey && !event.ctrlKey) {
           if (paired && event.key === "]") return true;
           const shortcut = event.key === "Backspace" && !event.shiftKey && taskShortcutUndo(view.state);
           if (shortcut) {
@@ -373,19 +352,17 @@ export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
             return true;
           }
         }
-        if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
-            event.isComposing || view.composing) reset(view);
         return bindings.props.handleKeyDown?.call(bindings, view, event) ?? false;
       },
-      handleDOMEvents: { pointerdown: clearPairClosure, mousedown: clearPairClosure, blur: clearPairClosure, compositionstart: clearPairClosure },
-    },
-    view: initialView => ({
-      update(view) {
-        const prior = listEnterSequences.get(view);
-        if (prior && (prior.doc !== view.state.doc || !view.state.selection.empty || prior.head !== view.state.selection.head)) reset(view);
+      handleDOMEvents: {
+        // Skip ProseMirror's native Enter fallback without canceling IME confirmation.
+        keydown: (view, event) => isCompositionKey(view, event),
+        pointerdown: clearPairClosure,
+        mousedown: clearPairClosure,
+        blur: clearPairClosure,
+        compositionstart: clearPairClosure,
       },
-      destroy() { reset(initialView); },
-    }),
+    },
   });
 }
 
