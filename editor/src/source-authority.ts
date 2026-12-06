@@ -2042,13 +2042,15 @@ export class SourceAuthoritySession {
     this.issues = parsed.issues;
     const mappedAnchors = this.projection.anchors.flatMap(anchor => {
       const visualResult = mapping?.mapResult(anchor.visual, -1);
+      const visual = visualResult?.pos ?? anchor.visual;
+      // A whole-node replacement can collapse text anchors onto its wrapper boundary.
+      if (visualResult?.deletedAcross && !target.doc.resolve(visual).parent.isTextblock) return [];
       if (placement?.sourceBoundary && visualResult?.deletedAcross) {
         const oldCaret = before.state.doc.resolve(anchor.visual);
         // A bound edit publishes the surviving insertion point. An anchor
         // inside a removed empty paragraph must not become a wrapper anchor.
         if (oldCaret.parent.type.name === 'paragraph' && oldCaret.parent.content.size === 0) return [];
       }
-      const visual = visualResult?.pos ?? anchor.visual;
       let mappedRaw = mapRawOffset(anchor.raw, patches, keepListSelection ? 1 : -1);
       let rebound = false;
       if (exactTargetLedger && !visualResult?.deletedAcross &&

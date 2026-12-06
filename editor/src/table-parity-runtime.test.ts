@@ -23,6 +23,98 @@ function setup(raw: string) {
   return { dom, host, runtime, view, changes };
 }
 
+it.each([
+  // The parser omits blank lines. A two-character paragraph and two blank
+  // source lines reproduce the same PM 4 boundary in the exact projection.
+  { prefix: '前文\r\n\r\n\r\n', rowPrefix: '', tablePos: 4, extend: 'button' },
+  { prefix: '', rowPrefix: '', tablePos: 0, extend: 'Enter' },
+  { prefix: '', rowPrefix: '> ', tablePos: 1, extend: 'Tab' },
+])('rewrites a table at PM $tablePos after extending it with $extend', async ({ prefix, rowPrefix, tablePos, extend }) => {
+  const { applyTableCommand } = await import('./table-editing');
+  const markdown = (...lines: string[]) => prefix + lines.map(line => rowPrefix + line + '\r\n').join('');
+  const raw = markdown('| A | B | C |', '| --- | --- | --- |', '| a | b | c |');
+  const { dom, host, runtime, view } = setup(raw);
+  expect(view.state.doc.nodeAt(tablePos)?.type.name).toBe('table');
+
+  const assertSaved = (expected: string) => {
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    expect(runtime.status).toMatchObject({ saveEligible: true, hasUnresolvedIntent: false });
+  };
+  const history = [raw];
+  const record = (...lines: string[]) => {
+    const expected = markdown(...lines);
+    assertSaved(expected);
+    history.push(expected);
+  };
+  const editCell = (row: number, column: number, text: string) => {
+    const cell = host.querySelector('table')!.rows[row].cells[column];
+    const from = view.posAtDOM(cell, 0);
+    const selection = TextSelection.create(view.state.doc, from, from + cell.textContent!.length);
+    view.dispatch(view.state.tr.setSelection(selection).insertText(text));
+  };
+  const delimiter = '| --- | --- | --- |';
+  editCell(0, 1, '');
+  record('| A |  | C |', delimiter, '| a | b | c |');
+  editCell(1, 0, '1');
+  record('| A |  | C |', delimiter, '| 1 | b | c |');
+  editCell(1, 1, '2');
+  record('| A |  | C |', delimiter, '| 1 | 2 | c |');
+  editCell(1, 2, '3');
+  record('| A |  | C |', delimiter, '| 1 | 2 | 3 |');
+
+  if (extend === 'button') {
+    host.querySelector<HTMLButtonElement>('[data-table-command="add_row_after"]')!.click();
+  } else {
+    const event = new dom.window.KeyboardEvent('keydown', { key: extend, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+  record('| A |  | C |', delimiter, '| 1 | 2 | 3 |', '|  |  |  |');
+
+  const command = applyTableCommand.bind(undefined, view, tablePos);
+  const emptyFour = '|  |  |  |  |';
+  const emptyFive = '|  |  |  |  |  |';
+  const fiveColumns = '| --- | --- | --- | --- | --- |';
+  const centeredFirst = '| :---: | --- | --- | --- | --- |';
+  const addedColumn = command('add_column_after', { columnIndex: 0 });
+  record('| A |  |  | C |', '| --- | --- | --- | --- |', '| 1 |  | 2 | 3 |', emptyFour);
+  expect(addedColumn).toBe(true);
+  expect(command('add_column_before', { columnIndex: 0 })).toBe(true);
+  record('|  | A |  |  | C |', fiveColumns, '|  | 1 |  | 2 | 3 |', emptyFive);
+  expect(command('delete_column', { columnIndex: 0 })).toBe(true);
+  record('| A |  |  | C |', '| --- | --- | --- | --- |', '| 1 |  | 2 | 3 |', emptyFour);
+  expect(command('resize', { columns: 5, rows: 4 })).toBe(true);
+  record('| A |  |  | C |  |', fiveColumns, '| 1 |  | 2 | 3 |  |', emptyFive, emptyFive);
+  expect(command('align_center', { columnIndex: 0 })).toBe(true);
+  record('| A |  |  | C |  |', centeredFirst, '| 1 |  | 2 | 3 |  |', emptyFive, emptyFive);
+  expect(command('move_column', { columnIndex: 3, targetIndex: 1 })).toBe(true);
+  record('| A | C |  |  |  |', centeredFirst, '| 1 | 3 |  | 2 |  |', emptyFive, emptyFive);
+  expect(command('move_row', { rowIndex: 1, targetIndex: 2 })).toBe(true);
+  record('| A | C |  |  |  |', centeredFirst, emptyFive, '| 1 | 3 |  | 2 |  |', emptyFive);
+  expect(command('delete_row', { rowIndex: 3 })).toBe(true);
+  record('| A | C |  |  |  |', centeredFirst, emptyFive, '| 1 | 3 |  | 2 |  |');
+  expect(command('add_row_before', { rowIndex: 2 })).toBe(true);
+  record('| A | C |  |  |  |', centeredFirst, emptyFive, emptyFive, '| 1 | 3 |  | 2 |  |');
+
+  editCell(0, 3, '新');
+  record('| A | C |  |  新|  |', centeredFirst, emptyFive, emptyFive, '| 1 | 3 |  | 2 |  |');
+  editCell(1, 0, '空');
+  record('| A | C |  |  新|  |', centeredFirst, '|  空|  |  |  |  |', emptyFive, '| 1 | 3 |  | 2 |  |');
+  editCell(3, 1, '三');
+  record('| A | C |  |  新|  |', centeredFirst, '|  空|  |  |  |  |', emptyFive, '| 1 | 三 |  | 2 |  |');
+
+  for (const expected of history.slice(0, -1).reverse()) {
+    expect(runtime.undo()).toBe(true);
+    assertSaved(expected);
+  }
+  expect(runtime.undo()).toBe(false);
+  for (const expected of history.slice(1)) {
+    expect(runtime.redo()).toBe(true);
+    assertSaved(expected);
+  }
+  expect(runtime.redo()).toBe(false);
+});
+
 it('moves vertically in the same column and adds one undoable row at the end', () => {
   const raw = '\uFEFF> | A | B |\r\n> | --- | --- |\r\n> | 甲 | 乙 |\r\n';
   const { dom, host, runtime, view, changes } = setup(raw);
