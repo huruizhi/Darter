@@ -755,14 +755,15 @@ document.addEventListener("contextmenu", event => {
     return;
   }
   if (!handler) return;
-  const { composing } = details;
+  const { composing, inTable } = details;
   const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState(composing ? undefined : {
-    verifyFormats: true, verifySourceLink: true, verifySourceCodeBlock: true,
+    verifyFormats: true, verifySourceLink: true, verifySourceCodeBlock: true, verifyTables: inTable,
   });
   const liveSelection = current.queryDirectedSelection?.() ?? current.directedSelection;
   const selection = composing && liveSelection.selectionAnchor === undefined ? current.directedSelection : liveSelection;
   const sourceDraftBinding = sourceSelection && "sourceDraftBinding" in sourceSelection ? sourceSelection.sourceDraftBinding : undefined;
-  const tableCommandBinding = commands.availableCommands.some(requiresTableAuthorization) ? visualTableBinding() : undefined;
+  const tableCommandBinding = inTable && !composing && commands.availableCommands.some(isTableEditorCommand)
+    ? visualTableBinding() : undefined;
   handler.postMessage(JSON.stringify({
     ...details, ...selection, documentID: activeDocumentID, revision: activeRevision, loadRequestID: acceptedLoadRequestID,
     viewMode: commands.viewMode, sourceDraftBinding, tableCommandBinding, headingLevel: sourceHeadingLevel ?? details.headingLevel,
