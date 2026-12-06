@@ -630,6 +630,46 @@ function codeExitPlan(
   };
 }
 
+function tableEscapePlan(
+  source: string, state: EditorState, tr: Transaction, ranges: readonly NativeRange[], fallbackEol: '\r\n' | '\n',
+): NativePlan | null {
+  const tablePos: unknown = tr.getMeta('inkoraTableEscape');
+  if (tablePos === undefined) return null;
+  const range = ranges.find(owner => owner.kind === 'table' && owner.pos === tablePos);
+  const step = tr.steps[0]?.toJSON();
+  const before = step?.from === range?.pos;
+  if (!range || state.doc.resolve(range.pos).depth !== 0 || tr.steps.length !== 1 || step?.stepType !== 'replace' ||
+      (!before && step.from !== range.pos + range.size) || step.to !== step.from ||
+      step.slice?.openStart || step.slice?.openEnd || step.slice?.content?.length !== 1 ||
+      !tr.doc.nodeAt(step.from)?.eq(state.schema.nodes.paragraph.create()) ||
+      !tr.selection.empty || tr.selection.head !== step.from + 1) {
+    throw Error('表格跳出事务与顶层表格边界不符');
+  }
+  const eol = eolForLine(source, before ? range.start : range.end, fallbackEol);
+  let at = range.start;
+  let insert = eol.repeat(2);
+  let sourceCaret = at;
+  if (before) {
+    if (range.pos > 0 && /\r?\n[\t ]*\r?\n$/.test(source.slice(0, at))) insert = eol;
+  } else {
+    const following = source.slice(range.end);
+    const breaks = /^(\r\n|\n)([\t ]*(?:\r\n|\n))?/.exec(following);
+    at = range.end + (breaks?.[0].length ?? 0);
+    if (breaks?.[2]) {
+      insert = eol;
+      sourceCaret = at;
+    } else {
+      // A GFM table can consume a following line of prose as another row.
+      // Keep an entire empty line between the table and the new text caret.
+      insert = breaks ? eol : eol.repeat(2);
+      sourceCaret = at + insert.length;
+      if (/\S/u.test(source.slice(at))) insert += eol;
+    }
+  }
+  const patches = [{ from: at, to: at, insert }];
+  return { patches, candidate: applyNativePatches(source, patches), kind: 'table-escape', sourceCaret };
+}
+
 function countType(doc: PMNode, type: string): number {
   let count = 0;
   doc.descendants(node => { if (node.type.name === type) count++; });
@@ -1339,6 +1379,7 @@ export function planNativeTransaction(
   ledger?: SourceLedger,
   rawCaret?: number,
   parseCandidate: typeof parse = parse,
+  tableEscapeCaret?: number,
 ): NativePlan {
   if (!tr.docChanged) throw Error('原生补丁规划器只接受文档事务');
   const heading = planHeadingStartEdit({ source, state, transaction: tr, ranges, position, fallbackEol, ledger });
@@ -1370,6 +1411,8 @@ export function planNativeTransaction(
     const listLift = listJoinPlan(source, state, tr, position);
     if (listLift) return listLift;
   }
+  const tableEscape = tableEscapePlan(source, state, tr, ranges, fallbackEol);
+  if (tableEscape) return tableEscape;
   // Table alignment can update several cell attributes in one atomic edit.
   const table = tableCommandPlan(source, state, tr, ranges, fallbackEol, parseCandidate);
   if (table) return table;
@@ -1465,8 +1508,19 @@ export function planNativeTransaction(
     if (from > to || (step.from === step.to && from !== to)) throw Error('选区边界无法唯一映射到原文');
     const inTableCell = selectionInsideTableCell(state, step.from, step.to);
     const visibleInsert = inTableCell ? encodeTableCellText(insert) : insert;
-    const sourceInsert = visibleInsert.replace(/\n/g, eolForLine(source, from, fallbackEol));
+    const eol = eolForLine(source, from, fallbackEol);
+    const sourceInsert = visibleInsert.replace(/\n/g, eol);
     const resolved = state.doc.resolve(step.from);
+    if (insert && step.from === step.to && step.from === tableEscapeCaret) {
+      // The new empty line can borrow a neighbouring separator until the
+      // author writes on it. Restore separation from both blocks at that point.
+      const prefix = resolved.index(0) > 0 && !/\r?\n[\t ]*\r?\n$/.test(source.slice(0, from)) ? eol : '';
+      const following = source.slice(to);
+      const suffix = /\S/u.test(following) && !/^\r?\n[\t ]*\r?\n/.test(following) ? eol : '';
+      const patches = [{ from, to, insert: prefix + sourceInsert + suffix }];
+      return { patches, candidate: applyNativePatches(source, patches), kind: 'text', continuesTableEscape: true,
+        sourceCaret: from + prefix.length + sourceInsert.length };
+    }
     if (!inTableCell && step.from === step.to && resolved.depth >= 2 &&
         resolved.parent.type.name === 'paragraph' && resolved.parent.content.size === 0 &&
         resolved.node(-1).type.name === 'list_item' && resolved.node(-1).attrs.task === true &&

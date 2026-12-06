@@ -4725,6 +4725,25 @@ it("生产 main 工具栏新建两列表格并通过正式 Bridge 快照", async
     message.requestID === "snapshot-table")).toMatchObject({ text: expected, revision: 1 });
 });
 
+it("表格跳出创建的空段落可通过正式 Bridge 保存并撤销", async () => {
+  const h = await bootMain();
+  const raw = "\uFEFF| A |\r\n| --- |\r\n| 下 |\r\n";
+  const documentID = "doc-table-escape";
+  h.receive({ type: "loadDocument", requestID: "load-escape", documentID, revision: 0, text: raw });
+  const editor = h.editorHost().querySelector<HTMLElement>("#editor")!;
+
+  const esc = new h.dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true });
+  expect(editor.dispatchEvent(esc)).toBe(false);
+  expect(h.stateMessages().at(-1)?.state).toMatchObject({ revision: 1, saveEligible: true, canUndo: true });
+  h.receive({ type: "createSnapshot", requestID: "save-escape", documentID, revision: 1 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: `${raw}\r\n`, revision: 1,
+    imageOwnership: { raw: `${raw}\r\n`, imageURIs: [] } });
+
+  h.receive({ type: "executeCommand", requestID: "undo-escape", documentID, revision: 1, command: "undo" });
+  h.receive({ type: "createSnapshot", requestID: "save-undo-escape", documentID, revision: 2 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 2 });
+});
+
 it("生产 main 任务 checkbox 通过 Bridge 发布单字符切换与历史", async () => {
   const h = await bootMain();
   const input = "- [ ] 中文任务\r\n- [X] 保持\r\n";
