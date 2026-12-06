@@ -13,7 +13,7 @@ import {
   type SourceLedger,
   type SourceRange,
 } from "./source-ledger";
-import { applyNativePatches, planNativeTransaction, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
+import { applyNativePatches, planNativeTransaction, taskShortcutSourceRange, type NativePatch, type NativePlan, type NativeAnchor } from "./source-transaction";
 import { eolForLine, mapRawOffset, RejectedNativeEdit, topLevelBlockContentEnd, type NativePlacement } from './native-source-edit';
 import { createInkoraProjectionState, type EditorStateOptions } from "./editor-session";
 import { listGapProjection, sameListContent } from "./list-gap-projection";
@@ -27,7 +27,7 @@ import { planBlockMathInsertion, type BlockMathSource } from "./block-math-sourc
 import { horizontalRuleCandidates } from "./horizontal-rule-source";
 import { DEFAULT_MERMAID_SOURCE } from "./mermaid-preview";
 import { planTableFormatting } from "./table-source-format";
-import { headingStepMeta } from "./block-editing";
+import { headingStepMeta, rememberTaskPairClosure, rememberTaskShortcutUndo, taskShortcutInput, taskShortcutInputMeta, taskShortcutUndo, taskShortcutUndoMeta } from "./block-editing";
 import { isHeadingStepCommand } from "./bridge";
 import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 
@@ -448,7 +448,7 @@ function completedTaskMarkerCaret(beforeRaw: string, beforeDoc: PMNode, ledger: 
   if (plan.kind !== 'text' || plan.patches.length !== 1 || parsed.issues.length ||
       ledger.sourceLength !== beforeRaw.length || ledger.docSize !== beforeDoc.content.size) return;
   const patch = plan.patches[0];
-  if (patch.from !== patch.to || patch.insert !== ' ' ||
+  if (patch.from !== patch.to || !/^[ xX]$/.test(patch.insert) ||
       beforeRaw.slice(patch.from - 1, patch.from + 1) !== '[]') return;
   const left = ledger.spans.filter(span => span.visible && span.role === 'text' &&
     span.sourceStart === patch.from - 1 && span.sourceEnd === patch.from && span.text === '[');
@@ -461,16 +461,16 @@ function completedTaskMarkerCaret(beforeRaw: string, beforeDoc: PMNode, ledger: 
   if (resolved.parent.type.name !== 'paragraph' || resolved.parentOffset !== 1 ||
       resolved.depth < 2 || resolved.index(-1) !== 0 || resolved.node(-1).type.name !== 'list_item' ||
       resolved.node(-1).attrs.task ||
-      !EditorState.create({ doc: beforeDoc }).tr.insertText(' ', point).doc.eq(target)) return;
+      !EditorState.create({ doc: beforeDoc }).tr.insertText(patch.insert, point).doc.eq(target)) return;
   const itemPos = resolved.before(resolved.depth - 1);
   const item = target.nodeAt(itemPos), paragraph = item?.firstChild;
-  const visualPrefix = /^\[ \](?:[\t ]+|$)/.exec(paragraph?.textContent ?? '')?.[0];
-  const rawPrefix = /^\[ \](?:[\t ]+|(?=\r?\n|$))/.exec(plan.candidate.slice(patch.from - 1))?.[0];
+  const visualPrefix = /^\[[ xX]\](?:[\t ]+|$)/.exec(paragraph?.textContent ?? '')?.[0];
+  const rawPrefix = /^\[[ xX]\](?:[\t ]+|(?=\r?\n|$))/.exec(plan.candidate.slice(patch.from - 1))?.[0];
   if (!item || item.attrs.task || !paragraph || !visualPrefix || !rawPrefix ||
       !paragraph.firstChild?.isText || paragraph.firstChild.marks.length ||
       paragraph.firstChild.text!.length < visualPrefix.length) return;
   const content = item.content.replaceChild(0, paragraph.copy(paragraph.content.cut(visualPrefix.length)));
-  const task = item.type.create({ ...item.attrs, task: true, checked: false, stateChar: ' ' }, content, item.marks);
+  const task = item.type.create({ ...item.attrs, task: true, checked: patch.insert !== ' ', stateChar: patch.insert }, content, item.marks);
   const expected = EditorState.create({ doc: target }).tr.replaceWith(itemPos, itemPos + item.nodeSize, task).doc;
   if (!expected.eq(parsed.doc)) return;
   const nextLedger = baseLedger(plan.candidate, parsed);
@@ -753,6 +753,8 @@ export class SourceAuthoritySession {
   }
   get sourceAccessible(): boolean { return !this.composing; }
 
+  private taskBracketPair?: { doc: PMNode; head: number };
+
   applyAutoPair(transaction: Transaction, edits: ReadonlyArray<{
     from: number; to: number; insert: string; expected?: string;
   }>): boolean {
@@ -773,6 +775,8 @@ export class SourceAuthoritySession {
       if (parsed.issues.length || !parsed.doc.eq(transaction.doc)) return false;
       const target = this.state.apply(transaction);
       this.accept(raw, target, patches, before, 'markdown punctuation pair', undefined, transaction.mapping);
+      this.taskBracketPair = edits.length === 1 && edits[0].from === edits[0].to && edits[0].insert === '[]'
+        ? { doc: this.state.doc, head: this.state.selection.head } : undefined;
       this.logicalRevision++;
       return true;
     } catch {
@@ -2188,6 +2192,12 @@ export class SourceAuthoritySession {
   }
 
   dispatch(transaction: Transaction): boolean {
+    const undoShortcut = transaction.getMeta(taskShortcutUndoMeta);
+    if (undoShortcut !== undefined) {
+      return !transaction.docChanged && transaction.before === this.state.doc &&
+        undoShortcut === taskShortcutUndo(this.state) &&
+        undoShortcut.before === this.past.at(-1)?.state.doc && this.undo();
+    }
     const before = this.currentRaw;
     const accepted = this.dispatchTransaction(transaction);
     if (accepted && before !== this.currentRaw && !this.composing) {
@@ -2242,8 +2252,13 @@ export class SourceAuthoritySession {
     }
 
     const before = this.snapshot();
+    const taskBracketPair = this.taskBracketPair;
+    this.taskBracketPair = undefined;
     let attemptedRaw: string | undefined;
     try {
+      if (transaction.getMeta(taskShortcutInputMeta) !== undefined && (this.composing || compositionId !== undefined)) {
+        throw Error('组合输入期间不能转换任务快捷标记');
+      }
       // D fragments are read-only in the visual projection, including a
       // selection covering the whole atom. Only an explicit source commit
       // authorizes removing/changing their raw bytes (GATE-002/GATE-004).
@@ -2257,13 +2272,19 @@ export class SourceAuthoritySession {
         }
       });
       let tr = transaction;
+      const context = this.projectionContext();
+      const shortcut = taskShortcutInput(tr);
+      if (shortcut && !taskShortcutSourceRange(this.currentRaw, context.ledger, shortcut)) {
+        // Escapes and entities may display the same brackets. In that case
+        // retain the typed space as a normal edit at the original caret.
+        tr = this.state.tr.insertText(' ', shortcut.to);
+      }
       const step = tr.steps[0]?.toJSON() as { stepType?: string; from?: number; to?: number; slice?: { content?: Array<{ text?: string }> } } | undefined;
       const insert = step?.stepType === 'replace' && !(step.slice?.content ?? []).some(node => node.text === undefined)
         ? (step.slice?.content ?? []).map(node => node.text ?? '').join('') : '';
       if (step?.from !== undefined && step.from === step.to && /^ +$/.test(insert)) {
         tr = tr.removeMark(step.from, step.from + insert.length);
       }
-      const context = this.projectionContext();
       const headingStep = tr.getMeta(headingStepMeta);
       let heading: SourceBlockFormatPlan | undefined;
       if (isHeadingStepCommand(headingStep) && this.canProveDocumentChange) {
@@ -2342,8 +2363,10 @@ export class SourceAuthoritySession {
         const { anchor, head } = target.selection;
         target = target.apply(layout.setSelection(TextSelection.create(layout.doc, anchor, head)));
       }
-      if (!placement && !this.composing) sourceCaret = completedTaskMarkerCaret(before.raw, before.state.doc,
-        context.ledger, plan, parsed, target.doc) ?? sourceCaret;
+      const completedTaskCaret = !placement && !this.composing
+        ? completedTaskMarkerCaret(before.raw, before.state.doc, context.ledger, plan, parsed, target.doc)
+        : undefined;
+      sourceCaret = completedTaskCaret ?? sourceCaret;
       const compositionOwner = this.planCompositionOwner(plan, target);
       if (this.projection.compositionOwner && !compositionOwner && !parsed.doc.eq(target.doc)) throw Error('组合输入事务超出已证明 owner');
       // Empty ATX delimiter whitespace belongs to the source prefix, never to
@@ -2382,6 +2405,10 @@ export class SourceAuthoritySession {
         this.issues = parsed.issues;
         this.rawSelection = { anchor: semanticCaret, head: semanticCaret, affinity: 'right' };
         if (!this.setRawSelection(semanticCaret, semanticCaret, 'right')) throw Error(this.diagnostic);
+        if (completedTaskCaret !== undefined && taskBracketPair?.doc === before.state.doc &&
+            before.state.selection.empty && taskBracketPair.head === before.state.selection.head) {
+          rememberTaskPairClosure(this.state);
+        }
         if (!this.compositionGroup) { this.past.push(before); this.future = []; }
         this.version++;
         this.unresolvedIntent = null;
@@ -2390,9 +2417,10 @@ export class SourceAuthoritySession {
         return true;
       }
       const selectionProof = heading ? { ...heading.selection, affinity: before.rawSelection.affinity }
-        : plan.kind === 'list-format' ? 'list' : undefined;
+        : plan.kind === 'list-format' && !placement ? 'list' : undefined;
       this.accept(plan.candidate, target, plan.patches, before, `PM ${plan.kind}`, sourceCaret, tr.mapping, compositionOwner,
         plan.sourceBoundary, plan.kind === 'projection-sync', placement, selectionProof);
+      if (taskShortcutInput(tr)) rememberTaskShortcutUndo(this.state, tr);
       if (plan.kind === 'table-escape' && sourceCaret !== undefined) {
         this.projection = { ...this.projection, tableEscapeCaret: target.selection.head };
       } else if (plan.continuesTableEscape) {

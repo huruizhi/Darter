@@ -7,7 +7,7 @@ import MarkdownIt from 'markdown-it';
 import { parse } from './source-document';
 import { buildSourceLedger, sourceToVisual, visualToSource, type SourceLedger } from './source-ledger';
 import { listGapProjection, sameListContent } from './list-gap-projection';
-import { listItemDepth } from './block-editing';
+import { listItemDepth, taskShortcutInput, taskShortcutInputMeta, taskShortcutMarker, type TaskShortcutInput } from './block-editing';
 import { lineTable, type AcceptedListMarker } from './source-token-provenance';
 
 import { applyNativePatches, eolForLine, RejectedNativeEdit, type NativeRange, type NativePatch, type NativePlan, type LegacyNativePlan, type NativeAnchor, type SourcePosition } from './native-source-edit';
@@ -1165,6 +1165,46 @@ function listSourceItems(source: string, state: EditorState, parseCandidate: typ
   };
 }
 
+export function taskShortcutSourceRange(source: string, ledger: SourceLedger, input: TaskShortcutInput) {
+  // A directed range ends to the left of any opening marks on the label.
+  const mapped = visualToSource(ledger, input.from, input.to);
+  if (!mapped.ok) return;
+  const { anchor: from, head: to } = mapped;
+  const prefix = taskShortcutMarker.exec(source.slice(from, to));
+  if (prefix && (prefix[1] || ' ') === input.stateChar) return { from, to };
+}
+
+function taskShortcutPlan(source: string, tr: Transaction, ledger: SourceLedger | undefined, parseCandidate: typeof parse): NativePlan {
+  const input = taskShortcutInput(tr);
+  if (!input || !ledger) throw Error('任务快捷输入事务超出已证明范围');
+  const range = taskShortcutSourceRange(source, ledger, input);
+  if (!range) throw Error('任务快捷输入缺少原文前缀');
+  const { from, to } = range;
+  const insert = `${input.kind === 'paragraph' ? '- ' : ''}[${input.stateChar}] `;
+  const patches = [{ from, to, insert }];
+  const candidate = applyNativePatches(source, patches);
+  const parsed = parseCandidate(candidate);
+  let expected = tr.doc;
+  if (input.joined) {
+    const head = tr.selection.$head;
+    const listPos = head.before(head.depth - 2);
+    const tight = parsed.doc.nodeAt(listPos)?.attrs.tight;
+    // Joining across blank lines can loosen this one list. Its actual spacing
+    // comes from the source, and the rest of the resulting tree must match.
+    if (typeof tight === 'boolean') {
+      expected = EditorState.create({ doc: expected }).tr.setNodeAttribute(listPos, 'tight', tight).doc;
+    }
+  }
+  if (parsed.issues.length || !parsed.doc.eq(expected)) throw Error('任务快捷输入补丁与当前投影不匹配');
+  const sourceCaret = from + insert.length;
+  return {
+    patches, candidate, kind: input.joined ? 'list-format' : 'projection-sync',
+    resolvePlacement: target => ({
+      sourceCaret, sourceBoundary: { pmPos: target.selection.head, sourceOffset: sourceCaret },
+    }),
+  };
+}
+
 function taskListFormatPlan(
   source: string, state: EditorState, tr: Transaction, position: SourcePosition, parseCandidate: typeof parse,
 ): NativePlan {
@@ -1382,6 +1422,7 @@ export function planNativeTransaction(
   tableEscapeCaret?: number,
 ): NativePlan {
   if (!tr.docChanged) throw Error('原生补丁规划器只接受文档事务');
+  if (tr.getMeta(taskShortcutInputMeta) !== undefined) return taskShortcutPlan(source, tr, ledger, parseCandidate);
   const heading = planHeadingStartEdit({ source, state, transaction: tr, ranges, position, fallbackEol, ledger });
   if (heading) return heading;
   const emptyParagraph = planEmptyParagraphEdit(source, state, tr, ranges, position, fallbackEol);

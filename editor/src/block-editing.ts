@@ -27,7 +27,7 @@ import {
   splitListItem,
   wrapInList,
 } from "prosemirror-schema-list";
-import { Plugin, TextSelection, type Selection, type Transaction, type Command } from "prosemirror-state";
+import { Plugin, TextSelection, type EditorState, type Selection, type Transaction, type Command } from "prosemirror-state";
 import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { withFormatProof, type FormatProof } from "./format-proof";
@@ -137,6 +137,18 @@ export function selectedListItemDepth({ $from, $to }: Selection): number {
   return depth && depth === listItemDepth($to) && $from.before(depth) === $to.before(depth) ? depth : 0;
 }
 
+function joinDefaultBulletLists(tr: Transaction): void {
+  const position = tr.selection.$from;
+  const depth = listItemDepth(position);
+  const isDefaultBulletList = (node: PMNode | null) =>
+    node?.type === inkoraSchema.nodes.bullet_list && node.attrs.bullet === "-";
+  const from = position.before(depth - 1);
+  const to = position.after(depth - 1);
+  // CommonMark merges adjacent lists with the same marker across blank lines.
+  if (isDefaultBulletList(tr.doc.resolve(to).nodeAfter)) tr.join(to);
+  if (isDefaultBulletList(tr.doc.resolve(from).nodeBefore)) tr.join(from);
+}
+
 export const toggleTaskList: Command = (state, dispatch, view) => {
   const { $from, $to } = state.selection;
   const depth = selectedListItemDepth(state.selection);
@@ -152,13 +164,7 @@ export const toggleTaskList: Command = (state, dispatch, view) => {
     const position = tr.selection.$from;
     const depth = listItemDepth(position);
     tr.setNodeAttribute(position.before(depth), "task", true);
-    const isDefaultBulletList = (node: PMNode | null) =>
-      node?.type === inkoraSchema.nodes.bullet_list && node.attrs.bullet === "-";
-    const from = position.before(depth - 1);
-    const to = position.after(depth - 1);
-    // CommonMark merges adjacent lists with the same marker across blank lines.
-    if (isDefaultBulletList(tr.doc.resolve(to).nodeAfter)) tr.join(to);
-    if (isDefaultBulletList(tr.doc.resolve(from).nodeBefore)) tr.join(from);
+    joinDefaultBulletLists(tr);
     dispatch(tr.setMeta("inkoraFormatTaskList", true));
   }), view);
 };
@@ -202,6 +208,22 @@ const splitTaskListItem: Command = (state, dispatch, view) => {
 
 type EmptyListEnter = { doc: PMNode; head: number };
 const listEnterSequences = new WeakMap<EditorView, EmptyListEnter>();
+const taskPairClosures = new WeakSet<EditorState>();
+const taskShortcutUndos = new WeakMap<EditorState, Transaction>();
+
+export function rememberTaskPairClosure(state: EditorState): void {
+  taskPairClosures.add(state);
+}
+
+export function rememberTaskShortcutUndo(state: EditorState, shortcut: Transaction): void {
+  taskShortcutUndos.set(state, shortcut);
+}
+
+export const taskShortcutUndoMeta = "inkoraUndoTaskShortcut";
+
+export function taskShortcutUndo(state: EditorState): Transaction | undefined {
+  return taskShortcutUndos.get(state);
+}
 
 // Empty items split on the first Enter, and leave the list on the next
 // consecutive Enter. Only the exact accepted document/caret can continue it.
@@ -336,15 +358,26 @@ export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
   }
   const bindings = keymap(commands);
   const reset = (view: EditorView) => { listEnterSequences.delete(view); return false; };
+  const clearPairClosure = (view: EditorView) => { taskPairClosures.delete(view.state); return reset(view); };
   return new Plugin({
     ...bindings.spec,
     props: {
       handleKeyDown(view, event) {
+        const paired = taskPairClosures.delete(view.state);
+        if (!view.composing && !event.isComposing && event.keyCode !== 229 &&
+            !event.metaKey && !event.altKey && !event.ctrlKey) {
+          if (paired && event.key === "]") return true;
+          const shortcut = event.key === "Backspace" && !event.shiftKey && taskShortcutUndo(view.state);
+          if (shortcut) {
+            view.dispatch(view.state.tr.setMeta(taskShortcutUndoMeta, shortcut));
+            return true;
+          }
+        }
         if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
             event.isComposing || view.composing) reset(view);
         return bindings.props.handleKeyDown?.call(bindings, view, event) ?? false;
       },
-      handleDOMEvents: { pointerdown: reset, mousedown: reset, blur: reset, compositionstart: reset },
+      handleDOMEvents: { pointerdown: clearPairClosure, mousedown: clearPairClosure, blur: clearPairClosure, compositionstart: clearPairClosure },
     },
     view: initialView => ({
       update(view) {
@@ -380,6 +413,71 @@ const bulletListInputRule = wrappingInputRule(
   (match) => ({ bullet: match[1], tight: true }),
 );
 
+export const taskShortcutInputMeta = "inkoraTaskShortcutInput";
+export const taskShortcutMarker = /^[\t ]*\[([ xX]?)\]$/;
+export type TaskShortcutInput = {
+  from: number;
+  to: number;
+  stateChar: string;
+  kind: "paragraph" | "listItem";
+  joined: boolean;
+};
+
+// Preserve the rule's original target even if another caller appends steps
+// or substitutes its metadata before the source planner sees the transaction.
+const taskShortcutTargets = new WeakMap<Transaction, {
+  input: TaskShortcutInput; doc: PMNode; selection: Selection; stepCount: number;
+}>();
+
+export function taskShortcutInput(tr: Transaction): TaskShortcutInput | undefined {
+  const target = taskShortcutTargets.get(tr);
+  if (target && tr.getMeta(taskShortcutInputMeta) === target.input &&
+      tr.doc === target.doc && tr.steps.length === target.stepCount && tr.selection.eq(target.selection)) return target.input;
+}
+
+const taskShortcutInputRule = new InputRule(
+  /^[\t ]*\[([ xX]?)\] $/,
+  (state, match, from, to) => {
+    const $from = state.doc.resolve(from);
+    const { paragraph, list_item, bullet_list, blockquote } = inkoraSchema.nodes;
+    const marker = $from.parent.firstChild;
+    // The final space must be brand new, rather than a composition replay
+    // or a range replacement. Only plain text at the paragraph start qualifies.
+    if ($from.parent.type !== paragraph || $from.parentOffset !== 0 ||
+        to - from !== match[0].length - 1 ||
+        marker?.isText !== true || marker.marks.length ||
+        marker.text?.slice(0, to - from) !== match[0].slice(0, -1)) return null;
+    const depth = listItemDepth($from);
+    if (depth ? depth !== $from.depth - 1 || $from.index(-1) !== 0 || $from.node(depth).attrs.task
+      : $from.depth !== 1 && $from.node(-1).type !== blockquote) return null;
+
+    const stateChar = match[1] || " ";
+    const attrs = { task: true, checked: stateChar.toLowerCase() === "x", stateChar };
+    const suffix = state.doc.resolve(to).nodeAfter;
+    // Existing whitespace becomes part of the hidden GFM separator.
+    const separator = suffix?.isText && !suffix.marks.length ? /^[\t ]*/.exec(suffix.text!)![0].length : 0;
+    const tr = state.tr.delete(from, to + separator);
+    tr.setSelection(TextSelection.create(tr.doc, from));
+    let joined = false;
+    if (depth) {
+      const item = $from.node(depth);
+      tr.setNodeMarkup($from.before(depth), undefined, { ...item.attrs, ...attrs });
+    } else {
+      const point = tr.doc.resolve(from);
+      const range = point.blockRange(point)!;
+      tr.wrap(range, [{ type: bullet_list, attrs: { bullet: "-", tight: true } }, { type: list_item, attrs }]);
+      const beforeJoin = tr.steps.length;
+      joinDefaultBulletLists(tr);
+      joined = tr.steps.length !== beforeJoin;
+    }
+    const input: TaskShortcutInput = Object.freeze({ from, to, stateChar, kind: depth ? "listItem" : "paragraph", joined });
+    tr.setMeta(taskShortcutInputMeta, input);
+    taskShortcutTargets.set(tr, { input, doc: tr.doc, selection: tr.selection, stepCount: tr.steps.length });
+    return tr;
+  },
+  { inCodeMark: false },
+);
+
 const codeBlockInputRule = textblockTypeInputRule(
   /^```([A-Za-z0-9_-]+)?\s$/,
   inkoraSchema.nodes.code_block,
@@ -406,6 +504,7 @@ export const blockInputRules = [
   blockquoteInputRule,
   orderedListInputRule,
   bulletListInputRule,
+  taskShortcutInputRule,
   codeBlockInputRule,
   horizontalRuleInputRule,
 ] as const;

@@ -23,6 +23,136 @@ function type(text:string) {
     if(!v.someProp('handleTextInput',fn=>fn(v,from,to,char,()=>tr)))v.dispatch(tr);
   }
 }
+function press(keys: string) {
+  for (const key of keys) {
+    const event = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    if (view().dom.dispatchEvent(event)) type(key);
+  }
+}
+
+it.each([
+  ['[ ] sd', '- [ ] sd'],
+  ['[] sd', '- [ ] sd'],
+  ['[x] sd', '- [x] sd'],
+  ['[X] sd', '- [X] sd'],
+  ['- [ sd', '- [ ] sd'],
+  ['- [ ] sd', '- [ ] sd'],
+  ['- [] sd', '- [ ] sd'],
+  ['- [x sd', '- [x] sd'],
+  ['- [x] sd', '- [x] sd'],
+  ['1. [X] sd', '1. [X] sd'],
+  ['* [] sd', '* [ ] sd'],
+  ['+ [] sd', '+ [ ] sd'],
+])('types %j with automatic bracket pairing', (keys, expected) => {
+  boot('');
+  press(keys);
+  expect(runtime.status.unresolved, (runtime as unknown as { session: { diagnostic: string } }).session.diagnostic).toBe(false);
+  expect(runtime.getText()).toBe(expected);
+  expect(view().state.doc.textContent).toBe('sd');
+  expect(view().dom.querySelector<HTMLInputElement>('.inkora-task-checkbox')?.checked)
+    .toBe(/\[[xX]\]/.test(expected));
+  expect(runtime.directedSelection).toEqual({ selectionAnchor: expected.length, selectionHead: expected.length });
+});
+
+it.each([
+  { raw: '\uFEFF> [X]**正文**\r\n\r\n尾\r\n', at: 6, expected: '\uFEFF> - [X] **正文**\r\n\r\n尾\r\n', caret: 9, lists: 1 },
+  { raw: '- 上\n\n[]\n- 下', at: 7, expected: '- 上\n\n- [ ] \n- 下', caret: 11, lists: 1 },
+  { raw: '[]\n- 下', at: 2, expected: '- [ ] \n- 下', caret: 6, lists: 1 },
+  { raw: '03. []正文', at: 6, expected: '03. [ ] 正文', caret: 8, lists: 1 },
+  { raw: '[ ]  正文', at: 3, expected: '- [ ]   正文', caret: 6, lists: 1 },
+])('normalizes only the shortcut prefix in $raw', ({ raw, at, expected, caret, lists }) => {
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: at, head: at }).ok).toBe(true);
+  press(' ');
+  expect(runtime.status.unresolved, (runtime as unknown as { session: { diagnostic: string } }).session.diagnostic).toBe(false);
+  expect(runtime.getText()).toBe(expected);
+  expect(view().dom.querySelectorAll('ul, ol')).toHaveLength(lists);
+  expect(runtime.directedSelection).toEqual({ selectionAnchor: caret, selectionHead: caret });
+});
+
+it.each(['x', 'X'])('activates an existing ordered-list marker as soon as %s is typed inside []', stateChar => {
+  const raw = '03. []';
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: 5, head: 5 }).ok).toBe(true);
+  press(stateChar);
+  expect(runtime.getText()).toBe(`03. [${stateChar}]`);
+  expect(view().dom.querySelector<HTMLInputElement>('.inkora-task-checkbox')?.checked).toBe(true);
+  expect(runtime.directedSelection).toEqual({ selectionAnchor: 7, selectionHead: 7 });
+  expect(runtime.status.unresolved).toBe(false);
+});
+
+it('keeps a literal closing bracket in a task loaded from disk', () => {
+  const raw = '- [x] ';
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: 6, head: 6 }).ok).toBe(true);
+  press(']');
+  expect(runtime.getText()).toBe('- [x] ]');
+  expect(view().state.doc.textContent).toBe(']');
+  expect(runtime.status.unresolved).toBe(false);
+});
+
+it('skips only the first closing bracket after an automatic pair becomes a task marker', () => {
+  boot('');
+  press('- [x]]');
+  expect(runtime.getText()).toBe('- [x] ]');
+  expect(view().state.doc.textContent).toBe(']');
+  expect(runtime.status.unresolved).toBe(false);
+});
+
+it('does not apply the shortcut to a space entered during composition', () => {
+  const raw = '[x]';
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: 3, head: 3 }).ok).toBe(true);
+  view().dom.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+  type(' ');
+  view().dom.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true }));
+  expect(runtime.getText()).toBe('[x] ');
+  expect(view().dom.querySelector('.inkora-task-checkbox')).toBeNull();
+  expect(runtime.status.unresolved).toBe(false);
+});
+
+it('keeps an escaped bracket prefix literal when a space is entered', () => {
+  const raw = '\\[x]';
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: 4, head: 4 }).ok).toBe(true);
+  press(' ');
+  expect(runtime.getText()).toBe(raw + ' ');
+  expect(view().dom.querySelector('.inkora-task-checkbox')).toBeNull();
+  expect(runtime.status.unresolved).toBe(false);
+});
+
+it.each(['Backspace', 'undo'])('undoes only the task shortcut with %s', command => {
+  boot('');
+  press('[x]');
+  press(' ');
+  expect(runtime.getText()).toBe('- [x] ');
+  if (command === 'undo') expect(runtime.undo()).toBe(true);
+  else {
+    const event = new dom.window.KeyboardEvent('keydown', { key: command, keyCode: 8, bubbles: true, cancelable: true });
+    expect(view().dom.dispatchEvent(event)).toBe(false);
+  }
+  expect(runtime.getText()).toBe('[x]');
+  expect(view().state.doc.textContent).toBe('[x]');
+  expect(runtime.status.unresolved).toBe(false);
+  expect(runtime.directedSelection).toEqual({ selectionAnchor: 3, selectionHead: 3 });
+  expect(runtime.redo()).toBe(true);
+  expect(runtime.getText()).toBe('- [x] ');
+});
+
+it('rejects an unrelated edit appended to the task shortcut transaction', () => {
+  const raw = '[]\n\n后';
+  boot(raw);
+  expect(runtime.navigateRawRange(raw, { anchor: 2, head: 2 }).ok).toBe(true);
+  const v = view(), dispatch = v.dispatch;
+  let captured: Parameters<EditorView['dispatch']>[0] | undefined;
+  v.dispatch = tr => { captured = tr; };
+  press(' ');
+  v.dispatch = dispatch;
+  expect(captured?.getMeta('inkoraTaskShortcutInput')).toBeDefined();
+  v.dispatch(captured!.insertText('X', captured!.doc.content.size - 1));
+  expect(runtime.getText()).toBe(raw);
+  expect(runtime.status).toMatchObject({ unresolved: true, canUndo: false });
+});
 it.each([
   {raw:'-[]',at:1,expected:'- []',checkbox:false},
   {raw:'- []',at:3,expected:'- [ ]',checkbox:true},
@@ -93,7 +223,9 @@ it('does not accept unrelated edits appended to a genuine wrapping input rule',(
 });
 it('completes a marker after an already accepted visible trailing space',()=>{
   boot('- []');
-  expect(runtime.navigateRawRange('- []',{anchor:4,head:4}).ok).toBe(true);type(' ');
+  expect(runtime.navigateRawRange('- []',{anchor:4,head:4}).ok).toBe(true);
+  // Seed literal trailing whitespace without running the new shortcut first.
+  view().dispatch(view().state.tr.insertText(' '));
   expect(runtime.getText()).toBe('- [] ');
   expect(view().state.doc.resolve(4).parent.textContent).toBe('[] ');
   view().dispatch(view().state.tr.setSelection(TextSelection.create(view().state.doc,4)));
