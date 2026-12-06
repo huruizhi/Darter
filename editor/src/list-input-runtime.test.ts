@@ -524,6 +524,17 @@ it.each(['- abc','- [ ] abc'])('keeps selected-text Enter splitting list items i
   expect(result.doc.firstChild!.child(0).textContent).toBe('a');
   expect(result.doc.firstChild!.child(1).textContent).toBe('c');
 });
+
+it.each([{ isComposing: true, keyCode: 13 }, { keyCode: 229 }])('leaves IME confirmation Enter alone: %j', flags => {
+  const raw = '- a\n- ';
+  const { runtime, view, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  const confirm = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...flags });
+  view.dom.dispatchEvent(confirm);
+  expect(confirm.defaultPrevented).toBe(false);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+  expect(view.state.selection.$from.depth).toBe(3);
+});
 it('continues ordinary Enter inside a middle list source gap',()=>{
   const {runtime,view,dom}=setup('- a\n- \n- b');
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc,8)));

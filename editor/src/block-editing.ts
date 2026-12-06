@@ -336,13 +336,15 @@ export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
     taskPairClosures.delete(view.state);
     return false;
   };
+  const isCompositionKey = (view: EditorView, event: KeyboardEvent) =>
+    view.composing || event.isComposing || event.keyCode === 229;
   return new Plugin({
     ...bindings.spec,
     props: {
       handleKeyDown(view, event) {
         const paired = taskPairClosures.delete(view.state);
-        if (!view.composing && !event.isComposing && event.keyCode !== 229 &&
-            !event.metaKey && !event.altKey && !event.ctrlKey) {
+        if (isCompositionKey(view, event)) return false;
+        if (!event.metaKey && !event.altKey && !event.ctrlKey) {
           if (paired && event.key === "]") return true;
           const shortcut = event.key === "Backspace" && !event.shiftKey && taskShortcutUndo(view.state);
           if (shortcut) {
@@ -352,7 +354,14 @@ export function createBlockKeymap(proveFormat?: FormatProof): Plugin {
         }
         return bindings.props.handleKeyDown?.call(bindings, view, event) ?? false;
       },
-      handleDOMEvents: { pointerdown: clearPairClosure, mousedown: clearPairClosure, blur: clearPairClosure, compositionstart: clearPairClosure },
+      handleDOMEvents: {
+        // Skip ProseMirror's native Enter fallback without canceling IME confirmation.
+        keydown: (view, event) => isCompositionKey(view, event),
+        pointerdown: clearPairClosure,
+        mousedown: clearPairClosure,
+        blur: clearPairClosure,
+        compositionstart: clearPairClosure,
+      },
     },
   });
 }
