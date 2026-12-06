@@ -40,6 +40,7 @@ type CompositionHeadingOwner = {
 export type ProjectionAudit = {
   kind: 'exact' | 'anchored';
   compositionOwner?: CompositionHeadingOwner;
+  tableEscapeCaret?: number;
   reason: string;
   anchors: ProjectionAnchor[];
   provenance: string[];
@@ -98,6 +99,7 @@ type CompositionGroup = {
   future: Snapshot[];
   diagnostic: string;
   unresolvedIntent: SourceAuthoritySession['unresolvedIntent'];
+  continuesTableEscape?: boolean;
 };
 
 type ProjectionContext = {
@@ -1957,7 +1959,7 @@ export class SourceAuthoritySession {
       this.past = [...group.past];
       this.future = [...group.future];
     } else {
-      this.past = [...group.past, group.before];
+      this.past = group.continuesTableEscape ? [...group.past] : [...group.past, group.before];
       this.future = [];
     }
   }
@@ -2434,7 +2436,7 @@ export class SourceAuthoritySession {
           }
         }, this.preferredEol, context.ledger,
         this.rawSelection.anchor === this.rawSelection.head ? this.rawSelection.head : undefined,
-        this.pendingMathFence === undefined ? raw => this.parseSource(raw) : undefined);
+        this.pendingMathFence === undefined ? raw => this.parseSource(raw) : undefined, this.projection.tableEscapeCaret);
       attemptedRaw = plan.candidate;
       let target = this.state.apply(tr);
       const placement = plan.resolvePlacement?.(target);
@@ -2525,6 +2527,13 @@ export class SourceAuthoritySession {
         : plan.kind === 'list-format' ? 'list' : undefined;
       this.accept(plan.candidate, target, plan.patches, before, `PM ${plan.kind}`, sourceCaret, tr.mapping, compositionOwner,
         plan.sourceBoundary, plan.kind === 'projection-sync', placement, selectionProof);
+      if (plan.kind === 'table-escape' && sourceCaret !== undefined) {
+        this.projection = { ...this.projection, tableEscapeCaret: target.selection.head };
+      } else if (plan.continuesTableEscape) {
+        // The first text in the new paragraph shares the escape's undo unit.
+        if (this.compositionGroup) this.compositionGroup.continuesTableEscape = true;
+        else this.past.pop();
+      }
       if (compositionId !== undefined) this.compactComposition();
       return true;
     } catch (error) {

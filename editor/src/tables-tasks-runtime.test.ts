@@ -3,9 +3,10 @@ import { JSDOM } from "jsdom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEditorRuntime, type EditorRuntime } from "./editor-runtime";
 import { createPasteTransaction } from "./editor-session";
+import { parse } from "./source-document";
 
 const originalDocument = globalThis.document;
 const originalWindow = globalThis.window;
@@ -33,9 +34,11 @@ function runtimeFor(raw: string): {
   Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
   const parent = dom.window.document.querySelector<HTMLElement>("#app")!;
   const runtime = createEditorRuntime(parent, raw, () => {});
-  const view = (runtime as unknown as { view?: EditorView }).view;
-  if (!view) throw new Error("Expected production EditorView");
-  return { dom, parent, runtime, view };
+  return { dom, parent, runtime, get view() {
+    const view = (runtime as unknown as { view?: EditorView }).view;
+    if (!view) throw new Error("Expected production EditorView");
+    return view;
+  } };
 }
 
 function textPositionIn(
@@ -491,7 +494,7 @@ describe("tables and tasks production runtime", () => {
     { key: "Enter", offset: 1, shiftKey: true },
     { key: "Backspace", offset: 0 },
     { key: "Delete", offset: 1 },
-  ])("passes $key (Shift: $shiftKey) through during IME or with command modifiers", ({ key, offset, shiftKey }) => {
+  ])("passes $key (Shift: $shiftKey) through during IME or with unbound modifiers", ({ key, offset, shiftKey }) => {
     const raw = "| A | B |\n| --- | --- |\n| 甲 | 乙 |\n";
     const { dom, runtime, view } = runtimeFor(raw);
     const start = textPositionIn(view, "table_cell", node => node.textContent === "乙");
@@ -502,7 +505,9 @@ describe("tables and tasks production runtime", () => {
 
     // Query the mounted editor handler directly to distinguish its decision
     // from ProseMirror and browser fallback handling of synthetic key events.
-    for (const options of [{ isComposing: true }, { keyCode: 229 }, { metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+    const passthrough = [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { altKey: true },
+      ...(key === "Enter" ? [{ metaKey: true, altKey: true }] : [{ metaKey: true }])];
+    for (const options of passthrough) {
       const event = keyboard(options);
       expect(view.someProp("handleKeyDown", handler => ({ handled: handler(view, event) })))
         .toEqual({ handled: false });
@@ -570,6 +575,226 @@ describe("tables and tasks production runtime", () => {
     expect(runtime.status).toMatchObject({ dirty: true, canUndo: true, saveEligible: true });
     expect(runtime.undo()).toBe(true);
     expect(runtime.getText()).toBe("");
+    runtime.destroy();
+  });
+
+  it.each([
+    ["ArrowDown", { key: "ArrowDown" }, "table_cell", false],
+    ["ArrowUp", { key: "ArrowUp" }, "table_header", true],
+    ["Mod-Enter", { key: "Enter", metaKey: true }, "table_header", false],
+    ["Mod-Shift-Enter", { key: "Enter", metaKey: true, shiftKey: true }, "table_cell", true],
+  ] as const)("escapes a newly inserted table with %s and writes outside it", (_name, keyInit, cellType, before) => {
+    const editor = runtimeFor("");
+    const { dom, runtime, view } = editor;
+    expect(runtime.insertTable()).toBe(true);
+    const raw = "| 列 1 | 列 2 |\n| --- | --- |\n|  |  |";
+    const cell = textPositionIn(view, cellType, () => true);
+    const selection = TextSelection.create(view.state.doc, cell);
+    view.dispatch(view.state.tr.setSelection(selection));
+
+    const key = new dom.window.KeyboardEvent("keydown", { ...keyInit, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(key);
+
+    expect(key.defaultPrevented).toBe(true);
+    expect(view.state.selection.$head.parent.type.name).toBe("paragraph");
+    expect(runtime.status).toMatchObject({ saveEligible: true, unresolved: false });
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: before ? `\n\n${raw}` : `${raw}\n\n` });
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.getText()).toBe(raw);
+    expect(editor.view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.redo()).toBe(true);
+
+    const prose = before ? "前置正文" : "后续正文";
+    editor.view.dispatch(editor.view.state.tr.insertText(prose));
+    const typed = before ? `${prose}\n\n${raw}` : `${raw}\n\n${prose}`;
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    const doc = parse(typed).doc;
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(before ? 1 : 0).eq(selection.$head.node(1))).toBe(true);
+    expect(doc.child(before ? 0 : 1).type.name).toBe("paragraph");
+    expect(doc.child(before ? 0 : 1).textContent).toBe(prose);
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(editor.view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    runtime.destroy();
+  });
+
+  it.each([
+    ["after", false, "前文\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n\r\n\r\n后文", "前文\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n\r\n新正文\r\n\r\n后文"],
+    ["before", true, "前文\r\n\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n\r\n后文", "前文\r\n\r\n新正文\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n\r\n后文"],
+  ] as const)("separates prose on both sides of the new paragraph %s a middle table", (_name, shiftKey, blank, typed) => {
+    const raw = "前文\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n\r\n后文";
+    const { dom, runtime, view } = runtimeFor(raw);
+    const cell = textPositionIn(view, "table_cell", () => true);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, cell)));
+    const key = new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, shiftKey, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(key);
+
+    expect(key.defaultPrevented).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: blank });
+    view.dispatch(view.state.tr.insertText("新正文"));
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    expect(parse(typed).doc.child(shiftKey ? 1 : 2).textContent).toBe("新正文");
+    expect(runtime.undo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    runtime.destroy();
+  });
+
+  it.each([
+    ["above", 50, true],
+    ["below", 180, false],
+  ] as const)("escapes a newly inserted table by clicking canvas %s it", (_name, clientY, before) => {
+    const editor = runtimeFor("");
+    const { dom, runtime, view } = editor;
+    expect(runtime.insertTable()).toBe(true);
+    const raw = "| 列 1 | 列 2 |\n| --- | --- |\n|  |  |";
+    const shell = editor.parent.querySelector<HTMLElement>(".inkora-table-shell")!;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new dom.window.DOMRect(30, 70, 160, 85));
+    const selection = view.state.selection;
+    const press = new dom.window.MouseEvent("mousedown", { clientY, button: 0, bubbles: true, cancelable: true });
+
+    view.dom.dispatchEvent(press);
+
+    expect(press.defaultPrevented).toBe(true);
+    expect(view.hasFocus()).toBe(true);
+    expect(view.state.selection.$head.parent.type.name).toBe("paragraph");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: before ? `\n\n${raw}` : `${raw}\n\n` });
+    const prose = before ? "前置正文" : "后续正文";
+    view.dispatch(view.state.tr.insertText(prose));
+    const typed = before ? `${prose}\n\n${raw}` : `${raw}\n\n${prose}`;
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    expect(runtime.status).toMatchObject({ saveEligible: true, unresolved: false });
+    expect(parse(typed).doc.child(before ? 0 : 1).type.name).toBe("paragraph");
+    expect(runtime.undo()).toBe(true);
+    expect(editor.view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    runtime.destroy();
+  });
+
+  it.each([
+    ["first table", "ArrowUp", "table_header", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n", "\uFEFF\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n", "\uFEFF新正文\r\n\r\n| A |\r\n| --- |\r\n| 值 |\r\n"],
+    ["last table with a terminator", "ArrowDown", "table_cell", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n\r\n", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n\r\n新正文"],
+    ["last table with no terminator", "ArrowDown", "table_cell", "\uFEFF| A |\r\n| --- |\r\n| 值 |", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n\r\n", "\uFEFF| A |\r\n| --- |\r\n| 值 |\r\n\r\n新正文"],
+  ] as const)("preserves BOM and CRLF when escaping from the %s", (_name, key, cellType, raw, blank, typed) => {
+    const editor = runtimeFor(raw);
+    const { dom, runtime, view } = editor;
+    const cell = textPositionIn(view, cellType, () => true);
+    const selection = TextSelection.create(view.state.doc, cell);
+    view.dispatch(view.state.tr.setSelection(selection));
+    // The DOM layout seam reports the selected visual line in the cell.
+    vi.spyOn(view, "endOfTextblock").mockReturnValue(true);
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: blank });
+    view.dispatch(view.state.tr.insertText("新正文"));
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    expect(runtime.undo()).toBe(true);
+    expect(editor.view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: typed });
+    runtime.destroy();
+  });
+
+  it.each([
+    ["nonterminal table", "| A |\n| --- |\n| 下 |\n\n正文", "table_cell", "ArrowDown", false],
+    ["noninitial table", "正文\n\n| A |\n| --- |\n| 下 |", "table_header", "ArrowUp", false],
+    ["nonterminal row", "| A |\n| --- |\n| 下 |", "table_header", "ArrowDown", false],
+    ["noninitial row", "| A |\n| --- |\n| 下 |", "table_cell", "ArrowUp", false],
+    ["wrapped cell above its last visual line", "| A |\n| --- |\n| 下 |", "table_cell", "ArrowDown", false],
+    ["noncollapsed selection", "| A |\n| --- |\n| 下 |", "table_cell", "ArrowDown", true],
+    ["nested table", "> | A |\n> | --- |\n> | 下 |", "table_cell", "Enter", false],
+  ] as const)("leaves normal key handling available in a %s", (name, raw, cellType, key, selectText) => {
+    const { dom, runtime, view } = runtimeFor(raw);
+    const cell = textPositionIn(view, cellType, () => true);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, cell, cell + Number(selectText))));
+    const endOfTextblock = vi.spyOn(view, "endOfTextblock").mockReturnValue(false);
+    const event = new dom.window.KeyboardEvent("keydown", { key, metaKey: key === "Enter" });
+    const handled = view.someProp("handleKeyDown", handler => handler(view, event));
+
+    expect(handled).toBeUndefined();
+    if (name === "wrapped cell above its last visual line") expect(endOfTextblock).toHaveBeenCalledWith("down");
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.status.canUndo).toBe(false);
+    runtime.destroy();
+  });
+
+  it("ignores non-primary, modified, near-edge and table-content presses", () => {
+    const raw = "| A |\n| --- |\n| 下 |";
+    const { dom, parent, runtime, view } = runtimeFor(raw);
+    const shell = parent.querySelector<HTMLElement>(".inkora-table-shell")!;
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new dom.window.DOMRect(30, 70, 160, 85));
+    // JSDOM does not implement ProseMirror's default coordinate hit-testing.
+    vi.spyOn(view, "posAtCoords").mockReturnValue(null);
+    for (const [target, options] of [
+      [view.dom, { clientY: 66 }], [view.dom, { clientY: 159 }],
+      [view.dom, { button: 2, clientY: 180 }], [view.dom, { shiftKey: true, clientY: 180 }],
+      [shell.querySelector("button")!, { clientY: 180 }], [shell.querySelector("td")!, { clientY: 180 }],
+    ] as const) {
+      const press = new dom.window.MouseEvent("mousedown", { ...options, bubbles: true, cancelable: true });
+      target.dispatchEvent(press);
+      expect(press.defaultPrevented).toBe(false);
+    }
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.status.canUndo).toBe(false);
+    runtime.destroy();
+  });
+
+  it("leaves all table exits to the input method during composition", async () => {
+    const raw = "| A |\n| --- |\n| 下 |";
+    const { dom, parent, runtime, view } = runtimeFor(raw);
+    vi.spyOn(parent.querySelector<HTMLElement>(".inkora-table-shell")!, "getBoundingClientRect")
+      .mockReturnValue(new dom.window.DOMRect(30, 70, 160, 85));
+    vi.spyOn(view, "posAtCoords").mockReturnValue(null);
+    const header = textPositionIn(view, "table_header", () => true);
+    const body = textPositionIn(view, "table_cell", () => true);
+    const keyInCell = (pos: number, init: KeyboardEventInit) => {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+      const event = new dom.window.KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      view.dom.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    };
+    keyInCell(body, { key: "Enter", metaKey: true, keyCode: 229 });
+    keyInCell(header, { key: "ArrowUp", isComposing: true });
+    view.dom.dispatchEvent(new dom.window.Event("compositionstart", { bubbles: true }));
+    keyInCell(body, { key: "ArrowDown" });
+    keyInCell(header, { key: "Enter", metaKey: true, shiftKey: true });
+    const press = new dom.window.MouseEvent("mousedown", { clientY: 180, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+    view.dom.dispatchEvent(new dom.window.Event("compositionend", { bubbles: true }));
+    expect(await runtime.whenCompositionStable()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.status.canUndo).toBe(false);
+    runtime.destroy();
+  });
+
+  it("groups composed Chinese in the new paragraph with the escape for undo", async () => {
+    const raw = "| A |\n| --- |\n| 下 |\n\n下文";
+    const editor = runtimeFor(raw);
+    const { dom, runtime, view } = editor;
+    const cell = textPositionIn(view, "table_cell", () => true);
+    const selection = TextSelection.create(view.state.doc, cell);
+    view.dispatch(view.state.tr.setSelection(selection));
+    view.dom.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    const pos = view.state.selection.head;
+    view.dom.dispatchEvent(new dom.window.Event("compositionstart", { bubbles: true }));
+    view.dispatch(view.state.tr.insertText("houxu").setMeta("composition", 184));
+    view.dispatch(view.state.tr.insertText("后续正文", pos, pos + 5).setMeta("composition", 184));
+    view.dom.dispatchEvent(new dom.window.Event("compositionend", { bubbles: true }));
+
+    expect(await runtime.whenCompositionStable()).toBe(true);
+    const expected = "| A |\n| --- |\n| 下 |\n\n后续正文\n\n下文";
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
+    expect(runtime.undo()).toBe(true);
+    expect(editor.view.state.selection.eq(selection)).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+    expect(runtime.redo()).toBe(true);
+    expect(runtime.snapshotText()).toEqual({ ok: true, value: expected });
     runtime.destroy();
   });
 

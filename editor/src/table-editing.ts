@@ -459,8 +459,58 @@ export function createTableNodeViews(options: TableNodeViewOptions) {
   };
 }
 
+function escapeTable(view: EditorView, tablePos: number, table: PMNode, before: boolean, prove: TableCommandProof): boolean {
+  const pos = before ? tablePos : tablePos + table.nodeSize;
+  const tr = view.state.tr.insert(pos, view.state.schema.nodes.paragraph.create());
+  tr.setSelection(TextSelection.create(tr.doc, pos + 1)).setMeta("inkoraTableEscape", tablePos);
+  if (!prove(tr)) return false;
+  view.dispatch(tr.scrollIntoView());
+  if (!view.state.doc.eq(tr.doc)) return false;
+  view.focus();
+  return true;
+}
+
+export function handleTableCanvasMouseDown(view: EditorView, event: MouseEvent, prove: TableCommandProof): boolean {
+  // The editor owns the canvas padding. Any descendant belongs to block
+  // content or its controls, including table tools and drag handles.
+  if (!view.editable || event.target !== view.dom || event.button !== 0 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  const { doc } = view.state;
+  for (const before of [true, false]) {
+    const table = before ? doc.firstChild : doc.lastChild;
+    if (table?.type.name !== "table") continue;
+    const tablePos = before ? 0 : doc.content.size - table.nodeSize;
+    const shell = view.nodeDOM(tablePos);
+    if (shell?.nodeType !== 1) continue;
+    const { top, bottom } = (shell as Element).getBoundingClientRect();
+    if (before ? event.clientY < top - 4 : event.clientY > bottom + 4) {
+      return escapeTable(view, tablePos, table, before, prove);
+    }
+  }
+  return false;
+}
+
+function handleTableEscapeKey(view: EditorView, event: KeyboardEvent, prove: TableCommandProof): boolean {
+  const enter = event.key === "Enter" && event.metaKey && !event.ctrlKey;
+  const arrow = (event.key === "ArrowUp" || event.key === "ArrowDown") && !event.metaKey && !event.ctrlKey &&
+    !event.shiftKey && view.state.selection.empty;
+  if (!enter && !arrow) return false;
+  const cell = selectedTableCell(view.state);
+  const { doc } = view.state;
+  if (!cell || doc.resolve(cell.tablePos).depth !== 0) return false;
+  const table = doc.nodeAt(cell.tablePos)!;
+  const before = enter ? event.shiftKey : event.key === "ArrowUp";
+  if (arrow && (before
+    ? cell.tablePos !== 0 || cell.rowIndex !== 0
+    : cell.tablePos + table.nodeSize !== doc.content.size || cell.rowIndex !== tableRows(table).length - 1 ||
+      !view.endOfTextblock("down"))) return false;
+  return escapeTable(view, cell.tablePos, table, before, prove);
+}
+
 export function handleTableCellKey(view: EditorView, event: KeyboardEvent, prove: TableCommandProof): boolean {
-  if (event.metaKey || event.ctrlKey || event.altKey || !view.editable) return false;
+  if (event.altKey || !view.editable) return false;
+  if (handleTableEscapeKey(view, event, prove)) return true;
+  if (event.metaKey || event.ctrlKey) return false;
   if (event.key === "Backspace" || event.key === "Delete") {
     const { selection } = view.state;
     if (!(selection instanceof TextSelection)) return false;

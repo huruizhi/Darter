@@ -52,7 +52,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
-import { applyTableCommand, createTableNodeViews, handleTableCellKey, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
+import { applyTableCommand, createTableNodeViews, handleTableCanvasMouseDown, handleTableCellKey, handleTableTab, insertDefaultTable, selectedTableCell, tableCommandTransaction, type TableSize } from "./table-editing";
 import { DEFAULT_TABLE_SIZE, TABLE_MENU_COMMANDS, type TableMenuCommand } from "./table-commands";
 import { createTaskListItemNodeViews } from "./task-list-view";
 import {
@@ -1860,6 +1860,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         list_item: taskListItemNodeView,
       },
       handleDOMEvents: {
+        mousedown: (activeView, event) => {
+          if (this.blockSourceOpen || this.composing || activeView.composing ||
+              !handleTableCanvasMouseDown(activeView, event, proveTableCommand)) return false;
+          event.preventDefault();
+          return true;
+        },
         input: (_view, event) => {
           const input = event as InputEvent;
           this.pendingCompositionConfirmation = this.compositionPhase === "settling" &&
