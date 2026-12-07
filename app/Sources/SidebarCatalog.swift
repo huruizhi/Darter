@@ -202,7 +202,7 @@ struct SidebarCatalog: Sendable {
     var totalBytes = 0
     var incomplete = false
     var skippedFiles = 0
-    let extensions: Set<String> = ["md", "markdown", "mdown", "mkd", "txt"]
+    let extensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "txt"]
 
     func check() throws {
       if cancelled() { throw SidebarCatalogError.cancelled }

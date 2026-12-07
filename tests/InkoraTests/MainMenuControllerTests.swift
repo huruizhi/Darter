@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 import XCTest
 
@@ -124,6 +125,63 @@ final class MainMenuControllerTests: XCTestCase {
   }
 
   @MainActor
+  func testDefaultMarkdownMenuChecksStateAndHandlesClicksWithoutReentry() async throws {
+    let app = NSApplication.shared
+    let restoreMenus = restoreMenusAfterTesting(app)
+    defer { restoreMenus() }
+    let markdown = try XCTUnwrap(UTType("net.daringfireball.markdown"))
+    let alternate = try XCTUnwrap(UTType("dyn.age80445er2"))
+    let workspace = MockDefaultApplicationWorkspace()
+    let service = DefaultMarkdownAppService(
+      applicationURL: URL(fileURLWithPath: "/Applications/Darter.app"), workspace: workspace
+    ) { $0 == "mkdn" ? [alternate] : [] }
+    workspace.refused = [alternate]
+    var alerts: [(String, String, NSAlert.Style)] = []
+    let controller = MainMenuController(
+      application: app, documentController: NSDocumentController(),
+      openRecentMenu: OpenRecentMenuController(
+        list: MenuRecentDocuments(), openDocument: { _, done in done(nil) }),
+      defaultMarkdownApp: service,
+      presentDefaultMarkdownAlert: { alerts.append(($0, $1, $2)) })
+    controller.install()
+
+    let menu = try XCTUnwrap(app.mainMenu?.item(withTitle: "Darter")?.submenu)
+    assertMenu(
+      menu,
+      [
+        "关于 Darter", "-", "设为默认 Markdown 应用…", "-", "服务", "-", "隐藏 Darter", "隐藏其他",
+        "全部显示", "-", "退出 Darter",
+      ])
+    let item = try XCTUnwrap(menu.item(withTitle: "设为默认 Markdown 应用…"))
+    let action = try XCTUnwrap(item.action)
+    XCTAssertEqual(item.keyEquivalent, "")
+    XCTAssertTrue(controller.validateMenuItem(item))
+    XCTAssertEqual(item.state, .off)
+
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    XCTAssertFalse(controller.validateMenuItem(item))
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    try await waitUntil { alerts.count == 1 }
+    XCTAssertEqual(workspace.attempts, [markdown, alternate])
+    XCTAssertEqual(item.state, .off)
+    XCTAssertTrue(controller.validateMenuItem(item))
+    XCTAssertEqual(alerts[0].2, .warning)
+    XCTAssertTrue(alerts[0].1.contains("系统拒绝更改"))
+    XCTAssertTrue(alerts[0].1.contains("显示简介 → 打开方式 → 全部更改…"))
+
+    workspace.refused = []
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    try await waitUntil { alerts.count == 2 }
+    XCTAssertEqual(item.state, .on)
+    XCTAssertEqual(alerts[1].2, .informational)
+    XCTAssertTrue(alerts[1].1.contains(".mkdn"))
+
+    XCTAssertTrue(app.sendAction(action, to: item.target, from: item))
+    XCTAssertEqual(alerts.last?.0, "Darter 已是默认 Markdown 应用")
+    XCTAssertEqual(workspace.attempts, [markdown, alternate, markdown, alternate])
+  }
+
+  @MainActor
   func testInstallsChineseMenuGroupsAndRegistersSystemMenus() throws {
     let app = NSApplication.shared
     let restoreMenus = restoreMenusAfterTesting(app)
@@ -149,8 +207,8 @@ final class MainMenuControllerTests: XCTestCase {
     assertMenu(
       application,
       [
-        "关于 Darter", "-", "检查更新…", "更新设置", "-", "服务", "-", "隐藏 Darter", "隐藏其他",
-        "全部显示", "-", "退出 Darter",
+        "关于 Darter", "-", "检查更新…", "更新设置", "设为默认 Markdown 应用…", "-", "服务", "-",
+        "隐藏 Darter", "隐藏其他", "全部显示", "-", "退出 Darter",
       ])
     assertShortcuts(
       application,

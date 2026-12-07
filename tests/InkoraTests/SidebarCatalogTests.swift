@@ -48,6 +48,22 @@ final class SidebarCatalogTests: XCTestCase {
     XCTAssertThrowsError(try first.openFile(id: item.id, catalogID: first.id))
   }
 
+  func testCatalogOpensAdditionalMarkdownExtensionsWithoutChangingBytes() throws {
+    let root = try folder()
+    let names = ["note.mdown", "note.mkd", "note.mkdn"]
+    let raw = Data("\u{FEFF}# 中文\r\n\r\n正文  \r\n".utf8)
+    for name in names {
+      try raw.write(to: root.appendingPathComponent(name))
+    }
+
+    let catalog = try SidebarCatalog.scan(folder: root)
+
+    XCTAssertEqual(Set(catalog.files.map(\.relativePath)), Set(names))
+    for file in catalog.files {
+      XCTAssertEqual(try catalog.openFile(id: file.id, catalogID: catalog.id).data, raw)
+    }
+  }
+
   func testFolderSearchSupportsLiteralCaseWholeWordsRegexAndLineSnippets() throws {
     let root = try folder()
     try Data("# Header\r\nAlpha alpha alphabet\r\n中文 👩🏽‍💻\n".utf8).write(

@@ -9,10 +9,19 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
   private let chooseFolder: (@escaping (URL?) -> Void) -> Void
   private let editorResourceBundle: Bundle
   private let showFolderDocument: (InkoraDocument) -> Void
+  private let defaultMarkdownApp: DefaultMarkdownAppService
+  private let presentDefaultMarkdownAlert: (String, String, NSAlert.Style) -> Void
   private var choosingFolder = false
+  private var settingDefaultMarkdownApp = false
   private lazy var keyboardShortcutsPanel = KeyboardShortcutsPanel()
   private let editorCommandMenus = EditorCommandMenus()
   private let applicationMenu = NSMenu(title: "Darter")
+  private lazy var defaultMarkdownAppItem: NSMenuItem = {
+    let item = NSMenuItem(
+      title: "设为默认 Markdown 应用…", action: #selector(setDefaultMarkdownApp(_:)), keyEquivalent: "")
+    item.target = self
+    return item
+  }()
   private lazy var servicesMenu = application.servicesMenu ?? NSMenu(title: "服务")
   private var updateMenu: UpdateMenuController?
 
@@ -24,7 +33,17 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
       SidebarWorkspaceBridge.chooseDirectory(for: nil, completion: $0)
     },
     showFolderDocument: @escaping (InkoraDocument) -> Void = { $0.showWindows() },
-    editorResourceBundle: Bundle = .main
+    editorResourceBundle: Bundle = .main,
+    defaultMarkdownApp: DefaultMarkdownAppService = DefaultMarkdownAppService(),
+    presentDefaultMarkdownAlert: @escaping (String, String, NSAlert.Style) -> Void = {
+      title, information, style in
+      let alert = NSAlert()
+      alert.messageText = title
+      alert.informativeText = information
+      alert.alertStyle = style
+      alert.addButton(withTitle: "好")
+      alert.runModal()
+    }
   ) {
     self.application = application
     self.documentController = documentController
@@ -33,6 +52,8 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
     self.chooseFolder = chooseFolder
     self.showFolderDocument = showFolderDocument
     self.editorResourceBundle = editorResourceBundle
+    self.defaultMarkdownApp = defaultMarkdownApp
+    self.presentDefaultMarkdownAlert = presentDefaultMarkdownAlert
   }
 
   func install() {
@@ -55,18 +76,19 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
   }
 
   func installUpdateMenu(_ controller: UpdateMenuController) {
-    let servicesIndex = applicationMenu.indexOfItem(withSubmenu: servicesMenu)
-    guard servicesIndex >= 0, updateMenu == nil else { return }
+    let defaultAppIndex = applicationMenu.index(of: defaultMarkdownAppItem)
+    guard defaultAppIndex >= 0, updateMenu == nil else { return }
     updateMenu = controller
-    applicationMenu.insertItem(controller.checkItem, at: servicesIndex)
-    applicationMenu.insertItem(controller.settingsItem, at: servicesIndex + 1)
-    applicationMenu.insertItem(.separator(), at: servicesIndex + 2)
+    applicationMenu.insertItem(controller.checkItem, at: defaultAppIndex)
+    applicationMenu.insertItem(controller.settingsItem, at: defaultAppIndex + 1)
   }
 
   private func buildApplicationMenu() {
     addItem(
       "关于 Darter", #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       to: applicationMenu, target: application)
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(defaultMarkdownAppItem)
     applicationMenu.addItem(.separator())
     // AppKit can keep its original Services menu when the main menu is replaced.
     servicesMenu.supermenu?.items.first { $0.submenu === servicesMenu }?.submenu = nil
@@ -156,12 +178,59 @@ final class MainMenuController: NSObject, NSMenuItemValidation {
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
+    case #selector(setDefaultMarkdownApp(_:)):
+      guard !settingDefaultMarkdownApp else { return false }
+      item.state = defaultMarkdownApp.isDefault ? .on : .off
+      return true
     case #selector(openFolder(_:)):
-      canOpenFolder
+      return canOpenFolder
     case #selector(saveCurrentDocument(_:)), #selector(saveCurrentDocumentAs(_:)):
-      documentForSave != nil
+      return documentForSave != nil
     default:
-      true
+      return true
+    }
+  }
+
+  @objc private func setDefaultMarkdownApp(_ sender: Any?) {
+    guard !settingDefaultMarkdownApp else { return }
+    let extensions = DefaultMarkdownAppService.fileExtensions.map { "." + $0 }.joined(
+      separator: "、")
+    let associated = "\(extensions) 文件默认由 Darter 打开。"
+    if defaultMarkdownApp.isDefault {
+      defaultMarkdownAppItem.state = .on
+      presentDefaultMarkdownAlert("Darter 已是默认 Markdown 应用", associated, .informational)
+      return
+    }
+
+    settingDefaultMarkdownApp = true
+    defaultMarkdownAppItem.isEnabled = false
+    Task {
+      let result: Result<DefaultMarkdownAppService.SettingResult, Error>
+      do {
+        result = .success(try await defaultMarkdownApp.setAsDefault())
+      } catch {
+        result = .failure(error)
+      }
+      settingDefaultMarkdownApp = false
+      defaultMarkdownAppItem.isEnabled = validateMenuItem(defaultMarkdownAppItem)
+      let manual = "也可以在访达中对相应文件选择「显示简介 → 打开方式 → 全部更改…」。"
+      switch result {
+      case .success(let setting) where setting.failures.isEmpty:
+        presentDefaultMarkdownAlert("已将 Darter 设为默认 Markdown 应用", associated, .informational)
+      case .success(let setting):
+        let title = setting.succeeded.isEmpty ? "未能设置默认 Markdown 应用" : "已设置部分 Markdown 文件类型"
+        let reasons = setting.failures.map { failure in
+          let typeLabel =
+            failure.type.preferredFilenameExtension.map { "." + $0 }
+            ?? failure.type.identifier
+          return "\(typeLabel)（\(failure.type.identifier)）\n\(failure.reason)"
+        }
+        let guidance = "如果 macOS 弹出系统确认框，请点击确认。\(manual)"
+        presentDefaultMarkdownAlert(title, (reasons + [guidance]).joined(separator: "\n"), .warning)
+      case .failure(let error):
+        presentDefaultMarkdownAlert(
+          "未能设置默认 Markdown 应用", "\(error.localizedDescription)\n\(manual)", .warning)
+      }
     }
   }
 
