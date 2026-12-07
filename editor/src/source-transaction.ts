@@ -1157,7 +1157,7 @@ function taskTogglePlan(
     const paragraph = before.firstChild;
     const singleSeparator = paragraph?.childCount === 1 && paragraph.firstChild?.isText &&
       paragraph.firstChild.text === ' ' && paragraph.firstChild.marks.length === 0 &&
-      source.slice(stateOffset + 2) === ' ';
+      /^ (?:\r?\n|$)/.test(source.slice(stateOffset + 2));
     if (!singleSeparator) throw Error('任务切换候选与 PM 投影语义不一致');
     const canonical = state.tr.delete(pos + 2, pos + 3);
     if (!parse(source).doc.eq(canonical.doc) ||

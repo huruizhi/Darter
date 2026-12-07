@@ -97,6 +97,11 @@ li[data-task-state] {
 :is(ul, ol) > li[data-task-state] {
   margin-left: calc(0px - var(--task-checkbox-size) - var(--task-checkbox-gap));
 }
+.inkora-task-control {
+  display: inline-flex;
+  align-items: center;
+  height: 1lh;
+}
 .inkora-task-checkbox {
   -webkit-appearance: none;
   appearance: none;
@@ -111,7 +116,6 @@ li[data-task-state] {
   padding: 0;
   font-size: inherit;
   line-height: inherit;
-  margin-top: calc((1lh - var(--task-checkbox-size)) / 2);
   border: 1.5px solid color-mix(in srgb, CanvasText 36%, Canvas);
   border-radius: 4px;
   background: Canvas;

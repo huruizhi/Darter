@@ -29,13 +29,15 @@ export function mountSourceSplitPreview(parent: HTMLElement, images: ImageResour
       const listItem = nodes.list_item;
       nodes.list_item = node => !node.attrs.task ? listItem(node) : [
         "li", { "data-task-state": node.attrs.stateChar },
-        ["input", {
-          type: "checkbox",
-          class: "inkora-task-checkbox",
-          disabled: "",
-          "aria-hidden": "true",
-          ...(Boolean(node.attrs.checked) ? { checked: "" } : {}),
-        }],
+        ["span", { class: "inkora-task-control", contenteditable: "false" },
+          ["input", {
+            type: "checkbox",
+            class: "inkora-task-checkbox",
+            disabled: "",
+            "aria-hidden": "true",
+            ...(Boolean(node.attrs.checked) ? { checked: "" } : {}),
+          }],
+        ],
         ["div", { class: "inkora-task-content" }, 0],
       ];
       const protectedBlock = nodes.protected_block;

@@ -1860,7 +1860,7 @@ it("在分栏预览渲染只读任务复选框，并将嵌套列表放在任务�
   const items = Array.from(list.querySelectorAll("li[data-task-state]"));
   expect(items.map(item => item.getAttribute("data-task-state"))).toEqual([" ", "x", "X"]);
   for (const [index, item] of items.entries()) {
-    const checkbox = item.querySelector<HTMLInputElement>(":scope > input.inkora-task-checkbox");
+    const checkbox = item.querySelector<HTMLInputElement>(":scope > .inkora-task-control > input.inkora-task-checkbox");
     expect(checkbox).toMatchObject({ type: "checkbox", disabled: true, checked: index > 0 });
     expect(checkbox?.hasAttribute("checked")).toBe(index > 0);
     expect(checkbox?.getAttribute("aria-hidden")).toBe("true");

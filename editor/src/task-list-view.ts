@@ -24,10 +24,14 @@ export function createTaskListItemNodeViews(options: TaskNodeViewOptions) {
         input.type = "checkbox";
         input.className = "inkora-task-checkbox";
         input.tabIndex = 0;
+        const control = document.createElement("span");
+        control.className = "inkora-task-control";
+        control.contentEditable = "false";
+        control.append(input);
         const content = document.createElement("div");
         content.className = "inkora-task-content";
         contentDOM = content;
-        dom.append(input, content);
+        dom.append(control, content);
         const toggle = (checked: boolean): void => {
           if (options.isComposing()) {
             input!.checked = Boolean(current.attrs.checked);
