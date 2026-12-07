@@ -119,6 +119,52 @@ it('does not accept unrelated text under task toggle metadata', () => {
   expect(runtime.getText()).toBe('- [ ] a\n\n后');
   expect(runtime.status).toMatchObject({ unresolved: true, canUndo: false });
 });
+it('clears a rolled-back task edit when a subsequent checkbox toggle is proven', () => {
+  const raw = '- [ ] dsf\n\n保留';
+  const { runtime, view, parent } = setup(raw);
+  const tr = view.state.tr.setNodeMarkup(1, undefined, { task: true, checked: true, stateChar: 'x' });
+  tr.insertText('X', tr.doc.content.size - 1).setMeta('inkoraTaskToggle', { pos: 1, checked: true });
+  view.dispatch(tr);
+  expect(runtime.getText()).toBe(raw);
+  expect(runtime.status.unresolved).toBe(true);
+
+  parent.querySelector<HTMLInputElement>('.inkora-task-checkbox')!.click();
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: '- [x] dsf\n\n保留' });
+  expect(runtime.status.unresolved).toBe(false);
+  expect(runtime.undo()).toBe(true);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: raw });
+});
+it.each(['\n', '\r\n'])('toggles a newly entered empty task before a sibling with %j', eol => {
+  const raw = ['- [ ] a', '- [ ] dsf'].join(eol);
+  const { runtime, view, parent, dom } = setup(raw);
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 4)));
+  view.dom.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+    key: 'Enter', keyCode: 13, bubbles: true, cancelable: true,
+  }));
+  const unchecked = ['- [ ] a', '- [ ] ', '- [ ] dsf'].join(eol);
+  const checked = ['- [ ] a', '- [x] ', '- [ ] dsf'].join(eol);
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: unchecked });
+
+  const checkbox = parent.querySelectorAll<HTMLInputElement>('.inkora-task-checkbox')[1];
+  checkbox.click();
+  expect(runtime.snapshotText(), evidence(runtime, view)).toEqual({ ok: true, value: checked });
+  expect(checkbox.checked).toBe(true);
+  expect(runtime.undo()).toBe(true);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: unchecked });
+  expect(runtime.redo()).toBe(true);
+  expect(runtime.snapshotText()).toEqual({ ok: true, value: checked });
+});
+it.each(['\n', '\r\n'])('proves a projected single separator at the end of an empty task line with %j', eol => {
+  const raw = `- [ ] ${eol}- [ ] dsf`;
+  const canonical = parse(raw).doc;
+  let state = createInkoraProjectionState(canonical);
+  state = createInkoraProjectionState(state.tr.insertText(' ', 3).doc);
+  const tr = state.tr.setNodeMarkup(1, undefined, { task: true, checked: true, stateChar: 'x' })
+    .setMeta('inkoraTaskToggle', { pos: 1, checked: true });
+  expect(planNativeTransaction(raw, state, [], tr, () => 5)).toMatchObject({
+    kind: 'task-toggle', patches: [{ from: 3, to: 4, insert: 'x' }], candidate: `- [x] ${eol}- [ ] dsf`,
+  });
+});
 it('does not accept empty-paragraph metadata that deletes a nonempty paragraph', () => {
   const { runtime, view } = setup('- a\n\n后');
   const tr = view.state.tr.delete(7, view.state.doc.content.size).setMeta('inkoraEmptyParagraphAfterList', true);
@@ -133,7 +179,7 @@ it('does not reinterpret bare checkbox syntax or code as tasks', () => {
 it.each([
   { raw: '- [ ]  ', label: ' ', marked: false },
   { raw: '- [ ] ', label: ' ', marked: true },
-  { raw: '- [ ] \n\n后', label: ' ', marked: false },
+  { raw: '- [ ] \t\n\n后', label: ' ', marked: false },
 ])('rejects unsupported empty-task projection differences: %j', ({ raw, label, marked }) => {
   const canonical = parse(raw).doc;
   let state = createInkoraProjectionState(canonical);

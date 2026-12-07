@@ -10936,6 +10936,233 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testTaskCheckboxTrustedMouseTogglesFromParagraphCaret() async throws {
+    let raw = "[ ] sadf\n\n- [ ] dsf"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let window = taskCheckboxWindow(controller, web)
+    defer {
+      window.close()
+      document.close()
+    }
+    try await placeTaskTestCaret(in: web, paragraph: "#editor > p")
+    let selection = "[getSelection().anchorNode?.textContent, getSelection().anchorOffset]"
+    let caret = try await web.evaluateJavaScript(selection) as? NSArray
+    XCTAssertEqual(caret, ["[ ] sadf", 8])
+
+    try await clickTaskCheckbox(in: web, index: 0)
+    try await assertTaskCheckbox(in: web, index: 0, checked: true)
+    let checked = try await requestSnapshot(from: controller)
+    XCTAssertEqual(checked.text, "[ ] sadf\n\n- [x] dsf")
+    XCTAssertEqual(checked.revision, 1)
+
+    try await clickTaskCheckbox(in: web, index: 0)
+    try await assertTaskCheckbox(in: web, index: 0, checked: false)
+    let unchecked = try await requestSnapshot(from: controller)
+    XCTAssertEqual(unchecked.text, raw)
+    XCTAssertEqual(unchecked.revision, 2)
+    let finalCaret = try await web.evaluateJavaScript(selection) as? NSArray
+    XCTAssertEqual(finalCaret, caret)
+  }
+
+  private final class TaskCheckboxWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+  }
+
+  @MainActor
+  func testTaskCheckboxTrustedMouseTogglesEmptyItems() async throws {
+    for suffix in ["", "\n- [ ] dsf", "\r\n- [ ] dsf"] {
+      let (document, controller, web) = try await loadedEditor(initialText: "- [ ] " + suffix)
+      let window = taskCheckboxWindow(controller, web)
+      defer {
+        window.close()
+        document.close()
+      }
+      try await clickTaskCheckbox(in: web, index: 0)
+      try await assertTaskCheckbox(in: web, index: 0, checked: true)
+      let snapshot = try await requestSnapshot(from: controller)
+      XCTAssertEqual(Data(snapshot.text.utf8), Data(("- [x] " + suffix).utf8))
+      XCTAssertEqual(snapshot.revision, 1)
+    }
+  }
+
+  @MainActor
+  func testTaskCheckboxTrustedMousePreservesCompositionAndSupportsSpace() async throws {
+    let (document, controller, web) = try await loadedEditor(initialText: "before\n\n- [ ] dsf")
+    let window = taskCheckboxWindow(controller, web)
+    defer {
+      window.close()
+      document.close()
+    }
+    let box = "document.querySelector('#editor .inkora-task-checkbox')"
+    try await beginSyntheticVisualComposition(in: web, text: "中文")
+
+    try await clickTaskCheckbox(in: web, index: 0)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "taskMouseEvents.some(e => e[0] === 'click' && e[1])"
+    ) {
+      $0 as? Bool == true
+    }
+    let duringComposition = try await web.evaluateJavaScript(
+      "document.querySelector('#editor > p').textContent === '中文' && !\(box).checked && document.activeElement.id === 'editor'"
+    )
+    XCTAssertEqual(duringComposition as? Bool, true)
+    XCTAssertEqual(document.bridgeRevision, 0)
+
+    try await endSyntheticVisualComposition(in: web)
+    let composed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(composed.text, "中文\n\n- [ ] dsf")
+    XCTAssertEqual(composed.revision, 1)
+
+    _ = try await web.evaluateJavaScript("\(box).click(); \(box).focus()")
+    let checked = try await requestSnapshot(from: controller)
+    XCTAssertEqual(checked.text, "中文\n\n- [x] dsf")
+    XCTAssertEqual(checked.revision, 2)
+    let focused = try await web.evaluateJavaScript("document.activeElement === \(box)")
+    XCTAssertEqual(focused as? Bool, true)
+
+    for kind in [NSEvent.EventType.keyDown, .keyUp] {
+      let space = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: kind, location: .zero, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
+          keyCode: 49))
+      if kind == .keyDown { web.keyDown(with: space) } else { web.keyUp(with: space) }
+    }
+    _ = try await waitForJavaScriptValue(in: web, script: "!\(box).checked") { $0 as? Bool == true }
+    let unchecked = try await requestSnapshot(from: controller)
+    XCTAssertEqual(unchecked.text, "中文\n\n- [ ] dsf")
+    XCTAssertEqual(unchecked.revision, 3)
+  }
+
+  @MainActor
+  func testTaskCheckboxPreviewAlignsEnglishAndChineseFirstLines() async throws {
+    let raw = "[ ] sadf\n\n- [ ] dsf\n- [x] dsf\n- [ ] 中文任务对齐\n- [x] 已勾选中文任务"
+    let (document, controller, web) = try await loadedEditor(initialText: raw)
+    let window = taskCheckboxWindow(controller, web)
+    defer {
+      window.close()
+      document.close()
+    }
+    let result = try await web.evaluateJavaScript(
+      """
+      Array.from(document.querySelectorAll('#editor .inkora-task-checkbox'), box => {
+        const label = box.closest('li').querySelector('p');
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const text = range.getClientRects()[0], rect = box.getBoundingClientRect();
+        const tick = getComputedStyle(box, '::after'), style = getComputedStyle(label);
+        return { width: rect.width, height: rect.height,
+                 delta: rect.top + rect.height / 2 - (text.top + text.height / 2),
+                 font: style.fontSize, line: parseFloat(style.lineHeight),
+                 tick: tick.borderBottomWidth === '2px' && tick.borderBottomColor === 'rgb(255, 255, 255)' };
+      })
+      """)
+    let rows = try XCTUnwrap(result as? [[String: Any]])
+    XCTAssertEqual(rows.count, 4)
+    for (index, row) in rows.enumerated() {
+      XCTAssertEqual(row["width"] as? Double, 15)
+      XCTAssertEqual(row["height"] as? Double, 15)
+      XCTAssertLessThanOrEqual(abs(try XCTUnwrap(row["delta"] as? Double)), 2)
+      XCTAssertEqual(row["font"] as? String, "17px")
+      XCTAssertEqual(try XCTUnwrap(row["line"] as? Double), 30.6, accuracy: 0.1)
+      XCTAssertEqual(row["tick"] as? Bool, index % 2 == 1)
+    }
+
+    if let path = ProcessInfo.processInfo.environment["INKORA_TASK_PREVIEW_PATH"] {
+      let image = try await web.takeSnapshot(configuration: WKSnapshotConfiguration())
+      let tiff = try XCTUnwrap(image.tiffRepresentation)
+      let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+  }
+
+  @MainActor
+  private func taskCheckboxWindow(_ controller: EditorViewController, _ web: WKWebView) -> NSWindow
+  {
+    let window = TaskCheckboxWindow(contentViewController: controller)
+    window.setContentSize(NSSize(width: 800, height: 430))
+    window.contentView?.layoutSubtreeIfNeeded()
+    XCTAssertTrue(window.makeFirstResponder(web))
+    return window
+  }
+
+  @MainActor
+  private func placeTaskTestCaret(in web: WKWebView, paragraph: String) async throws {
+    _ = try await web.callAsyncJavaScript(
+      """
+      document.querySelector('#editor').focus();
+      const text = document.querySelector(paragraph).firstChild;
+      getSelection().collapse(text, text.length);
+      document.dispatchEvent(new Event('selectionchange'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      """, arguments: ["paragraph": paragraph], in: nil, contentWorld: .page)
+  }
+
+  @MainActor
+  private func clickTaskCheckbox(in web: WKWebView, index: Int) async throws {
+    let result = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        """
+        (() => {
+          const boxes = document.querySelectorAll('#editor .inkora-task-checkbox');
+          const box = boxes[\(index)];
+          if (!box) return { error: `No checkbox at index \(index); found ${boxes.length}` };
+          const r = box.getBoundingClientRect();
+          const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          if (hit !== box) return { error: `Checkbox at (${x}, ${y}) hit ${hit?.outerHTML.slice(0, 200)}` };
+          window.taskMouseEvents = [];
+          for (const name of ['mousedown', 'mouseup', 'click']) {
+            box.addEventListener(name, e => taskMouseEvents.push([name, e.isTrusted]), { once: true });
+          }
+          return [x, y];
+        })()
+        """
+    ) { $0 is [Double] }
+    let point = try XCTUnwrap(result as? [Double], "\(String(describing: result))")
+    let window = try XCTUnwrap(web.window)
+    let location = web.convert(
+      NSPoint(x: point[0], y: web.isFlipped ? point[1] : web.bounds.height - point[1]), to: nil)
+    for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: kind, location: location, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
+      if kind == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+    }
+  }
+
+  @MainActor
+  private func assertTaskCheckbox(in web: WKWebView, index: Int, checked: Bool) async throws {
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "taskMouseEvents.some(e => e[0] === 'click')"
+    ) {
+      $0 as? Bool == true
+    }
+    let result = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const box = document.querySelectorAll('#editor .inkora-task-checkbox')[\(index)];
+        const tick = getComputedStyle(box, '::after');
+        return { checked: box.checked, tick: tick.borderBottomWidth === '2px',
+                 editable: box.isContentEditable,
+                 events: JSON.stringify(window.taskMouseEvents) };
+      })()
+      """)
+    let state = try XCTUnwrap(result as? [String: Any])
+    let events = state["events"] as? String ?? ""
+    XCTAssertEqual(state["checked"] as? Bool, checked, events)
+    XCTAssertEqual(state["tick"] as? Bool, checked, events)
+    XCTAssertEqual(
+      state["editable"] as? Bool, false, "Checkbox must be outside the editable projection")
+    XCTAssertEqual(events, "[[\"mousedown\",true],[\"mouseup\",true],[\"click\",true]]")
+  }
+
+  @MainActor
   func testTaskCheckboxGeometryInVisualEditorAndSplitPreview() async throws {
     let raw = """
       - 普通项
@@ -10970,7 +11197,7 @@ final class EditorWebViewTests: XCTestCase {
           };
           const midY = rect => (rect.top + rect.bottom) / 2;
           return Array.from(document.querySelectorAll('\(root) li[data-task-state]'), item => {
-            const checkbox = item.querySelector(':scope > .inkora-task-checkbox');
+            const checkbox = item.querySelector(':scope > .inkora-task-control > .inkora-task-checkbox');
             const content = item.querySelector(':scope > .inkora-task-content');
             const paragraph = content.firstElementChild;
             const text = textRects(paragraph);
