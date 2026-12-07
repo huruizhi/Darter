@@ -19,6 +19,26 @@ final class InkoraDocumentTests: XCTestCase {
   private let markdownType = "net.daringfireball.markdown"
 
   @MainActor
+  func testAlternateMarkdownTypesReadAndWriteExactBytes() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let original = Data("\u{FEFF}# 中文\r\n\r\n正文  \r\n末行".utf8)
+    for (ext, type) in [("mdown", "io.typora.markdown"), ("mkdn", "dyn.age80445er2")] {
+      let source = directory.appendingPathComponent("note.\(ext)")
+      let copy = directory.appendingPathComponent("copy.\(ext)")
+      try original.write(to: source)
+      let document = InkoraDocument()
+      defer { document.close() }
+
+      try document.read(from: source, ofType: type)
+      XCTAssertNil(document.encodingError)
+      XCTAssertEqual(try document.data(ofType: type), original)
+      try document.write(to: copy, ofType: type, for: .saveAsOperation, originalContentsURL: nil)
+      XCTAssertEqual(try Data(contentsOf: copy), original)
+    }
+  }
+
+  @MainActor
   func testUnmodifiedMarkdownRoundTripsByteForByte() throws {
     for fixture in ["crlf", "no-final-newline", "unicode", "utf8-bom", "mixed-eol"] {
       let original = try fixtureData(named: fixture)
@@ -369,6 +389,25 @@ final class InkoraDocumentTests: XCTestCase {
 
     XCTAssertEqual(markdownType["CFBundleTypeRole"] as? String, "Editor")
     XCTAssertEqual(markdownType["NSDocumentClass"] as? String, "InkoraDocument")
+    XCTAssertEqual(markdownType["LSHandlerRank"] as? String, "Alternate")
+    let extensions = ["md", "markdown", "mdown", "mkd", "mkdn"]
+    XCTAssertEqual(markdownType["CFBundleTypeExtensions"] as? [String], extensions)
+    XCTAssertFalse(
+      documentTypes.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }
+        .contains("public.plain-text"))
+    XCTAssertFalse(
+      documentTypes.flatMap { $0["CFBundleTypeExtensions"] as? [String] ?? [] }.contains("txt"))
+
+    let imports = try XCTUnwrap(
+      applicationBundle.object(forInfoDictionaryKey: "UTImportedTypeDeclarations")
+        as? [[String: Any]])
+    let declaration = try XCTUnwrap(
+      imports.first { $0["UTTypeIdentifier"] as? String == self.markdownType })
+    XCTAssertEqual(declaration["UTTypeDescription"] as? String, "Markdown Document")
+    XCTAssertEqual(declaration["UTTypeConformsTo"] as? [String], ["public.plain-text"])
+    let tags = try XCTUnwrap(declaration["UTTypeTagSpecification"] as? [String: [String]])
+    XCTAssertEqual(tags["public.filename-extension"], extensions)
+    XCTAssertEqual(tags["public.mime-type"], ["text/markdown", "text/x-markdown"])
   }
 
   @MainActor
