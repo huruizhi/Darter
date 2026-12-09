@@ -124,6 +124,20 @@ div#editor .inkora-heading-entry-marker {
   display: inline-block;
   user-select: none;
 }
+
+div#editor .inkora-inline-link-expanded {
+  background-color: color-mix(in srgb, #356b9d 8%, transparent);
+}
+div#editor .inkora-inline-link-syntax {
+  color: color-mix(in srgb, CanvasText 54%, Canvas);
+}
+div#editor .inkora-inline-link-label { color: #356b9d; }
+div#editor .inkora-inline-link-destination { color: color-mix(in srgb, #356b9d 70%, CanvasText); }
+@media (prefers-color-scheme: dark) {
+  div#editor .inkora-inline-link-expanded { background-color: color-mix(in srgb, #8bb9df 12%, transparent); }
+  div#editor .inkora-inline-link-label { color: #8bb9df; }
+  div#editor .inkora-inline-link-destination { color: color-mix(in srgb, #8bb9df 70%, CanvasText); }
+}
 div#editor .inkora-heading-entry-marker::before {
   content: attr(data-marker);
   white-space: pre;

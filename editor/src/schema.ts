@@ -408,12 +408,6 @@ export const inkoraMarkSpecs: Record<InkoraMarkName, MarkSpec> = {
     parseDOM: [{ tag: "del" }, { tag: "s" }, { tag: "strike" }],
     toDOM: (): DOMOutputSpec => ["del", 0],
   },
-  code: {
-    code: true,
-    excludes: "_",
-    parseDOM: [{ tag: "code" }],
-    toDOM: (): DOMOutputSpec => ["code", 0],
-  },
   link: {
     attrs: {
       href: { validate: validateLinkHref },
@@ -430,6 +424,13 @@ export const inkoraMarkSpecs: Record<InkoraMarkName, MarkSpec> = {
         0,
       ];
     },
+  },
+  code: {
+    code: true,
+    // Link precedes code so an existing Markdown link can wrap a code span.
+    excludes: "strong em strike code",
+    parseDOM: [{ tag: "code" }],
+    toDOM: (): DOMOutputSpec => ["code", 0],
   },
 };
 

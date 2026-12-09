@@ -14795,6 +14795,214 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testInlineLinkTrustedMouseAndKeyboardEditing() async throws {
+    let raw =
+      "前 [文字](https://example.test/paragraph) 后\r\n\r\n"
+      + "| 链接 |\r\n| --- |\r\n| [详情](https://example.test/one) · [保留](https://example.test/two) |\r\n\r\n外部\r\n"
+    var opened: [URL] = []
+    let (document, controller, web) = try await loadedEditor(
+      initialText: raw,
+      linkOpenCoordinator: LinkOpenCoordinator(externalURLOpener: {
+        opened.append($0)
+        return true
+      }))
+    let window = taskCheckboxWindow(controller, web)
+    defer {
+      window.contentViewController = nil
+      document.close()
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      window.linkEvents = [];
+      for (const name of ['mousedown', 'click', 'keydown', 'input']) {
+        document.addEventListener(name, e => window.linkEvents.push([name, e.isTrusted, e.key]), true);
+      }
+      """)
+
+    func click(_ selector: String, after offset: Int, modifiers: NSEvent.ModifierFlags = [])
+      async throws
+    {
+      let point = try await web.callAsyncJavaScript(
+        """
+        const element = document.querySelector(selector);
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        let text = walker.nextNode(), remaining = offset;
+        while (remaining > text.length) { remaining -= text.length; text = walker.nextNode(); }
+        const range = document.createRange();
+        range.setStart(text, remaining - 1);
+        range.setEnd(text, remaining);
+        const rect = range.getBoundingClientRect();
+        return [rect.right - 0.25, rect.top + rect.height / 2];
+        """, arguments: ["selector": selector, "offset": offset], contentWorld: .page)
+      let xy = try XCTUnwrap(point as? [Double])
+      let location = web.convert(
+        NSPoint(x: xy[0], y: web.isFlipped ? xy[1] : web.bounds.height - xy[1]), to: nil)
+      for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = try XCTUnwrap(
+          NSEvent.mouseEvent(
+            with: kind, location: location, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
+        if kind == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+      }
+    }
+
+    func key(_ characters: String, code: UInt16) throws {
+      for kind in [NSEvent.EventType.keyDown, .keyUp] {
+        let event = try XCTUnwrap(
+          NSEvent.keyEvent(
+            with: kind, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        if kind == .keyDown { web.keyDown(with: event) } else { web.keyUp(with: event) }
+      }
+    }
+
+    try await click("#editor > p a", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor > p')?.textContent"
+    ) {
+      $0 as? String == "前 [文字](https://example.test/paragraph) 后"
+    }
+    let caret = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const r = document.createRange(), s = getSelection();
+        r.setStart(document.querySelector('#editor > p'), 0);
+        r.setEnd(s.anchorNode, s.anchorOffset);
+        return r.toString();
+      })()
+      """)
+    XCTAssertEqual(caret as? String, "前 [文")
+    let clean = try await requestSnapshot(from: controller)
+    XCTAssertEqual(clean.revision, 0)
+    XCTAssertEqual(clean.text, raw)
+    XCTAssertTrue(opened.isEmpty)
+    try key("x", code: 7)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor > p')?.textContent"
+    ) {
+      ($0 as? String)?.contains("[文x字]") == true
+    }
+    try await click("#editor > p:last-child", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor > p a')?.textContent"
+    ) {
+      $0 as? String == "文x字"
+    }
+
+    _ = try await web.callAsyncJavaScript(
+      """
+      const editor = document.querySelector('#editor');
+      editor.focus();
+      getSelection().collapse(editor.querySelector('p').firstChild, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      """, arguments: [:], contentWorld: .page)
+    try key(String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor > p')?.textContent"
+    ) {
+      ($0 as? String)?.contains("[文x字](https://example.test/paragraph)") == true
+    }
+
+    try await click("#editor td a:first-of-type", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor td')?.textContent"
+    ) {
+      $0 as? String == "[详情](https://example.test/one) · 保留"
+    }
+    try await click(
+      "#editor td .inkora-inline-link-destination", after: "https://example.test/".count)
+    try key("x", code: 7)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor td')?.textContent"
+    ) {
+      $0 as? String == "[详情](https://example.test/xone) · 保留"
+    }
+    try await click("#editor td .inkora-inline-link-destination", after: 7, modifiers: .command)
+    for _ in 0..<40 where opened.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+    XCTAssertEqual(opened.map(\.absoluteString), ["https://example.test/xone"])
+    try await click("#editor td a", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('#editor td')?.textContent"
+    ) {
+      $0 as? String == "详情 · [保留](https://example.test/two)"
+    }
+    try await click("#editor > p:last-child", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script: "Array.from(document.querySelectorAll('#editor td a'), a => a.getAttribute('href'))"
+    ) {
+      $0 as? [String] == ["https://example.test/xone", "https://example.test/two"]
+    }
+    let edited = try await requestSnapshot(from: controller)
+    let expected = raw.replacingOccurrences(of: "[文字]", with: "[文x字]")
+      .replacingOccurrences(of: "/one)", with: "/xone)")
+    XCTAssertEqual(
+      Data(edited.text.utf8),
+      Data(expected.utf8))
+    XCTAssertEqual(edited.revision, 2)
+    let trusted = try await web.evaluateJavaScript(
+      """
+      ['mousedown', 'click', 'input'].every(type => linkEvents.some(e => e[0] === type && e[1])) &&
+        linkEvents.some(e => e[0] === 'keydown' && e[1] && e[2] === 'ArrowRight')
+      """)
+    XCTAssertEqual(trusted as? Bool, true)
+
+    try await click("#editor > p a", after: 1)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "!!document.querySelector('.inkora-inline-link-label')"
+    ) {
+      $0 as? Bool == true
+    }
+    _ = try await web.evaluateJavaScript(
+      """
+      window.updateLinkComposition = (type, value) => {
+        const editor = document.querySelector('#editor');
+        const text = editor.querySelector('.inkora-inline-link-label').firstChild;
+        if (type === 'start') editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        text.data = value;
+        getSelection().collapse(text, value.length);
+        editor.dispatchEvent(new InputEvent('input', {
+          bubbles: true, data: value, inputType: 'insertCompositionText', isComposing: true
+        }));
+        if (type === 'end') editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: value }));
+      };
+      updateLinkComposition('start', 'zhong');
+      document.querySelector('#editor').dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, isComposing: true
+      }));
+      """)
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('.inkora-inline-link-label')?.textContent"
+    ) {
+      $0 as? String == "zhong"
+    }
+    XCTAssertEqual(document.bridgeRevision, 2)
+    _ = try await web.evaluateJavaScript("updateLinkComposition('end', '中文')")
+    _ = try await waitForJavaScriptValue(
+      in: web, script: "document.querySelector('.inkora-inline-link-label')?.textContent"
+    ) {
+      $0 as? String == "中文"
+    }
+    let composed = try await requestSnapshot(from: controller)
+    XCTAssertEqual(composed.text, expected.replacingOccurrences(of: "文x字", with: "中文"))
+    XCTAssertEqual(composed.revision, 3)
+    controller.inkoraUndo(nil)
+    _ = try await waitForJavaScriptValue(
+      in: web,
+      script:
+        "document.querySelector('#editor > p .inkora-inline-link-label, #editor > p a')?.textContent"
+    ) {
+      $0 as? String == "文x字"
+    }
+    let reverted = try await requestSnapshot(from: controller)
+    XCTAssertEqual(reverted.revision, 4)
+  }
+
+  @MainActor
   func testCommandClickOpensTableLinkThroughBoundScriptMessage() async throws {
     let href = "https://example.test/table"
     let raw = "| 表格 |\n| --- |\n| [详情](\(href)) |\n"
