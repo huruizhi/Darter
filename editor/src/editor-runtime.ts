@@ -38,6 +38,7 @@ import { prepareSourceContextSelection, prepareVisualContextSelection, sourceCon
 import { createCodeHighlightDecorations } from "./code-highlighting";
 import { contextToolDecorations, focusContextToolbar } from "./context-tools";
 import { HeadingEntryPresentation } from "./heading-entry";
+import { containsLinkPosition, expandedLinkDecorations, inlineLinkClickPosition } from "./inline-link-entry";
 import { captureSourceBlock, mountBlockSourceEditor } from "./block-source-editor";
 import { mountBlockMathEditor } from "./block-math-editor";
 import { matchBlockMathSource, planBlockMathDeletion, type BlockMathSource } from "./block-math-source";
@@ -51,7 +52,7 @@ import { clearableInlineMarks, planSourceDraftInline, sourceDraftInlineContext, 
 import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
 import { autoPairAction, eligiblePairKey } from "./auto-pair";
 import { installSourceAutoPair } from "./source-auto-pair";
-import type { Node as PMNode } from "prosemirror-model";
+import type { Mark, Node as PMNode } from "prosemirror-model";
 import { footnoteReference, renderInlineMath } from "./technical-preview";
 import { protectedPreview } from "./protected-preview";
 import { createCodeBlockNodeViews } from "./code-block-view";
@@ -259,6 +260,7 @@ export interface EditorRuntime {
   navigateRawRange(raw: string, selection: DirectedSelection): SourceNavigationResult;
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult;
   sourceLinkAtPoint?(event: MouseEvent, target: Element): string | undefined;
+  expandedLinkAtPoint?(target: Element): string | undefined;
   navigateLinkFragment(href: string, fromPreview: boolean): void;
   focus(): void;
   destroy(): void;
@@ -311,6 +313,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   private compositionQuietTimer: number | undefined;
   private compositionPhase: "idle" | "active" | "settling" = "idle";
   private compositionID: unknown;
+  private foldLinkAfterComposition = false;
   private menuCompositionCancellation: "idle" | "requested" | "ended" = "idle";
   private sourceCompositionUnsubscribe: (() => void) | undefined;
   private readonly stabilityWaiters = new Set<{
@@ -667,12 +670,22 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     if (!view?.editable || !view.dom.contains(target) || target.closest('input, textarea, select, button, dialog, [role="toolbar"]')) return;
     composing ||= view.composing;
     const cell = visualContextCell(view, target);
-    if (!composing) prepareVisualContextSelection(view, event, cell);
+    const expandedHref = this.expandedLinkAtPoint(target);
+    if (!composing) prepareVisualContextSelection(view, event, expandedHref ? undefined : cell);
     const details = visualContextDetails(
       view, target, !composing && !!captureSourceBlock(this.session.currentRaw, view.state), cell,
     );
     if (cell && !composing) details.linkHref = this.linkEditTarget(view.state)?.href;
+    if (expandedHref) {
+      details.linkHref = expandedHref;
+      if (cell) details.clickedLinkHref = expandedHref;
+    }
     return { ...details, composing };
+  }
+
+  expandedLinkAtPoint(target: Element): string | undefined {
+    const literal = target.closest('.inkora-inline-link-expanded');
+    if (literal && this.view?.dom.contains(literal)) return this.session.projection.expandedLink?.owner?.href;
   }
 
   sourceLinkAtPoint(event: MouseEvent, target: Element): string | undefined {
@@ -742,7 +755,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   search(query: string, revision: number, options: SearchOptions = {}): RuntimeSearchResult {
     const raw = this.searchText;
     const result = this.mode === "visual"
-      ? searchVisualText(indexVisualText(this.session.state.doc), revision, query, options)
+      ? searchVisualText(indexVisualText(this.session.semanticDocument), revision, query, options)
       : searchSource({ raw, revision }, query, options);
     return captureRuntimeSearchResult(result, this.searchIdentity, raw, this.session.version);
   }
@@ -756,6 +769,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return { ok: false, message: "查找结果已过期" };
     }
     if (raw !== this.session.currentRaw) return { ok: false, message: "文档已变化，请重新查找" };
+    this.foldInlineLink(view);
     const index = indexVisualText(view.state.doc);
     const current = this.search(result.query, result.source.revision,
       { caseSensitive: result.caseSensitive, maxResults: result.maxResults < 10_000 ? result.maxResults : undefined });
@@ -849,6 +863,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return { ok: false, message: "查找结果已过期" };
     }
     if (raw !== this.session.currentRaw) return { ok: false, message: "文档已变化，请重新查找" };
+    this.foldInlineLink(view);
     const index = indexVisualText(view.state.doc);
     const displayed = this.search(result.query, result.source.revision, {
       caseSensitive: result.caseSensitive, maxResults: result.maxResults < 10_000 ? result.maxResults : undefined,
@@ -1301,6 +1316,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { version, rawSelection: selection } = this.session;
     const proof = this.linkRemovalProof;
     if (proof?.state === state && proof.version === version && proof.selection === selection) return proof.apply;
+    const expanded = this.session.projection.expandedLink;
+    if (expanded) return expanded.owner ? () => {
+      if (view.state !== state || this.session.version !== version || !this.foldInlineLink(view, "label")) return false;
+      return this.linkRemoval(view)?.() ?? false;
+    } : undefined;
     const link = state.schema.marks.link;
     let apply: (() => boolean) | undefined;
     if (state.selection.empty && link.isInSet(state.storedMarks ?? [])) {
@@ -1733,6 +1753,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       revealTextareaOffset(this.textArea, offset);
       return { ok: true };
     }
+    if (this.view) this.foldInlineLink(this.view);
     const headings: Array<{ level: number; text: string; position: number }> = [];
     this.session.state.doc.descendants((node, position) => {
       if (node.type.name === "heading") {
@@ -1793,14 +1814,16 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     const { selection, storedMarks, schema } = state;
     if (!(selection instanceof TextSelection)) return false;
     const link = schema.marks.link;
+    const blocksLinkCreation = (mark: Mark) =>
+      mark.type === schema.marks.code || (mark.type !== link && mark.type.excludes(link));
     if (selection.empty) {
       return selection.$from.parent.type.allowsMarkType(link) &&
-        !(storedMarks ?? selection.$from.marks()).some(mark => mark.type.excludes(link) && mark.type !== link);
+        !(storedMarks ?? selection.$from.marks()).some(blocksLinkCreation);
     }
     let applicable = false;
     state.doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
       if (node.isText && parent?.type.allowsMarkType(link) &&
-          !node.marks.some(mark => mark.type.excludes(link) && mark.type !== link)) applicable = true;
+          !node.marks.some(blocksLinkCreation)) applicable = true;
       return !applicable;
     });
     return applicable;
@@ -1825,11 +1848,13 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       return undefined;
     }
     // An existing source owner can wrap an image without containing text.
-    return owner ?? (this.canCreateLink(state) ? null : undefined);
+    return owner ?? (!projection.expandedLink && this.canCreateLink(state) ? null : undefined);
   }
 
   private requestLink(state: EditorState, clipboard?: ClipboardLinkPrefill): boolean {
     if (!this.options.onLinkRequest) return false;
+    if (this.view && state === this.session.state && this.session.projection.expandedLink?.owner &&
+        this.foldInlineLink(this.view, "label")) state = this.session.state;
     const target = this.linkEditTarget(state);
     if (target === undefined) return false;
     this.options.onLinkRequest(Object.freeze({
@@ -1870,11 +1895,36 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     return sawText ? attrs ?? null : null;
   }
 
+  private canToggleInlineLink(view: EditorView): boolean {
+    return view.editable && !view.composing && !this.composing && !this.blockSourceOpen &&
+      this.options.allowsInlineEditing?.() !== false && this.options.allowsBlockMathEditing?.() !== false;
+  }
+
+  private foldInlineLink(view: EditorView, place: "selection" | "label" | "after" = "selection"): boolean {
+    if (view.composing || this.composing || !this.session.collapseInlineLink(place)) return false;
+    view.updateState(this.session.state);
+    return true;
+  }
+
+  private settleInlineLinkSelection(): boolean {
+    const link = this.session.projection.expandedLink;
+    if (!link || this.composing || this.view?.composing) return false;
+    const { selection } = this.session.state;
+    if (this.foldLinkAfterComposition) {
+      this.foldLinkAfterComposition = false;
+      return this.session.collapseInlineLink("label");
+    }
+    return (!containsLinkPosition(link.visual, selection.from) ||
+      !containsLinkPosition(link.visual, selection.to)) && this.session.collapseInlineLink();
+  }
+
   private renderVisual(): void {
     this.destroySurface();
     this.parent.replaceChildren();
     let view: EditorView;
     let lastDispatchAccepted: boolean | undefined;
+    let navigation: { direction: "left" | "right" | "vertical"; until: number } | undefined;
+    let linkPress: MouseEvent | undefined;
     const codeBlockNodeView = createCodeBlockNodeViews({
       isComposing: () => this.composing || view?.composing === true,
       onQueryComposition: (owner, active) => this.setQueryComposition(owner, active),
@@ -1912,6 +1962,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       state: this.session.state,
       decorations: state => codeDecorations(state).add(state.doc, [
         ...contextToolDecorations(state), ...this.headingEntry.decorations(state), ...this.blockMathDecorations(),
+        ...expandedLinkDecorations(this.session.projection.expandedLink),
       ]),
       nodeViews: {
         code_block: codeBlockNodeView,
@@ -1946,10 +1997,43 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       },
       handleDOMEvents: {
         mousedown: (activeView, event) => {
+          navigation = undefined;
+          if (event.isTrusted && event.button === 0 && this.canToggleInlineLink(activeView) &&
+              !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+            linkPress = event;
+            this.ownerWindow.addEventListener("mouseup", () => {
+              this.ownerWindow.setTimeout(() => {
+                if (linkPress !== event || this.view !== activeView) return;
+                linkPress = undefined;
+                if (this.settleInlineLinkSelection()) activeView.updateState(this.session.state);
+              });
+            }, { once: true, capture: true });
+          }
           if (this.blockSourceOpen || this.composing || activeView.composing ||
               !handleTableCanvasMouseDown(activeView, event, proveTableCommand)) return false;
           event.preventDefault();
           return true;
+        },
+        click: (activeView, event) => {
+          if (!linkPress || !event.isTrusted || !this.canToggleInlineLink(activeView) ||
+              event.button !== 0 || event.detail !== 1 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+              !this.ownerWindow.getSelection()?.isCollapsed) return false;
+          const hit = inlineLinkClickPosition(activeView, event);
+          if (hit && this.session.expandInlineLink(hit.position, "point", hit.inside)) {
+            linkPress = undefined;
+            event.preventDefault();
+            activeView.updateState(this.session.state);
+            return true;
+          }
+          return false;
+        },
+        focusout: (_activeView, event) => {
+          const target = event.relatedTarget;
+          if (this.session.projection.expandedLink && (!(target instanceof Node) || !view.dom.contains(target))) {
+            if (this.composing || view.composing) this.foldLinkAfterComposition = true;
+            else this.foldInlineLink(view, "label");
+          }
+          return false;
         },
         input: (_view, event) => {
           const input = event as InputEvent;
@@ -1960,6 +2044,28 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           return false;
         },
         keydown: (activeView, event) => {
+          navigation = undefined;
+          const link = this.session.projection.expandedLink;
+          if (link && this.canToggleInlineLink(activeView) && !event.isComposing && event.keyCode !== 229) {
+            if (event.key === "Escape" && this.foldInlineLink(activeView, "label")) {
+              event.preventDefault();
+              return true;
+            }
+            if (event.key === "Enter" && !event.altKey && !event.ctrlKey) {
+              const inTable = !!selectedTableCell(activeView.state);
+              this.foldInlineLink(activeView, "after");
+              if (!inTable) {
+                event.preventDefault();
+                return true;
+              }
+            }
+            const selection = activeView.state.selection;
+            if (event.key === "Tab" || (selection.empty &&
+                ((event.key === "Backspace" && selection.head === link.visual.from) ||
+                 (event.key === "Delete" && selection.head === link.visual.to)))) {
+              this.foldInlineLink(activeView);
+            }
+          }
           if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.altKey && !event.ctrlKey &&
               !event.isComposing && event.keyCode !== 229 && !this.composing && !activeView.composing) {
             const entry = this.session.captureBlockMathEntry();
@@ -1975,7 +2081,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
               return true;
             }
           }
-          if (!this.blockSourceOpen && !this.composing && !activeView.composing &&
+          if (!this.session.projection.expandedLink && !this.blockSourceOpen && !this.composing && !activeView.composing &&
               eligiblePairKey(event) && this.handleVisualPair(activeView,
                 event.shiftKey && event.key === "Tab" ? "Shift+Tab" : event.key)) {
             event.preventDefault();
@@ -1996,8 +2102,24 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           return true;
         },
       },
+      handleTextInput: (activeView, _from, _to, _text, transaction) => {
+        if (!this.session.projection.expandedLink) return false;
+        activeView.dispatch(transaction());
+        return true;
+      },
+      handlePaste: (activeView, event) => {
+        if (!this.session.projection.expandedLink || !this.canToggleInlineLink(activeView)) return false;
+        const text = event.clipboardData?.getData("text/plain");
+        if (text && !/[\r\n]/.test(text)) activeView.dispatch(activeView.state.tr.insertText(text));
+        return true;
+      },
       handleKeyDown: (activeView, event) => {
         if (activeView.composing || this.session.composing || event.isComposing || event.keyCode === 229) return false;
+        if (this.canToggleInlineLink(activeView) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+            ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+          navigation = { direction: event.key === "ArrowLeft" ? "left" : event.key === "ArrowRight" ? "right" : "vertical",
+            until: this.ownerWindow.performance.now() + 100 };
+        }
         if (!this.blockSourceOpen && !this.composing && handleTableCellKey(activeView, event, proveTableCommand)) return true;
         const modifier = event.metaKey || event.ctrlKey;
         if (!modifier || event.altKey) return false;
@@ -2011,6 +2133,11 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
       },
       dispatchTransaction: (incoming) => {
         if (this.blockSourceOpen) return;
+        if (incoming.docChanged && this.session.projection.expandedLink &&
+            this.options.allowsBlockMathEditing?.() === false) {
+          if (!this.foldInlineLink(view)) view.updateState(this.session.state);
+          return;
+        }
         let transaction = incoming;
         const compositionID = transaction.getMeta("composition");
         const pending = this.pendingCompositionConfirmation;
@@ -2019,7 +2146,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
         const ordinaryInput = pendingMatches && !pending.composition;
         const continuesOwner = pendingMatches && pending.composition &&
           (step?.slice?.content ?? []).map(node => node.text ?? '').join('') === pending.data &&
-          this.session.continuesCompositionOwner(transaction);
+          (this.session.projection.expandedLink || this.session.continuesCompositionOwner(transaction));
         if (transaction.docChanged) this.pendingCompositionConfirmation = undefined;
         if (transaction.docChanged && !continuesOwner && this.compositionPhase === "settling" &&
             (ordinaryInput || compositionID === undefined ||
@@ -2042,6 +2169,16 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
           this.session.rawSelection.anchor, transaction);
         const accepted = this.session.dispatch(transaction);
         if (accepted) updateHeadingEntry?.(this.session.state, this.session.currentRaw, this.session.composing);
+        if (accepted && transaction.selectionSet && !transaction.docChanged &&
+            !transaction.selection.eq(beforeState.selection)) {
+          const intent = navigation;
+          navigation = undefined;
+          if (intent && this.ownerWindow.performance.now() <= intent.until && this.canToggleInlineLink(view) &&
+              !transaction.getMeta("pointer") && this.session.state.selection.empty) {
+            this.session.expandInlineLink(this.session.state.selection.head, intent.direction);
+          }
+        }
+        if (accepted && !linkPress) this.settleInlineLinkSelection();
         lastDispatchAccepted = accepted;
         view.updateState(this.session.state);
         if (accepted && this.compositionPhase === "settling" &&
@@ -2364,6 +2501,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
   }
 
   private destroySurface(): void {
+    this.foldLinkAfterComposition = false;
     this.sourceTextareaSelection = undefined;
     this.draftInlineContext = undefined;
     this.linkRemovalProof = undefined;
@@ -2440,6 +2578,7 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     this.menuCompositionCancellation = "idle";
     this.compositionID = undefined;
     this.headingEntry.canonicalized(beforeState, this.session.state, this.session.currentRaw);
+    if (!force) this.settleInlineLinkSelection();
     this.view?.updateState(this.session.state);
     if (this.session.status.revision > this.publishedLogicalRevision) {
       this.publishedLogicalRevision = this.session.status.revision;
@@ -2524,6 +2663,7 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   readonly sourceReplacement = false;
   readonly sourceCompositionSettling = false;
   private readonly textArea: HTMLTextAreaElement;
+  private linkContext?: ReturnType<typeof sourceDraftInlineContext>;
   get status(): EditorRuntimeStatus {
     return {
       dirty: false,
@@ -2652,6 +2792,15 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   }
   navigateRawRange(raw: string, selection: DirectedSelection): SourceNavigationResult {
     return this.selectSourceRange(raw, selection);
+  }
+
+  sourceLinkAtPoint(event: MouseEvent, target: Element): string | undefined {
+    if (target !== this.textArea) return;
+    const offset = textareaOffsetAtPoint(this.textArea, event.clientX, event.clientY);
+    if (offset === undefined) return;
+    // Match the textarea's normalized EOLs and keep the read-only raw intact.
+    this.linkContext ??= sourceDraftInlineContext(this.textArea.value);
+    return sourceLinkHref(this.linkContext, { anchor: offset, head: offset });
   }
 
   navigateLinkFragment(href: string): void {

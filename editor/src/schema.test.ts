@@ -35,8 +35,8 @@ describe("Inkora ProseMirror schema", () => {
       "strong",
       "em",
       "strike",
-      "code",
       "link",
+      "code",
     ]);
   });
 

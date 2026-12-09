@@ -735,6 +735,7 @@ function linkOpenGesture(current: EditorRuntime, event: MouseEvent): string | un
       !(event.target instanceof Element)) return;
   return event.target.closest("#editor a[href]")?.getAttribute("href") ??
     event.target.closest(".source-split-preview a[data-inkora-href]")?.getAttribute("data-inkora-href") ??
+    current.expandedLinkAtPoint?.(event.target) ??
     current.sourceLinkAtPoint?.(event, event.target);
 }
 

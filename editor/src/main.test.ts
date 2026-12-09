@@ -2450,6 +2450,32 @@ it.each([
   expect(h.contextMenus.at(-1)).toMatchObject({ linkHref: href });
 });
 
+it("裸 CR 只读视图保留原文，Command 单击仍按命中位置打开链接", async () => {
+  const h = await bootMain();
+  const documentID = "read-only-link";
+  const href = "https://example.test/read-only";
+  const raw = `引言\r\r[正文](${href})\r`;
+  h.receive({ type: "loadDocument", requestID: "read-only-load", documentID, revision: 0, text: raw });
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  expect(area.readOnly).toBe(true);
+  const document = h.dom.window.document;
+  Object.defineProperties(area, { clientWidth: { value: 300 }, clientHeight: { value: 100 } });
+  Object.defineProperty(document, "caretRangeFromPoint", { value: () => {
+    const range = document.createRange();
+    range.setStart(document.body.lastElementChild!.firstChild!, area.value.indexOf("正文") + 1);
+    return range;
+  } });
+  const click = (metaKey: boolean) => area.dispatchEvent(new h.dom.window.MouseEvent("click", {
+    bubbles: true, cancelable: true, clientX: 10, clientY: 10, metaKey,
+  }));
+  expect(click(false)).toBe(true);
+  expect(h.openedLinks).toEqual([]);
+  expect(click(true)).toBe(false);
+  expect(h.openedLinks).toEqual([{ documentID, loadRequestID: "read-only-load", href }]);
+  h.receive({ type: "createSnapshot", requestID: "read-only-snapshot", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", text: raw, revision: 0 });
+});
+
 it("中文、重复标题和脚注锚点只做页内定位，保持原文和编辑状态", async () => {
   const h = await bootMain();
   const documentID = "anchors";
@@ -4011,11 +4037,11 @@ it("显式源码提交保留未知语法诊断并按完整原文快照与撤销�
   expect(h.stateMessages().at(-1)?.state?.dirty).toBe(false);
 });
 
-it("已提交的行内代码链接无法解析时，链接探测不影响状态、快照和历史", async () => {
+it("已提交的行内代码只在已有链接内提供链接编辑，命令探测保留快照和历史", async () => {
   const h = await bootMain();
   const documentID = "unresolved-link-owner";
   const original = "正文\n";
-  const committed = "# 标题\n\n[`symbol`](./old)\n";
+  const committed = "# 标题\n\n`plain` [`symbol`](./old)\n";
   h.receive({ type: "loadDocument", requestID: "owner-load", documentID, revision: 0, text: original });
   h.sourceMode().click();
   const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
@@ -4046,7 +4072,7 @@ it("已提交的行内代码链接无法解析时，链接探测不影响状态�
   const heading = query("owner-heading", true);
   expect.soft(heading).toMatchObject({ type: "stateChanged", state: { revision: 1, saveEligible: true, canUndo: true,
     availableCommands: expect.arrayContaining(["undo", "find"]) } });
-  expect(heading?.state?.availableCommands ?? []).not.toContain("insertLink");
+  expect(heading?.state?.availableCommands ?? []).toContain("insertLink");
   snapshot("owner-heading-snapshot", 1, committed);
 
   h.searchButton().click();
@@ -4069,6 +4095,15 @@ it("已提交的行内代码链接无法解析时，链接探测不影响状态�
   }));
   expect(h.linkEditor()).toBeNull();
   snapshot("owner-inline-code-snapshot", 1, committed);
+
+  select("a code");
+  expect(query("owner-existing-code-link")?.state?.availableCommands).toContain("insertLink");
+  editor.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", {
+    key: "k", metaKey: true, bubbles: true, cancelable: true,
+  }));
+  expect(h.linkEditor()?.querySelector<HTMLInputElement>(".link-editor-href")?.value).toBe("./old");
+  h.linkEditor()?.querySelector<HTMLButtonElement>(".link-editor-cancel")?.click();
+  snapshot("owner-wrapped-code-snapshot", 1, committed);
 
   h.receive({ type: "executeCommand", requestID: "owner-undo", documentID, revision: 1, command: "undo" });
   snapshot("owner-undone", 2, original);

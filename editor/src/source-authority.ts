@@ -30,6 +30,7 @@ import { planTableFormatting } from "./table-source-format";
 import { headingStepMeta, rememberTaskPairClosure, rememberTaskShortcutUndo, taskShortcutInput, taskShortcutInputMeta, taskShortcutUndo, taskShortcutUndoMeta } from "./block-editing";
 import { isHeadingStepCommand } from "./bridge";
 import { sourceDraftBlockFormatTarget, type SourceBlockFormatPlan } from "./source-draft-block-format";
+import { canExpandLink, containsLinkPosition, proveExpandedLink, type ExpandedLink } from './inline-link-entry';
 
 export type Affinity = 'left' | 'right';
 export type RawSelection = { anchor: number; head: number; affinity: Affinity };
@@ -41,6 +42,7 @@ type CompositionHeadingOwner = {
 export type ProjectionAudit = {
   kind: 'exact' | 'anchored';
   compositionOwner?: CompositionHeadingOwner;
+  expandedLink?: ExpandedLink;
   tableEscapeCaret?: number;
   reason: string;
   anchors: ProjectionAnchor[];
@@ -663,6 +665,10 @@ function sameLinkOwner(left: SourceLinkOwner, right: SourceLinkOwner): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function sameExpandedRange(left: ExpandedLink, right: ExpandedLink): boolean {
+  return left.visual.from === right.visual.from && left.visual.to === right.visual.to;
+}
+
 function sameSnapshot(a: Snapshot, b: Snapshot): boolean {
   // Selection changes during a canceled composition do not create an edit.
   return a.raw === b.raw && a.state.doc.eq(b.state.doc);
@@ -1267,6 +1273,13 @@ export class SourceAuthoritySession {
       return context;
     };
     const parsed = this.parseSource(raw);
+    if (projection.expandedLink) {
+      const proof = proveExpandedLink(raw, parsed.doc, this.cachedBaseLedger(raw, parsed),
+        projection.expandedLink.source, projection.expandedLink.visual.from);
+      if (parsed.issues.length || !proof?.doc.eq(state.doc) ||
+          !sameExpandedRange(proof.link, projection.expandedLink)) throw Error('展开链接不符合有界投影');
+      return remember({ ledger: proof.ledger, ranges: parsed.ranges.map(proof.mapRange), parsedDoc: parsed.doc });
+    }
     if (projection.compositionOwner) return remember(this.compositionOwnerContext(projection.compositionOwner, state));
     const literal = literalParagraphProjection(raw, parsed, state.doc)
       ?? ownerTrailingWhitespaceProjection(raw, parsed, state.doc);
@@ -1472,6 +1485,11 @@ export class SourceAuthoritySession {
   }
 
   private mapVisualEndpoint(position: number, side: 'from' | 'to' | 'any' = 'any', knownLedger?: SourceLedger): number {
+    const link = this.projection.expandedLink;
+    if (link && containsLinkPosition(link.visual, position)) {
+      const offset = link.source.from + position - link.visual.from;
+      if (!this.boundaryError(this.currentRaw, offset)) return offset;
+    }
     const exact = this.projection.anchors.filter(anchor => anchor.visual === position);
     if (exact.length) {
       const offsets = [...new Set(exact.map(anchor => anchor.raw))];
@@ -1515,12 +1533,143 @@ export class SourceAuthoritySession {
     throw Error(direct.reason);
   }
 
+  expandInlineLink(position: number, entry: 'left' | 'right' | 'point' | 'vertical' = 'point', inside?: number): boolean {
+    if (this.composing || this.draft || !this.saveEligible) return false;
+    let before: Snapshot | undefined;
+    try {
+      const { ledger, parsedDoc } = this.projectionContext();
+      const owners = ledger.links.filter(owner => canExpandLink(this.currentRaw, owner) &&
+        containsLinkPosition(owner.visual, position) &&
+        (inside === undefined || (owner.visual.from < inside && inside < owner.visual.to)) &&
+        (entry !== 'right' || position < owner.visual.to) && (entry !== 'left' || position > owner.visual.from));
+      if (owners.length !== 1) return false;
+      const owner = owners[0];
+      const active = this.projection.expandedLink;
+      if (active?.source.from === owner.source.from) return false;
+      if (!active && !parsedDoc.eq(this.state.doc)) return false;
+      const raw = this.currentRaw;
+      const mapped = visualToSource(ledger, position, position, { collapsedAffinity: 'right' });
+      const offset = position === owner.visual.from ? (entry === 'right' ? owner.source.from : owner.labelSource.from)
+        : position === owner.visual.to ? (entry === 'left' ? owner.source.to : owner.labelSource.to) : mapped.ok ? mapped.head : -1;
+      if (!containsLinkPosition(owner.source, offset) || this.boundaryError(raw, offset)) return false;
+      const parsed = this.parseSource(raw);
+      const proof = proveExpandedLink(raw, parsed.doc, this.cachedBaseLedger(raw, parsed), owner.source);
+      if (!proof) return false;
+      const pos = proof.link.visual.from + offset - owner.source.from;
+      before = this.snapshot();
+      this.state = createInkoraProjectionState(proof.doc, this.options);
+      this.state = this.state.apply(this.state.tr.setSelection(TextSelection.create(proof.doc, pos)));
+      this.projection = { kind: 'anchored', expandedLink: proof.link, reason: '展开单个链接原文', anchors: [], provenance: [] };
+      this.rawSelection = { anchor: offset, head: offset, affinity: 'right' };
+      this.projectionContextCache = { raw, doc: this.state.doc, projection: this.projection,
+        context: { ledger: proof.ledger, ranges: parsed.ranges.map(proof.mapRange), parsedDoc: parsed.doc } };
+      return true;
+    } catch {
+      if (before) this.restore(before);
+      return false;
+    }
+  }
+
+  collapseInlineLink(place: 'selection' | 'label' | 'after' = 'selection'): boolean {
+    const link = this.projection.expandedLink;
+    if (!link || this.composing) return false;
+    const before = this.snapshot();
+    const parsed = this.parseSource(this.currentRaw);
+    const caret = place === 'label' ? link.owner?.labelSource.to ?? link.source.to : link.source.to;
+    const selection = place === 'selection' ? before.rawSelection : { anchor: caret, head: caret, affinity: 'right' as const };
+    this.state = createInkoraProjectionState(parsed.doc, this.options);
+    this.projection = { kind: 'exact', reason: '收起链接原文', anchors: [], provenance: [] };
+    if (this.setRawSelection(selection.anchor, selection.head, selection.affinity)) return true;
+    const label = link.owner?.labelSource;
+    if (label) {
+      const clamp = (offset: number) => containsLinkPosition(link.source, offset)
+        ? Math.max(label.from, Math.min(label.to, offset)) : offset;
+      if (this.setRawSelection(clamp(selection.anchor), clamp(selection.head), selection.affinity)) return true;
+    }
+    this.restore(before);
+    return false;
+  }
+
+  get semanticDocument(): PMNode {
+    return this.projection.expandedLink ? this.parseSource(this.currentRaw).doc : this.state.doc;
+  }
+
+  private acceptExpandedLinkEdit(transaction: Transaction, before: Snapshot): boolean {
+    const link = before.projection.expandedLink!;
+    const prefix = before.raw.slice(0, link.source.from);
+    const suffix = before.raw.slice(link.source.to);
+    let { to } = link.visual;
+    let text = before.raw.slice(link.source.from, link.source.to);
+    for (const step of transaction.steps) {
+      const change = step.toJSON() as { stepType: string; from: number; to: number;
+        slice?: { openStart?: number; openEnd?: number; content?: Array<{ type: string; text?: string; marks?: unknown[] }> } };
+      if (change.stepType !== 'replace' || change.from < link.visual.from || change.to > to ||
+          change.slice?.openStart || change.slice?.openEnd ||
+          change.slice?.content?.some(node => node.type !== 'text' || node.marks?.length)) return false;
+      const insert = change.slice?.content?.map(node => node.text).join('') ?? '';
+      if (/[\r\n]/.test(insert) || !isWellFormed(insert)) return false;
+      const fromIndex = change.from - link.visual.from;
+      const toIndex = change.to - link.visual.from;
+      const oldRaw = prefix + text + suffix;
+      if (this.boundaryError(oldRaw, link.source.from + fromIndex) ||
+          this.boundaryError(oldRaw, link.source.from + toIndex)) return false;
+      text = text.slice(0, fromIndex) + insert + text.slice(toIndex);
+      to += insert.length - (change.to - change.from);
+    }
+    const raw = prefix + text + suffix;
+    const source = { from: link.source.from, to: link.source.from + text.length };
+    const parsed = this.parseSource(raw);
+    const proof = parsed.issues.length ? undefined : proveExpandedLink(raw, parsed.doc, this.cachedBaseLedger(raw, parsed), source, link.visual.from);
+    let target = this.state.apply(transaction);
+    if (proof && !this.composing && !proof.doc.eq(target.doc)) {
+      const adjacent = [...link.adjacentAutolinks.map(range => ({
+        from: transaction.mapping.map(range.from, range.from >= link.visual.to ? 1 : -1),
+        to: transaction.mapping.map(range.to, range.to <= link.visual.from ? -1 : 1),
+      })), ...proof.link.adjacentAutolinks];
+      const marks = target.tr;
+      for (const { from, to } of adjacent) {
+        if (from >= to) continue;
+        marks.removeMark(from, to, schema.marks.link);
+        proof.doc.nodesBetween(from, to, (node, pos) => {
+          const mark = schema.marks.link.isInSet(node.marks);
+          if (node.isText && mark) marks.addMark(Math.max(from, pos), Math.min(to, pos + node.nodeSize), mark);
+        });
+      }
+      if (marks.doc.eq(proof.doc)) target = target.apply(marks);
+    }
+    if (!proof?.doc.eq(target.doc) || proof.link.visual.from !== link.visual.from || proof.link.visual.to !== to) {
+      if (!text && !this.composing && !parsed.issues.length && parsed.doc.eq(target.doc)) {
+        this.accept(raw, target, [{ ...link.source, insert: '' }], before, '删除展开链接原文', source.from);
+        return true;
+      }
+      throw new RejectedNativeEdit('链接原文编辑会改变展开范围以外的投影', raw);
+    }
+    this.currentRaw = raw;
+    this.state = target;
+    this.projection = { kind: 'anchored', expandedLink: proof.link, reason: '展开链接内的原文替换', anchors: [], provenance: [] };
+    this.issues = parsed.issues;
+    this.projectionContextCache = { raw, doc: target.doc, projection: this.projection,
+      context: { ledger: proof.ledger, ranges: parsed.ranges.map(proof.mapRange), parsedDoc: parsed.doc } };
+    this.rawSelection = this.updateSelectionFromState(target);
+    if (raw !== before.raw) {
+      if (!this.compositionGroup) { this.past.push(before); this.future = []; }
+      this.version++;
+    }
+    this.unresolvedIntent = null;
+    this.diagnostic = '';
+    return true;
+  }
+
   linkOwnerAtSelection(): SourceLinkOwner | null {
     const { ledger } = this.projectionContext();
     const visualAnchor = this.state.selection.anchor;
     const visualHead = this.state.selection.head;
     const visualFrom = Math.min(visualAnchor, visualHead);
     const visualTo = Math.max(visualAnchor, visualHead);
+    const active = this.projection.expandedLink;
+    if (active && containsLinkPosition(active.visual, visualFrom) && containsLinkPosition(active.visual, visualTo)) {
+      return active.owner ? cloneLinkOwner(active.owner) : null;
+    }
     let candidates: SourceLinkOwner[];
     if (visualFrom !== visualTo) {
       candidates = ledger.links.filter(link =>
@@ -2256,6 +2405,11 @@ export class SourceAuthoritySession {
     this.taskBracketPair = undefined;
     let attemptedRaw: string | undefined;
     try {
+      if (before.projection.expandedLink) {
+        if (!this.acceptExpandedLinkEdit(transaction, before)) return false;
+        if (compositionId !== undefined) this.compactComposition();
+        return true;
+      }
       if (transaction.getMeta(taskShortcutInputMeta) !== undefined && (this.composing || compositionId !== undefined)) {
         throw Error('组合输入期间不能转换任务快捷标记');
       }
@@ -2978,7 +3132,9 @@ export class SourceAuthoritySession {
     if (this.composing) return this.guard('source_enter');
     this.finishComposition();
     if (this.draft) return true;
-    this.draft = { raw: this.currentRaw, selection: cloneSelection(this.rawSelection) };
+    const selection = cloneSelection(this.rawSelection);
+    if (this.projection.expandedLink && !this.collapseInlineLink()) return false;
+    this.draft = { raw: this.currentRaw, selection };
     return true;
   }
 
