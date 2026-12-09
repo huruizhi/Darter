@@ -13,13 +13,21 @@ Darter 使用 v1 JSON Bridge 连接原生 `NSDocument` 与离线 Web 编辑器�
 
 原生使用 `WKScriptMessageHandlerWithReply` 处理请求。相关消息只接受来自 `darter-editor://app` 主框架的 ID 字符串。`darterSourceLink` 和 `darterFormulaCopy` 分别对链接面板和公式另存请求回复布尔值。`darterSourceLink` 使用普通源码链接的加载请求 ID 或剪贴板链接的原生命令请求 ID。`darterInlineMath` 按原生命令请求 ID 授权行内公式动作及可视对话框的提交。正文、修订和草稿状态仍通过 v1 命令与事件同步。
 
+### `darterOpenLink` 打开链接
+
+可视、源码和分栏实时预览中，`⌘+左键` 命中链接时通过独立的 `WKScriptMessageHandler` 通道发送 `{"documentID":"document-uuid","loadRequestID":"load-1","href":"./notes.md#安装"}`。消息必须是最多 8,192 字节的 UTF-8 JSON 字符串，且来自该编辑器 WebView 的 `darter-editor://app` 主框架。Native 核对文档 ID 和已接受且仍有效的加载请求 ID，忽略失效或格式错误的请求。
+
+纯 `#fragment` 在 Web 内定位标题或脚注。Native 可以使用 `window.darter.navigateLinkFragment(documentID, loadRequestID, href, fromPreview)` 请求同样的定位，用于右键菜单和打开另一篇文档后的锚点跳转。Web 再次核对文档 ID、加载请求 ID 和组合输入状态。跳转保留当前原文、修订、草稿和撤销历史。
+
+Native 把有效的 HTTP、HTTPS 和 mailto 链接交给系统打开，把相对 Markdown 路径交给 Darter 文档控制器。相对路径解析遵循当前文件和已获准的目录，必要时由系统打开面板取得指定文件的授权。
+
 ### `darterContextMenu` 编辑区右键快照
 
 编辑器在同一个 `contextmenu` 回调内同步向 `window.webkit.messageHandlers.darterContextMenu` 发布 JSON 字符串。此独立通道仅接受 `darter-editor://app` 主框架消息。非编辑区域发送 `null`，清除待消费的快照。编辑区允许 WebKit 继续打开 AppKit 菜单，以保留 WebKit 提供的系统「查询」项。
 
 快照携带 `documentID`、`revision`、`loadRequestID`、`viewMode`、`selectionAnchor`、`selectionHead`、可选的 `sourceDraftBinding` 与 `tableCommandBinding`，以及右键视口坐标 `x`、`y`。菜单状态含 `availableCommands`、`activeInlineMarks`、`headingLevel`（正文为 0）、`taskListActive`、`inBlockquote`、`inCodeBlock`、`inTable`、可选的 `tableAlignment` 和 `linkHref`、`canOpenBlockSource` 及 `composing`。能力复用格式、源码链接及源码代码块的实时查询证明。组合输入的快照没有可写命令。
 
-在可视表格单元格内右键时，`inTable` 标记被点击的格子，`tableAlignment` 提供其列对齐状态。组合输入结束后才允许定位与验证。选区端点未同在被点击的格子时，先把光标移至该格起点，再同步按 `verifyTables` 采样表格命令和绑定。整表对齐及格式化派发时核对右键采样与重新查询的绑定一致，随后使用 `darterTableCommand` 申请单次提交授权。表格内的 `linkHref` 随采样选区绑定，点击链接时另提供 `clickedLinkHref` 给复制地址命令。
+在可视表格单元格内右键时，`inTable` 标记被点击的格子，`tableAlignment` 提供其列对齐状态。组合输入结束后才允许定位与验证。选区端点未同在被点击的格子时，先把光标移至该格起点，再同步按 `verifyTables` 采样表格命令和绑定。整表对齐及格式化派发时核对右键采样与重新查询的绑定一致，随后使用 `darterTableCommand` 申请单次提交授权。表格内的 `linkHref` 随采样选区绑定，打开或复制时优先使用鼠标命中的 `clickedLinkHref`。分栏右侧链接使用 `previewLink: true` 和 `clickedLinkHref`，只提供打开和复制。
 
 Native 仅在坐标匹配、快照到达后不足一秒，且活动窗口、文档、加载请求、修订和原生文档代际仍一致时使用快照。每次 `willOpenMenu` 都消费待用快照。菜单派发通过普通 `queryState` 复核有向选区和活动草稿绑定，再沿用 `executeCommand` 的队列与检查。由右键菜单发出的 `blockSource` 额外携带两个选区端点，Web 核对端点后才打开面板。右键采样本身不增加修订，也不写入撤销历史。
 

@@ -14795,14 +14795,63 @@ final class EditorWebViewTests: XCTestCase {
   }
 
   @MainActor
+  func testCommandClickOpensTableLinkThroughBoundScriptMessage() async throws {
+    let href = "https://example.test/table"
+    let raw = "| 表格 |\n| --- |\n| [详情](\(href)) |\n"
+    var opened: [URL] = []
+    let (document, controller, web) = try await loadedEditor(
+      initialText: raw,
+      linkOpenCoordinator: LinkOpenCoordinator(externalURLOpener: {
+        opened.append($0)
+        return true
+      }))
+    let rejected = """
+      const post = payload => window.webkit.messageHandlers.darterOpenLink.postMessage(JSON.stringify(payload));
+      post({ documentID, loadRequestID: 'stale-load', href });
+      post({ documentID: 'different-document', loadRequestID: 'stale-load', href });
+      const link = document.querySelector('#editor td a');
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      document.querySelector('#editor').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      return link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+      """
+    let compositionClick = try await web.callAsyncJavaScript(
+      rejected, arguments: ["documentID": document.bridgeDocumentID, "href": href],
+      contentWorld: .page)
+    XCTAssertEqual(compositionClick as? Bool, false)
+    XCTAssertTrue(opened.isEmpty)
+    try await endSyntheticVisualComposition(in: web)
+    // The snapshot barrier waits for the composition transaction to settle.
+    let settled = try await requestSnapshot(from: controller)
+    XCTAssertEqual(settled.text, raw)
+    let handled = try await web.evaluateJavaScript(
+      """
+      (() => {
+        const link = document.querySelector('#editor td a');
+        const event = type => new MouseEvent(type, { bubbles: true, cancelable: true, metaKey: true });
+        const press = link.dispatchEvent(event('mousedown'));
+        return !link.dispatchEvent(event('click')) && !press;
+      })()
+      """)
+    XCTAssertEqual(handled as? Bool, true)
+    for _ in 0..<40 where opened.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+    XCTAssertEqual(opened.map(\.absoluteString), [href])
+    let snapshot = try await requestSnapshot(from: controller)
+    XCTAssertEqual(snapshot.text, raw)
+    XCTAssertEqual(snapshot.revision, 0)
+    XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+  }
+
+  @MainActor
   private func loadedEditor(
     initialText: String,
-    expectedSnapshotText: String? = nil
+    expectedSnapshotText: String? = nil,
+    linkOpenCoordinator: LinkOpenCoordinator = LinkOpenCoordinator()
   ) async throws -> (InkoraDocument, EditorViewController, WKWebView) {
     let bundle = Bundle(for: Self.self)
     let document = InkoraDocument()
     try document.read(from: Data(initialText.utf8), ofType: "net.daringfireball.markdown")
-    let controller = EditorViewController(document: document, resourceBundle: bundle)
+    let controller = EditorViewController(
+      document: document, resourceBundle: bundle, linkOpenCoordinator: linkOpenCoordinator)
     controller.loadViewIfNeeded()
     let webView = try XCTUnwrap(
       (controller.view as? WKWebView)

@@ -4,7 +4,7 @@ import type { EditorView } from "prosemirror-view";
 import { isMarkActive } from "./inline-formatting";
 import { sourceToVisual } from "./source-ledger";
 import { sourceDraftInlineMarks, type SourceDraftInlineContext } from "./source-draft-inline";
-import { sourceLinkAtSelection } from "./source-draft-link";
+import { sourceLinkHref } from "./link-navigation";
 import type { DirectedSelection } from "./source-search";
 import type { TableAlignment } from "./table-commands";
 import { textareaOffsetAtPoint } from "./textarea-visibility";
@@ -22,6 +22,7 @@ export type ContextMenuDetails = {
   taskListActive: boolean;
   linkHref?: string;
   clickedLinkHref?: string;
+  previewLink?: boolean;
   canOpenBlockSource: boolean;
 };
 
@@ -126,5 +127,5 @@ export function sourceContextDetails(context: SourceDraftInlineContext | undefin
     }
   }
   return { ...details, activeInlineMarks, canOpenBlockSource: false, inTable: false,
-    linkHref: sourceLinkAtSelection(context, hitSelection)?.href ?? sourceLinkAtSelection(context, selection)?.href };
+    linkHref: sourceLinkHref(context, hitSelection) ?? sourceLinkHref(context, selection) };
 }

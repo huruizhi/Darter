@@ -31,7 +31,8 @@ import { SourceAuthoritySession } from "./source-authority";
 import type { ManagedImageInsertion, ManagedImageRewrite, RawSelection } from "./source-authority";
 import type { CanonicalImageOwnership } from "./source-authority";
 import { normalizeMarkdownLink, parse as parseCanonicalSource } from "./source-document";
-import { revealTextareaOffset } from "./textarea-visibility";
+import { revealTextareaOffset, textareaOffsetAtPoint } from "./textarea-visibility";
+import { footnoteForFragment, fragmentIDs, headingForFragment, revealFootnote, sourceLinkHref } from "./link-navigation";
 import { prepareSourceContextSelection, prepareVisualContextSelection, sourceContextDetails,
   visualContextCell, visualContextDetails, type ContextMenuDetails } from "./context-menu";
 import { createCodeHighlightDecorations } from "./code-highlighting";
@@ -257,6 +258,8 @@ export interface EditorRuntime {
   ): SourceNavigationResult<{ readonly changed: boolean }>;
   navigateRawRange(raw: string, selection: DirectedSelection): SourceNavigationResult;
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult;
+  sourceLinkAtPoint?(event: MouseEvent, target: Element): string | undefined;
+  navigateLinkFragment(href: string, fromPreview: boolean): void;
   focus(): void;
   destroy(): void;
 }
@@ -644,6 +647,12 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
 
   contextMenu(event: MouseEvent, target: Element, composing: boolean): (ContextMenuDetails & { composing: boolean }) | undefined {
     if (this.blockSourceOpen || this.sourceTableDialogOpen || this.tableDialog) return;
+    const previewLink = target.closest(".source-split-preview a[data-inkora-href]");
+    const previewHref = previewLink?.getAttribute("data-inkora-href");
+    if (this.sourcePreview && previewHref && this.parent.contains(previewLink ?? null)) {
+      return { ...sourceContextDetails(undefined, { anchor: 0, head: 0 }), clickedLinkHref: previewHref,
+        previewLink: true, composing: composing || this.sourceCompositionSettling };
+    }
     const area = this.textArea;
     const draft = this.session.draft;
     if (area === target && draft) {
@@ -664,6 +673,50 @@ class SourceAuthorityEditorRuntime implements EditorRuntime {
     );
     if (cell && !composing) details.linkHref = this.linkEditTarget(view.state)?.href;
     return { ...details, composing };
+  }
+
+  sourceLinkAtPoint(event: MouseEvent, target: Element): string | undefined {
+    const area = this.textArea;
+    const draft = this.session.draft;
+    if (target !== area || !draft) return;
+    // Consume the gesture before WebKit can move the caret during composition.
+    if (this.composing || this.sourceCompositionSettling) return "";
+    const offset = textareaOffsetAtPoint(area, event.clientX, event.clientY);
+    if (offset === undefined) return;
+    const selection = readRawSelection(draft.raw, area.value, offset, offset, "none");
+    if (selection.ok) return sourceLinkHref(this.inlineContextFor(draft.raw), selection.value);
+  }
+
+  navigateLinkFragment(href: string, fromPreview: boolean): void {
+    if (this.blockSourceOpen || this.composing || this.view?.composing || this.sourceCompositionSettling) return;
+    const ids = fragmentIDs(href);
+    const raw = this.mode === "source" ? this.searchText : this.outlineText;
+    if (fromPreview && this.sourcePreview) {
+      if (this.sourcePreview.revealFootnote(raw, ids)) return;
+      const heading = headingForFragment(this.analyzeDocument(0, raw).headings, ids);
+      if (heading) this.sourcePreview.revealHeading(heading.index);
+      return;
+    }
+    if (revealFootnote(this.view?.dom, ids)) return;
+    if (this.mode === "source") {
+      const footnotes = ids.flatMap(id => footnoteForFragment(id) ?? []);
+      if (footnotes.length) {
+        const spans = parseCanonicalSource(raw).opaqueSpans;
+        for (const { form, label } of footnotes) {
+          const marker = `[^${label}]${form === "block" ? ":" : ""}`;
+          const span = spans.find(item => item.kind === "footnote" && item.form === form &&
+            raw.startsWith(marker, item.sourceStart));
+          if (span) {
+            this.selectSourceRange(raw, { anchor: span.sourceStart, head: span.sourceStart });
+            return;
+          }
+        }
+      }
+    }
+    const heading = headingForFragment(this.analyzeDocument(0, raw).headings, ids);
+    if (!heading) return;
+    if (this.mode === "source") this.selectSourceRange(raw, { anchor: heading.start, head: heading.start });
+    else this.navigateToHeading(raw, heading);
   }
 
   analyzeDocument(revision: number, raw = this.getText()): DocumentAnalysis {
@@ -2599,6 +2652,11 @@ class ReadOnlyEditorRuntime implements EditorRuntime {
   }
   navigateRawRange(raw: string, selection: DirectedSelection): SourceNavigationResult {
     return this.selectSourceRange(raw, selection);
+  }
+
+  navigateLinkFragment(href: string): void {
+    const heading = headingForFragment(this.analyzeDocument(0).headings, fragmentIDs(href));
+    if (heading) this.navigateToHeading(this.text, heading);
   }
 
   navigateToHeading(raw: string, target: HeadingNavigationTarget): HeadingNavigationResult {
