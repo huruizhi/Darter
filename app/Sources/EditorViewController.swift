@@ -76,6 +76,8 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
   private let imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer?
   private let clipboardPasteboard: () -> NSPasteboard
   private let imageFilePicker: ((@escaping (URL?) -> Void) -> Void)?
+  private let linkOpenCoordinator: LinkOpenCoordinator
+  private var pendingLinkFragment: (documentID: String, href: String)?
   private var clipboardImageImport: ClipboardImageImport?
 
   init(
@@ -86,6 +88,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     imageSaveDirectoryAuthorizer: ImageSaveDirectoryAuthorizer? = nil,
     clipboardPasteboard: @escaping () -> NSPasteboard = { .general },
     imageFilePicker: ((@escaping (URL?) -> Void) -> Void)? = nil,
+    linkOpenCoordinator: LinkOpenCoordinator = LinkOpenCoordinator(),
     sidebarDocumentController: NSDocumentController = .shared,
     sidebarDocumentFactory: ((String) throws -> NSDocument)? = nil,
     sidebarWindowPresenter: @escaping (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) },
@@ -106,6 +109,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     self.imageSaveDirectoryAuthorizer = imageSaveDirectoryAuthorizer
     self.clipboardPasteboard = clipboardPasteboard
     self.imageFilePicker = imageFilePicker
+    self.linkOpenCoordinator = linkOpenCoordinator
     super.init(nibName: nil, bundle: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(editorWindowDidResignKey(_:)),
@@ -156,6 +160,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       diagnostics: diagnostics
     )
     configuration.userContentController.add(bridge, name: "darter")
+    configuration.userContentController.add(bridge, name: "darterOpenLink")
     configuration.userContentController.addScriptMessageHandler(
       bridge, contentWorld: .page, name: "darterFormulaCopy")
     configuration.userContentController.addScriptMessageHandler(
@@ -224,6 +229,9 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       },
       canWrite: { [weak self] in self?.document?.canEditOriginalNow() == true },
       pasteboard: clipboardPasteboard,
+      openLink: { [weak self] href, snapshot in
+        self?.openLink(href, fromPreview: snapshot.previewLink == true)
+      },
       performCommand: { [weak self] command, snapshot, isCurrent in
         self?.performEditorCommand(command, contextMenuOrigin: snapshot, isCurrent: isCurrent)
       })
@@ -359,6 +367,7 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
 
   func reloadDocument() {
     sourceLinkOriginGeneration = nil
+    pendingLinkFragment = nil
     if let pending = pendingSidebarLocation {
       pendingSidebarLocation = nil
       pending.completion(EditorBridgeError.staleRevision)
@@ -394,6 +403,14 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     else { return }
     bridge?.updateDocumentEditingAllowed(hasWritableDocument)
     bridge?.presentDocument(title: document.displayName)
+    if let fragment = pendingLinkFragment, fragment.documentID == document.bridgeDocumentID,
+      bridge?.navigateLinkFragment(
+        fragment.href, documentID: fragment.documentID, fromPreview: editorState?.viewMode == .split
+      )
+        == true
+    {
+      pendingLinkFragment = nil
+    }
     if let location = pendingSidebarLocation, location.documentID == document.bridgeDocumentID {
       pendingSidebarLocation = nil
       guard let bridge else {
@@ -402,6 +419,45 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
       }
       bridge.presentDocument(range: (location.from, location.to), completion: location.completion)
     }
+  }
+
+  func navigateLinkFragment(_ href: String) {
+    guard let document else { return }
+    pendingLinkFragment = (document.bridgeDocumentID, href)
+    publishDocumentPresentation()
+  }
+
+  private func openLink(_ href: String, fromPreview: Bool = false) {
+    guard let document, ownsEditorCommandFocus,
+      webView?.inputContext?.client.hasMarkedText() != true
+    else { return }
+    if href.hasPrefix("#") {
+      bridge?.navigateLinkFragment(
+        href, documentID: document.bridgeDocumentID, fromPreview: fromPreview)
+      return
+    }
+    let source = document.fileURL
+    let epoch = documentEpoch
+    linkOpenCoordinator.open(
+      href, relativeTo: source, authorizedDirectories: linkDirectories(for: document),
+      in: view.window
+    ) {
+      [weak self, weak document] in
+      guard let self, let document else { return false }
+      return self.document === document && self.documentEpoch == epoch && document.fileURL == source
+    }
+  }
+
+  private func linkDirectories(for document: InkoraDocument) -> [URL] {
+    var directories = [document.sidebarFolderAccess?.url].compactMap { $0 }
+    if let source = document.fileURL {
+      for role in ["document-read-directory", "document-directory"] {
+        if let directory = document.restoredImageDirectory(role: role, for: source) {
+          directories.append(directory)
+        }
+      }
+    }
+    return directories
   }
 
   func navigateSidebarFile(
@@ -1074,6 +1130,11 @@ final class EditorViewController: NSViewController, EditorBridgeDelegate,
     document?.editorDidChangeState(state)
     publishDocumentPresentation()
     NSApplication.shared.mainMenu?.update()
+  }
+
+  func editorBridge(_ bridge: EditorBridge, didRequestLinkOpen href: String) {
+    guard bridge === self.bridge else { return }
+    openLink(href)
   }
 
   func editorBridge(

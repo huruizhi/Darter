@@ -66,6 +66,7 @@ declare global {
       isClipboardImageTargetCurrent(token: string): boolean;
       finishClipboardImageTarget(token: string): boolean;
       confirmedSavedImageOwners(raw: string): string[] | undefined;
+      navigateLinkFragment(documentID: string, loadRequestID: string, href: string, fromPreview: boolean): void;
     };
     darterSidebar: { receive(serialized: string): void; folderOpened(documentID: string): void };
     webkit?: {
@@ -83,6 +84,7 @@ declare global {
         darterClipboardImage?: { postMessage(requestID: string): Promise<boolean> };
         darterSidebar?: { postMessage(serialized: string): void };
         darterContextMenu?: { postMessage(serialized: string): void };
+        darterOpenLink?: { postMessage(serialized: string): void };
       };
     };
 }
@@ -728,6 +730,42 @@ function editorCommandState(verification?: CommandVerification) {
 }
 
 let contextPress: HTMLElement | null = null;
+function linkOpenGesture(current: EditorRuntime, event: MouseEvent): string | undefined {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0 ||
+      !(event.target instanceof Element)) return;
+  return event.target.closest("#editor a[href]")?.getAttribute("href") ??
+    event.target.closest(".source-split-preview a[data-inkora-href]")?.getAttribute("data-inkora-href") ??
+    current.sourceLinkAtPoint?.(event, event.target);
+}
+
+let composingLinkPress: EditorRuntime | undefined;
+editorHost.addEventListener("mousedown", event => {
+  const current = runtime;
+  composingLinkPress = undefined;
+  if (!current || linkOpenGesture(current, event) === undefined) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (editorCommandsBlocked(current) || current.sourceCompositionSettling) composingLinkPress = current;
+}, true);
+editorHost.addEventListener("click", event => {
+  const current = runtime;
+  const href = current && linkOpenGesture(current, event);
+  const blockedPress = composingLinkPress === current;
+  composingLinkPress = undefined;
+  if (!current || href === undefined) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (!href || blockedPress || event.detail > 1 || editorCommandsBlocked(current) ||
+      current.sourceCompositionSettling || !activeDocumentID || !acceptedLoadRequestID) return;
+  if (href.startsWith("#")) {
+    current.navigateLinkFragment(href, (event.target as Element).closest(".source-split-preview") !== null);
+    return;
+  }
+  window.webkit?.messageHandlers?.darterOpenLink?.postMessage(JSON.stringify({
+    documentID: activeDocumentID, loadRequestID: acceptedLoadRequestID, href,
+  }));
+}, true);
+
 document.addEventListener("mousedown", event => {
   const { target, button, ctrlKey } = event;
   contextPress = (button === 2 || (button === 0 && ctrlKey)) && target instanceof Element ?
@@ -756,7 +794,7 @@ document.addEventListener("contextmenu", event => {
   }
   if (!handler) return;
   const { composing, inTable } = details;
-  const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState(composing ? undefined : {
+  const { commands, sourceSelection, taskListActive, sourceHeadingLevel } = editorCommandState(composing || details.previewLink ? undefined : {
     verifyFormats: true, verifySourceLink: true, verifySourceCodeBlock: true, verifyTables: inTable,
   });
   const liveSelection = current.queryDirectedSelection?.() ?? current.directedSelection;
@@ -767,7 +805,8 @@ document.addEventListener("contextmenu", event => {
   handler.postMessage(JSON.stringify({
     ...details, ...selection, documentID: activeDocumentID, revision: activeRevision, loadRequestID: acceptedLoadRequestID,
     viewMode: commands.viewMode, sourceDraftBinding, tableCommandBinding, headingLevel: sourceHeadingLevel ?? details.headingLevel,
-    availableCommands: composing ? [] : commands.availableCommands, taskListActive: taskListActive ?? details.taskListActive, composing,
+    availableCommands: composing || details.previewLink ? [] : commands.availableCommands,
+    taskListActive: taskListActive ?? details.taskListActive, composing,
     x: event.clientX, y: event.clientY,
   }));
 }, { capture: true });
@@ -1442,6 +1481,11 @@ function recordRuntimeChange(
 }
 
 window.darter = {
+  navigateLinkFragment(documentID, loadRequestID, href, fromPreview) {
+    if (!runtime || !href.startsWith("#") || documentID !== activeDocumentID ||
+        loadRequestID !== acceptedLoadRequestID || editorCommandsBlocked(runtime)) return;
+    runtime.navigateLinkFragment(href, fromPreview);
+  },
   confirmedSavedImageOwners,
   prepareMenuCompositionCancellation: () => runtime?.prepareMenuCompositionCancellation() ?? false,
   commitTableInsertion(requestID) {

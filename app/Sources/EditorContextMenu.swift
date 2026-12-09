@@ -23,6 +23,7 @@ struct EditorContextMenuSnapshot: Decodable {
   let tableAlignment: TableAlignment?
   let linkHref: String?
   let clickedLinkHref: String?
+  let previewLink: Bool?
   let canOpenBlockSource: Bool
   let composing: Bool
   let x: CGFloat
@@ -32,7 +33,8 @@ struct EditorContextMenuSnapshot: Decodable {
     let safePosition = 0...BridgeProtocolV1.maxSafeRevision
     guard !documentID.isEmpty, !loadRequestID.isEmpty, safePosition.contains(revision),
       safePosition.contains(selectionAnchor), safePosition.contains(selectionHead),
-      (0...6).contains(headingLevel), x.isFinite, y.isFinite, !inTable || viewMode == .visual
+      (0...6).contains(headingLevel), x.isFinite, y.isFinite, !inTable || viewMode == .visual,
+      previewLink != true || (viewMode == .split && clickedLinkHref != nil)
     else { return false }
     guard let binding = sourceDraftBinding else { return true }
     return (try? binding.validate()) != nil && binding.loadRequestID == loadRequestID
@@ -82,6 +84,7 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
   private let currentEpoch: (EditorContextMenuSnapshot) -> UUID?
   private let canWrite: () -> Bool
   private let pasteboard: () -> NSPasteboard
+  private let openLink: (String, EditorContextMenuSnapshot) -> Void
   private let performCommand:
     (BridgeEditorCommand, EditorContextMenuSnapshot, @escaping () -> Bool) -> Void
   private var pending: Pending?
@@ -91,12 +94,14 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
     currentEpoch: @escaping (EditorContextMenuSnapshot) -> UUID?,
     canWrite: @escaping () -> Bool,
     pasteboard: @escaping () -> NSPasteboard,
+    openLink: @escaping (String, EditorContextMenuSnapshot) -> Void,
     performCommand:
       @escaping (BridgeEditorCommand, EditorContextMenuSnapshot, @escaping () -> Bool) -> Void
   ) {
     self.currentEpoch = currentEpoch
     self.canWrite = canWrite
     self.pasteboard = pasteboard
+    self.openLink = openLink
     self.performCommand = performCommand
   }
 
@@ -141,6 +146,20 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
         && self?.canWrite() == true
     }
     let composing = snapshot.composing || webView.inputContext?.client.hasMarkedText() == true
+    let addLinkActions = { [weak self, weak webView] (href: String) in
+      guard !href.isEmpty else { return }
+      menu.addItem(
+        ActionItem("打开链接", enabled: !composing) {
+          guard isCurrent(), webView?.inputContext?.client.hasMarkedText() != true else { return }
+          self?.openLink(href, snapshot)
+        })
+      menu.addItem(
+        ActionItem("复制链接地址") {
+          guard isCurrent(), let pasteboard = self?.pasteboard() else { return }
+          pasteboard.clearContents()
+          pasteboard.setString(href, forType: .string)
+        })
+    }
     let writable = canWriteNow()
     let commandItem: CommandItem = { [weak self] title, command, checked in
       ActionItem(
@@ -152,6 +171,10 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
     }
 
     menu.autoenablesItems = false
+    if snapshot.previewLink == true, let href = snapshot.clickedLinkHref {
+      addLinkActions(href)
+      return
+    }
     if let lookup {
       menu.addItem(lookup)
       menu.addItem(.separator())
@@ -169,15 +192,12 @@ final class EditorContextMenu: NSObject, WKScriptMessageHandler {
       menu.addItem(.separator())
     }
 
-    let editsLink = snapshot.linkHref != nil
+    let editsLink =
+      snapshot.linkHref != nil
+      && (snapshot.viewMode == .visual || snapshot.availableCommands.contains(.removeLink))
     menu.addItem(commandItem(editsLink ? "编辑链接…" : "插入链接…", .insertLink, false))
     if let href = snapshot.clickedLinkHref ?? snapshot.linkHref {
-      menu.addItem(
-        ActionItem("复制链接地址") { [weak self] in
-          guard isCurrent(), let pasteboard = self?.pasteboard() else { return }
-          pasteboard.clearContents()
-          pasteboard.setString(href, forType: .string)
-        })
+      addLinkActions(href)
     }
     if editsLink { menu.addItem(commandItem("移除链接", .removeLink, false)) }
 

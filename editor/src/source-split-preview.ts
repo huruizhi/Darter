@@ -2,6 +2,7 @@ import { DOMSerializer } from "prosemirror-model";
 import { parse } from "./source-document";
 import { mountMermaidPreview } from "./mermaid-preview";
 import type { ImageResourceRegistry } from "./image-view";
+import { revealFootnote } from "./link-navigation";
 import "./source-split-preview.css";
 
 export function mountSourceSplitPreview(parent: HTMLElement, images: ImageResourceRegistry) {
@@ -45,7 +46,10 @@ export function mountSourceSplitPreview(parent: HTMLElement, images: ImageResour
         ? ["pre", node.attrs.raw] : protectedBlock(node);
       const serializer = new DOMSerializer(nodes, DOMSerializer.marksFromSchema(schema));
       const content = serializer.serializeFragment(parsed.doc.content, { document: doc });
-      content.querySelectorAll("a[href]").forEach(node => node.removeAttribute("href"));
+      content.querySelectorAll<HTMLAnchorElement>("a[href]").forEach(node => {
+        node.dataset.inkoraHref = node.getAttribute("href")!;
+        node.removeAttribute("href");
+      });
       content.querySelectorAll("img").forEach(node => node.remove());
       preview.replaceChildren(content);
       for (const placeholder of preview.querySelectorAll<HTMLElement>("[data-inkora-image]")) {
@@ -81,6 +85,15 @@ export function mountSourceSplitPreview(parent: HTMLElement, images: ImageResour
       pause();
       if (immediate) render(raw);
       else timer = window.setTimeout(() => render(raw), raw.length > 100_000 ? 250 : 65);
+    },
+    revealFootnote(raw: string, ids: readonly string[]): boolean {
+      pause();
+      render(raw);
+      return revealFootnote(preview, ids);
+    },
+    revealHeading(index: number): void {
+      preview.querySelectorAll(":is(h1, h2, h3, h4, h5, h6):not(.footnote-definition *)")[index]
+        ?.scrollIntoView?.({ block: "start" });
     },
     pause,
     destroy(): void {

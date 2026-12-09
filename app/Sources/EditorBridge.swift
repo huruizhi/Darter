@@ -13,6 +13,7 @@ protocol EditorBridgeDelegate: AnyObject {
   func editorBridge(_ bridge: EditorBridge, didChangeState state: BridgeEditorState)
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error)
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error)
+  func editorBridge(_ bridge: EditorBridge, didRequestLinkOpen href: String)
   func editorBridge(
     _ bridge: EditorBridge,
     didRequestImageAccess href: String,
@@ -30,6 +31,7 @@ extension EditorBridgeDelegate {
   func editorBridgeReadClipboardLink(_ bridge: EditorBridge) -> String? { nil }
   func editorBridge(_ bridge: EditorBridge, didReceiveRecoverableError error: Error) {}
   func editorBridge(_ bridge: EditorBridge, didBecomeUnavailable error: Error) {}
+  func editorBridge(_ bridge: EditorBridge, didRequestLinkOpen href: String) {}
   func editorBridge(
     _ bridge: EditorBridge,
     didRequestImageAccess href: String,
@@ -515,10 +517,33 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
 
   var canPresentDocument: Bool { lifecycle == .ready && acceptedLoadRequestID != nil }
 
+  private struct LinkOpenRequest: Decodable {
+    let documentID: String
+    let loadRequestID: String
+    let href: String
+  }
+
+  private func matchesDocumentLoad(documentID: String, loadRequestID: String) -> Bool {
+    lifecycle == .ready && loadRequestID == acceptedLoadRequestID
+      && loadRequestID == pendingLoadRequestID && documentID == revisionTracker.documentID
+  }
+
+  @discardableResult
+  func navigateLinkFragment(_ href: String, documentID: String, fromPreview: Bool) -> Bool {
+    guard href.hasPrefix("#"), let webView, let loadRequestID = acceptedLoadRequestID,
+      matchesDocumentLoad(documentID: documentID, loadRequestID: loadRequestID)
+    else { return false }
+    webView.callAsyncJavaScript(
+      "window.darter.navigateLinkFragment(documentID, loadRequestID, href, fromPreview)",
+      arguments: [
+        "documentID": documentID, "loadRequestID": loadRequestID, "href": href,
+        "fromPreview": fromPreview,
+      ], in: nil, in: .page, completionHandler: nil)
+    return true
+  }
+
   func matchesContextMenuLoad(_ snapshot: EditorContextMenuSnapshot) -> Bool {
-    lifecycle == .ready && acceptedLoadRequestID == snapshot.loadRequestID
-      && pendingLoadRequestID == snapshot.loadRequestID
-      && revisionTracker.documentID == snapshot.documentID
+    matchesDocumentLoad(documentID: snapshot.documentID, loadRequestID: snapshot.loadRequestID)
       && revisionTracker.latestRevision == snapshot.revision
   }
 
@@ -905,6 +930,19 @@ final class EditorBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandl
     _ userContentController: WKUserContentController,
     didReceive message: WKScriptMessage
   ) {
+    if message.name == "darterOpenLink" {
+      guard let webView, message.webView === webView, message.frameInfo.isMainFrame,
+        message.frameInfo.securityOrigin.protocol == EditorResourceSchemeHandler.scheme,
+        message.frameInfo.securityOrigin.host == "app",
+        message.frameInfo.securityOrigin.port == 0,
+        let serialized = message.body as? String, serialized.utf8.count <= 8192,
+        let request = try? JSONDecoder().decode(LinkOpenRequest.self, from: Data(serialized.utf8)),
+        !request.href.isEmpty, !request.href.hasPrefix("#"),
+        matchesDocumentLoad(documentID: request.documentID, loadRequestID: request.loadRequestID)
+      else { return }
+      delegate?.editorBridge(self, didRequestLinkOpen: request.href)
+      return
+    }
     guard message.name == "darter" else { return }
     guard
       message.frameInfo.isMainFrame,

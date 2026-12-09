@@ -39,7 +39,12 @@ div#editor blockquote {
   color: color-mix(in srgb, CanvasText 56%, Canvas);
 }
 div#editor blockquote > :last-child { margin-bottom: 0; }
-div#editor a { color: #356b9d; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+div#editor a, .source-split-preview a[data-inkora-href] {
+  color: #356b9d;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
 div#editor :not(pre) > code {
   padding: .15em .35em;
   border-radius: 4px;
@@ -102,7 +107,7 @@ div#editor .inkora-code-block code { font-size: 14px; line-height: 1.7; }
 .inkora-code-toolbar { white-space: nowrap; width: max-content; }
 .inkora-code-message:empty { display: none; }
 @media (prefers-color-scheme: dark) {
-  div#editor a { color: #8bb9df; }
+  div#editor a, .source-split-preview a[data-inkora-href] { color: #8bb9df; }
 }
 
 /* 新建标题输入中保留灰色源标记，回车完成该行后恢复标题排版。 */

@@ -33,6 +33,7 @@ interface Harness {
   dom: JSDOM;
   sent: SentMessage[];
   contextMenus: unknown[];
+  openedLinks: unknown[];
   receive(message: Record<string, unknown>): void;
   stateMessages(): SentMessage[];
   lastRevision(): number;
@@ -102,10 +103,12 @@ async function bootMain(authorizeFootnote = () => Promise.resolve(true)): Promis
   Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
   const sent: SentMessage[] = [];
   const contextMenus: unknown[] = [];
+  const openedLinks: unknown[] = [];
   (dom.window as unknown as { webkit: unknown }).webkit = {
     messageHandlers: {
       darter: { postMessage: (serialized: string): void => void sent.push(JSON.parse(serialized)) },
       darterContextMenu: { postMessage: (serialized: string): void => void contextMenus.push(JSON.parse(serialized)) },
+      darterOpenLink: { postMessage: (serialized: string): void => void openedLinks.push(JSON.parse(serialized)) },
       darterTableCommand: { postMessage: (): Promise<boolean> => Promise.resolve(true) },
       darterFootnoteCommand: { postMessage: authorizeFootnote },
     },
@@ -122,6 +125,7 @@ async function bootMain(authorizeFootnote = () => Promise.resolve(true)): Promis
     dom,
     sent,
     contextMenus,
+    openedLinks,
     receive,
     stateMessages,
     lastRevision: () => (stateMessages().at(-1)?.state?.revision ?? 0) as number,
@@ -2350,6 +2354,176 @@ it("源码格式命令拒绝旧权限、选区、模式及加载代次，取消�
   h.sourceCancel().click();
   h.receive({ type: "createSnapshot", requestID: "source-format-cancelled", documentID, revision: 0 });
   expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text: raw });
+});
+
+it("表格链接仅在 Command 左键单击时发送一次打开请求", async () => {
+  const h = await bootMain();
+  const href = "https://example.test/table";
+  h.receive({ type: "loadDocument", requestID: "link-load", documentID: "link-doc", revision: 0,
+    text: `| 标题 |\n| --- |\n| [详情](${href}) |\n` });
+  const link = h.editorHost().querySelector("td a[href]")!;
+  Object.defineProperty(h.dom.window.document, "elementFromPoint", { configurable: true, value: () => link });
+  const press = (type: string, options: MouseEventInit) => link.dispatchEvent(
+    new h.dom.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...options }),
+  );
+  press("click", {});
+  press("click", { metaKey: true, shiftKey: true });
+  expect(h.openedLinks).toEqual([]);
+  expect(press("mousedown", { metaKey: true })).toBe(false);
+  expect(press("click", { metaKey: true })).toBe(false);
+  expect(h.openedLinks).toEqual([{ documentID: "link-doc", loadRequestID: "link-load", href }]);
+  expect(h.lastRevision()).toBe(0);
+});
+
+it.each([
+  ["p a", "[正文](https://example.test/text)", "https://example.test/text"],
+  ["a .image-resource", "[![图片](./image.png)](https://example.test/image)", "https://example.test/image"],
+  ["a", "<https://example.test/auto>", "https://example.test/auto"],
+  ["a", "[引用][ref]\n\n[ref]: https://example.test/ref", "https://example.test/ref"],
+])("可视模式命中 %s 且组合输入期间不打开", async (selector, text, href) => {
+  const h = await bootMain();
+  h.receive({ type: "loadDocument", requestID: "links", documentID: "visual", revision: 0, text });
+  const editor = h.editorHost().querySelector("#editor")!;
+  const target = editor.querySelector(selector)!;
+  const click = () => target.dispatchEvent(new h.dom.window.MouseEvent("click", {
+    bubbles: true, cancelable: true, metaKey: true,
+  }));
+  editor.dispatchEvent(new h.dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+  expect(click()).toBe(false);
+  expect(h.openedLinks).toEqual([]);
+  h.receive({ type: "loadDocument", requestID: "links-next", documentID: "visual-next", revision: 0, text });
+  const next = h.editorHost().querySelector(selector)!;
+  expect(next.dispatchEvent(new h.dom.window.MouseEvent("click", {
+    bubbles: true, cancelable: true, metaKey: true,
+  }))).toBe(false);
+  expect(h.openedLinks).toEqual([{ documentID: "visual-next", loadRequestID: "links-next", href }]);
+});
+
+it("分栏预览保留链接目标，普通点击不导航", async () => {
+  const h = await bootMain();
+  const href = "./笔记.md#安装";
+  h.receive({ type: "loadDocument", requestID: "split-load", documentID: "links", revision: 0,
+    text: `[文档](<${href}>)` });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const link = h.editorHost().querySelector(".source-split-preview a")!;
+  expect(link.getAttribute("href")).toBeNull();
+  const click = (metaKey: boolean) => link.dispatchEvent(
+    new h.dom.window.MouseEvent("click", { bubbles: true, cancelable: true, metaKey }),
+  );
+  expect(click(false)).toBe(true);
+  expect(h.openedLinks).toEqual([]);
+  expect(link.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true, button: 2,
+  }))).toBe(true);
+  expect(h.contextMenus.at(-1)).toMatchObject({ previewLink: true, viewMode: "split", availableCommands: [],
+    clickedLinkHref: "./%E7%AC%94%E8%AE%B0.md#%E5%AE%89%E8%A3%85" });
+  expect(click(true)).toBe(false);
+  expect(h.openedLinks).toEqual([{ documentID: "links", loadRequestID: "split-load",
+    href: "./%E7%AC%94%E8%AE%B0.md#%E5%AE%89%E8%A3%85" }]);
+});
+
+it.each([
+  ["[正文](https://example.test/inline)", "正文", "inline"],
+  ["<https://example.test/auto>", "https://", "auto"],
+  ["[引用][ref]\r\n\r\n[ref]: https://example.test/ref", "引用", "ref"],
+])("源码按坐标在 %s 内打开并识别右键链接", async (markdown, label, destination) => {
+  const h = await bootMain();
+  const href = `https://example.test/${destination}`;
+  const text = `引言\r\n\r\n${markdown}`;
+  h.receive({ type: "loadDocument", requestID: "source-load", documentID: "links", revision: 0, text });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const document = h.dom.window.document;
+  Object.defineProperties(area, { clientWidth: { value: 300 }, clientHeight: { value: 100 } });
+  Object.defineProperty(document, "caretRangeFromPoint", { value: () => {
+    const mirror = document.body.lastElementChild!;
+    const range = document.createRange();
+    range.setStart(mirror.firstChild!, area.value.indexOf(label) + 1);
+    return range;
+  } });
+  area.setSelectionRange(0, 2, "backward");
+  const mouse = { bubbles: true, cancelable: true, clientX: 10, clientY: 10 };
+  expect(area.dispatchEvent(new h.dom.window.MouseEvent("click", { ...mouse, metaKey: true }))).toBe(false);
+  expect(h.openedLinks).toEqual([{ documentID: "links", loadRequestID: "source-load", href }]);
+  expect([area.selectionStart, area.selectionEnd, area.selectionDirection]).toEqual([0, 2, "backward"]);
+  area.dispatchEvent(new h.dom.window.MouseEvent("contextmenu", { ...mouse, button: 2 }));
+  expect(h.contextMenus.at(-1)).toMatchObject({ linkHref: href });
+});
+
+it("中文、重复标题和脚注锚点只做页内定位，保持原文和编辑状态", async () => {
+  const h = await bootMain();
+  const documentID = "anchors";
+  const text = "[中文](#中文标题) [重复](#标题-1) [脚注](#fn-note) [引用](#fnref-note) [缺失](#missing)\n\n" +
+    "# 中文标题\n\n# 标题\n\n# 标题\n\n引用[^note]\n\n[^note]: 说明\n";
+  h.receive({ type: "loadDocument", requestID: "anchors-load", documentID, revision: 0, text });
+  const click = (link: Element) => link.dispatchEvent(new h.dom.window.MouseEvent("click", {
+    bubbles: true, cancelable: true, metaKey: true,
+  }));
+  const links = h.editorHost().querySelectorAll("a[href]");
+  expect(click(links[0])).toBe(false);
+  expect(h.dom.window.getSelection()?.anchorNode?.parentElement?.closest("h1")?.textContent).toBe("中文标题");
+  expect(click(links[1])).toBe(false);
+  const headings = h.editorHost().querySelectorAll("h1");
+  expect(headings[2].contains(h.dom.window.getSelection()?.anchorNode ?? null)).toBe(true);
+  const definition = h.editorHost().querySelector<HTMLElement>(".footnote-definition")!;
+  const reference = h.editorHost().querySelector<HTMLElement>(".footnote-reference")!;
+  definition.scrollIntoView = vi.fn();
+  reference.scrollIntoView = vi.fn();
+  expect(click(links[2])).toBe(false);
+  expect(definition.scrollIntoView).toHaveBeenCalledOnce();
+  expect(click(links[3])).toBe(false);
+  expect(reference.scrollIntoView).toHaveBeenCalledOnce();
+  expect(click(links[4])).toBe(false);
+  expect(h.openedLinks).toEqual([]);
+  h.receive({ type: "queryState", requestID: "anchor-state" });
+  expect(h.sent.at(-1)?.state).toMatchObject({ revision: 0, dirty: false, canUndo: false, canRedo: false });
+  h.receive({ type: "createSnapshot", requestID: "anchor-snapshot", documentID, revision: 0 });
+  expect(h.sent.at(-1)).toMatchObject({ type: "snapshotReady", revision: 0, text });
+});
+
+it("分栏预览锚点以当前源码草稿为准并保留草稿撤销", async () => {
+  const h = await bootMain();
+  const documentID = "draft-anchors";
+  const text = "[跳转](#新标题)\n";
+  h.receive({ type: "loadDocument", requestID: "draft-anchors-load", documentID, revision: 0, text });
+  h.dom.window.document.querySelector<HTMLButtonElement>(".editor-mode-split")!.click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const draft = text + "\n# 新标题\n";
+  area.value = draft;
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  const preview = h.editorHost().querySelector(".source-split-preview")!;
+  await vi.waitFor(() => expect(preview.querySelector("h1")).not.toBeNull());
+  const heading = preview.querySelector("h1")!;
+  heading.scrollIntoView = vi.fn();
+  preview.querySelector("a")!.dispatchEvent(new h.dom.window.MouseEvent("click", {
+    bubbles: true, cancelable: true, metaKey: true,
+  }));
+  expect(heading.scrollIntoView).toHaveBeenCalledOnce();
+  expect(area.value).toBe(draft);
+  expect(h.openedLinks).toEqual([]);
+  expect(h.lastRevision()).toBe(0);
+  h.receive({ type: "executeCommand", requestID: "draft-anchors-undo", command: "undo", documentID, revision: 0 });
+  expect(area.value).toBe(text);
+});
+
+it("原生锚点定位核对加载身份，源码模式使用最新草稿偏移", async () => {
+  const h = await bootMain();
+  const documentID = "source-anchors";
+  const text = "# 原标题\n";
+  h.receive({ type: "loadDocument", requestID: "source-anchor-load", documentID, revision: 0, text });
+  h.sourceMode().click();
+  const area = h.editorHost().querySelector<HTMLTextAreaElement>("textarea#editor")!;
+  const draft = text + "\n# 新标题！\n";
+  area.value = draft;
+  area.dispatchEvent(new h.dom.window.InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  area.setSelectionRange(0, 0);
+  h.dom.window.darter.navigateLinkFragment(documentID, "stale-load", "#新标题", false);
+  expect(area.selectionStart).toBe(0);
+  h.dom.window.darter.navigateLinkFragment(documentID, "source-anchor-load", "#新标题", false);
+  expect(area.selectionStart).toBe(draft.indexOf("# 新标题"));
+  expect(h.openedLinks).toEqual([]);
+  expect(area.value).toBe(draft);
+  expect(h.lastRevision()).toBe(0);
 });
 
 it("分栏右键立即发布已验证的有向源码选区，右侧预览清除快照", async () => {

@@ -150,6 +150,43 @@ final class EditorContextMenuTests: XCTestCase {
   }
 
   @MainActor
+  func testOpenLinkMenuUsesClickedDestinationAndNavigatesLocalAnchors() throws {
+    let raw = """
+      | 表格 |
+      | --- |
+      | 前缀 [打开](https://example.test/table) |
+
+      [跳转](#中文标题)
+
+      # 中文标题
+      """
+    var opened: [URL] = []
+    try withEditor(
+      raw,
+      linkOpenCoordinator: LinkOpenCoordinator(externalURLOpener: {
+        opened.append($0)
+        return true
+      })
+    ) { controller, web in
+      let menu = try openMenu(in: web, target: "td a", textOffset: 0)
+      let open = try XCTUnwrap(menu.item(withTitle: "打开链接"))
+      let copy = try XCTUnwrap(menu.item(withTitle: "复制链接地址"))
+      XCTAssertEqual(menu.index(of: open) + 1, menu.index(of: copy))
+      XCTAssertTrue(open.isEnabled)
+      menu.performActionForItem(at: menu.index(of: open))
+      XCTAssertEqual(opened.map(\.absoluteString), ["https://example.test/table"])
+
+      let anchorMenu = try openMenu(in: web, target: "#editor > p a", textOffset: 0)
+      let anchor = try XCTUnwrap(anchorMenu.item(withTitle: "打开链接"))
+      anchorMenu.performActionForItem(at: anchorMenu.index(of: anchor))
+      try wait("document.querySelector('h1').contains(getSelection().anchorNode)", web)
+      XCTAssertEqual(opened.count, 1)
+      XCTAssertEqual(try waitForSnapshot(controller, revision: 0), raw)
+      XCTAssertFalse(controller.canPerformEditorCommand(.undo))
+    }
+  }
+
+  @MainActor
   func testNativeMenuAppliesBoldInVisualSourceAndSplit() throws {
     for mode in ["visual", "source", "split"] {
       try withEditor("甲乙正文\r\n") { controller, web in
@@ -352,13 +389,14 @@ final class EditorContextMenuTests: XCTestCase {
   @MainActor
   private func withEditor(
     _ raw: String, expectedSnapshotText: String? = nil, pasteboard: NSPasteboard = .general,
+    linkOpenCoordinator: LinkOpenCoordinator = LinkOpenCoordinator(),
     body: (EditorViewController, InkoraWebView) throws -> Void
   ) throws {
     let document = InkoraDocument()
     try document.read(from: Data(raw.utf8), ofType: "net.daringfireball.markdown")
     let controller = EditorViewController(
       document: document, resourceBundle: Bundle(for: Self.self),
-      clipboardPasteboard: { pasteboard })
+      clipboardPasteboard: { pasteboard }, linkOpenCoordinator: linkOpenCoordinator)
     let window = EditorWindow(contentViewController: controller)
     window.setContentSize(NSSize(width: 900, height: 600))
     let web = try XCTUnwrap(controller.view as? InkoraWebView)
